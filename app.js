@@ -2275,23 +2275,80 @@ function eventListItem(e, now, { past = false } = {}) {
   const dateLabel = multi
     ? `<strong>${fmt(d, { day: "numeric" })}–${fmt(parseDate(endStr), { day: "numeric" })}</strong><span>${fmt(d, { month: "short" })}</span>`
     : `<strong>${fmt(d, { day: "numeric" })}</strong><span>${fmt(d, { month: "short" })}</span>`;
-  return `<li class="event-item ${e.race ? "race" : ""}${past ? " past" : ""}${multi ? " multi-day" : ""}">
+  const meta = `· ${effortLabel(e.effort)}${e.kind && e.kind !== "race" ? ` · ${esc(e.kind)}` : ""}${weekBit} · ${when}${e.location ? ` · ${esc(e.location)}` : ""}${e.is_public ? " · public" : ""}`;
+  const openBtn = `
     <button type="button" class="ev-open" data-action="open-day" data-date="${esc(ds)}" title="View ${esc(e.name)}">
       <span class="ev-date">${dateLabel}</span>
       <span class="ev-main">
-        <span class="ev-name">${esc(e.name)} · ${esc(distBit)} <span class="muted">· ${effortLabel(e.effort)}${e.kind && e.kind !== "race" ? ` · ${esc(e.kind)}` : ""}${weekBit} · ${when}${e.location ? ` · ${esc(e.location)}` : ""}${e.is_public ? " · public" : ""}</span></span>
+        <span class="ev-name">${esc(e.name)} · ${esc(distBit)} <span class="muted">${meta}</span></span>
         ${e.note ? `<span class="ev-personal">${esc(e.note)}</span>` : ""}
       </span>
       <span class="day-open" aria-hidden="true">›</span>
-    </button>
-    <button class="button ghost small" type="button" data-action="edit-event" data-id="${esc(e.id)}">Edit</button>
-    <button class="button ghost small" type="button" data-action="delete-event" data-id="${esc(e.id)}">Remove</button>
+    </button>`;
+  const actionBtns = (cls, dangerExtra = "") => `
+    <button class="${cls}" type="button" data-action="edit-event" data-id="${esc(e.id)}">${tt("events.edit")}</button>
+    <button class="${cls}${dangerExtra}" type="button" data-action="delete-event" data-id="${esc(e.id)}">${tt("events.remove")}</button>`;
+  return `<li class="event-item ${e.race ? "race" : ""}${past ? " past" : ""}${multi ? " multi-day" : ""}">
+    <div class="ev-row">
+      <div class="ev-actions-reveal">
+        ${actionBtns("ev-swipe-btn", " is-danger")}
+      </div>
+      <div class="ev-front">
+        ${openBtn}
+      </div>
+    </div>
+    <div class="ev-actions-desktop">
+      ${actionBtns("button ghost small")}
+    </div>
   </li>`;
 }
 
 function followUpEvent() {
   if (!eventFollowUpId) return null;
   return EVENTS.find((e) => String(e.id) === String(eventFollowUpId)) || null;
+}
+
+const EV_SWIPE_W = 148;
+let evSwipeDrag = null;
+
+function eventSwipeEnabled() {
+  return typeof window.matchMedia === "function"
+    && window.matchMedia("(max-width: 719px)").matches;
+}
+
+function closeAllEventSwipes(except = null) {
+  document.querySelectorAll(".event-item.is-swiped").forEach((li) => {
+    if (except && li === except) return;
+    li.classList.remove("is-swiped");
+    const front = li.querySelector(".ev-front");
+    if (!front) return;
+    front.style.transition = "transform 0.2s ease";
+    front.style.transform = "translateX(0)";
+  });
+}
+
+function endEventSwipeDrag(e) {
+  if (!evSwipeDrag || (e && e.pointerId != null && e.pointerId !== evSwipeDrag.id)) return;
+  const { li, front, startTx, moved } = evSwipeDrag;
+  const match = /translateX\((-?\d+(?:\.\d+)?)px\)/.exec(front.style.transform || "");
+  const cur = match ? Number(match[1]) : startTx;
+  const open = cur <= -EV_SWIPE_W * 0.45;
+  front.style.transition = "transform 0.2s ease";
+  if (open) {
+    li.classList.add("is-swiped");
+    front.style.transform = `translateX(${-EV_SWIPE_W}px)`;
+  } else {
+    li.classList.remove("is-swiped");
+    front.style.transform = "translateX(0)";
+  }
+  if (moved) {
+    li.dataset.swipeSuppressClick = "1";
+    setTimeout(() => {
+      if (li.dataset.swipeSuppressClick === "1") delete li.dataset.swipeSuppressClick;
+    }, 300);
+  }
+  try { front.releasePointerCapture?.(evSwipeDrag.id); } catch { /* ignore */ }
+  evSwipeDrag = null;
 }
 
 
@@ -5723,7 +5780,56 @@ async function refreshEvents() {
   render(true);
 }
 
+document.addEventListener("pointerdown", (e) => {
+  if (!eventSwipeEnabled()) return;
+  if (e.pointerType === "mouse" && e.button !== 0) return;
+  const front = e.target.closest?.(".ev-front");
+  if (!front) return;
+  if (e.target.closest?.("[data-action=edit-event], [data-action=delete-event]")) return;
+  const li = front.closest(".event-item");
+  if (!li) return;
+  closeAllEventSwipes(li);
+  const open = li.classList.contains("is-swiped");
+  evSwipeDrag = {
+    li,
+    front,
+    id: e.pointerId,
+    startX: e.clientX,
+    startY: e.clientY,
+    startTx: open ? -EV_SWIPE_W : 0,
+    axis: null,
+    moved: false,
+  };
+  front.style.transition = "none";
+  try { front.setPointerCapture(e.pointerId); } catch { /* ignore */ }
+});
+
+document.addEventListener("pointermove", (e) => {
+  if (!evSwipeDrag || e.pointerId !== evSwipeDrag.id) return;
+  const dx = e.clientX - evSwipeDrag.startX;
+  const dy = e.clientY - evSwipeDrag.startY;
+  if (!evSwipeDrag.axis) {
+    if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
+    evSwipeDrag.axis = Math.abs(dx) > Math.abs(dy) * 1.15 ? "x" : "y";
+    if (evSwipeDrag.axis === "y") {
+      try { evSwipeDrag.front.releasePointerCapture?.(evSwipeDrag.id); } catch { /* ignore */ }
+      evSwipeDrag.front.style.transition = "";
+      evSwipeDrag = null;
+      return;
+    }
+  }
+  if (evSwipeDrag.axis !== "x") return;
+  if (e.cancelable) e.preventDefault();
+  evSwipeDrag.moved = true;
+  const x = Math.min(0, Math.max(-EV_SWIPE_W, evSwipeDrag.startTx + dx));
+  evSwipeDrag.front.style.transform = `translateX(${x}px)`;
+}, { passive: false });
+
+document.addEventListener("pointerup", endEventSwipeDrag);
+document.addEventListener("pointercancel", endEventSwipeDrag);
+
 document.addEventListener("click", async (e) => {
+  if (!e.target.closest?.(".event-item") && !evSwipeDrag) closeAllEventSwipes();
   const dialog = document.getElementById("day-dialog");
   if (e.target === dialog) return dialog.close();
   const unitsBtn = e.target.closest("button[data-units]");
@@ -5858,6 +5964,12 @@ document.addEventListener("click", async (e) => {
   if (btn.dataset.action === "close-dialog") dialog.close();
   if (btn.dataset.action === "open-day") {
     e.preventDefault();
+    const item = btn.closest(".event-item");
+    if (item?.dataset.swipeSuppressClick === "1") return;
+    if (item?.classList.contains("is-swiped")) {
+      closeAllEventSwipes();
+      return;
+    }
     openDay(btn.dataset.date);
     return;
   }
