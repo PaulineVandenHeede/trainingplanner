@@ -519,7 +519,10 @@ button.countdown:focus-visible { outline: 2px solid var(--accent); outline-offse
 .event-note-row .event-note { margin: 0; }
 
 .events { list-style: none; margin: 0; padding: 0; }
-.events li { display: flex; gap: 10px; align-items: center; padding: 6px 0; border-top: 1px solid var(--line); }
+.events li {
+  display: flex; gap: 10px; align-items: center;
+  padding: 6px 0; border-top: 1px solid var(--line);
+}
 .events li > .button { flex-shrink: 0; }
 .events li:first-child { border-top: none; }
 .event-item { width: 100%; }
@@ -528,12 +531,54 @@ button.countdown:focus-visible { outline: 2px solid var(--accent); outline-offse
 .past-events-head h2 { font-size: 1.05rem; }
 .events li.past .ev-date { opacity: 0.72; }
 .events li.past .ev-name { font-weight: 500; }
+.ev-row {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  border-radius: 10px;
+}
+.ev-actions-reveal {
+  position: absolute;
+  inset: 0 0 0 auto;
+  display: none;
+  width: 148px;
+  z-index: 0;
+}
+.ev-swipe-btn {
+  flex: 1;
+  border: 0;
+  margin: 0;
+  padding: 0 8px;
+  color: #fff;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.ev-swipe-btn:not(.is-danger) { background: var(--long); }
+.ev-swipe-btn.is-danger { background: var(--peak); }
+.ev-front {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  background: var(--surface);
+  transition: transform 0.2s ease;
+  will-change: transform;
+  touch-action: pan-y;
+}
+.ev-actions-desktop {
+  display: none;
+  flex-shrink: 0;
+  gap: 6px;
+  align-items: center;
+}
 .ev-open {
   display: flex; gap: 14px; align-items: center; flex: 1; min-width: 0;
   margin: 0; padding: 8px 6px; border: none; border-radius: 10px;
   background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer;
 }
-.ev-open .day-open { margin-left: auto; padding-right: 2px; }
+.ev-open .day-open { margin-left: auto; padding-right: 2px; flex-shrink: 0; }
 .ev-open:focus-visible { background: var(--bg); outline: none; }
 @media (hover: hover) {
   .ev-open:hover { background: var(--bg); }
@@ -547,9 +592,33 @@ button.countdown:focus-visible { outline: 2px solid var(--accent); outline-offse
 .events li.race .ev-date { background: var(--accent); color: #fff; }
 .events li.race .ev-date span { color: #fff; }
 .ev-name, .ev-note, .ev-personal { display: block; }
-.ev-name { font-weight: 600; }
+.ev-name { font-weight: 600; overflow-wrap: anywhere; }
 .ev-personal { font-size: 13px; color: var(--muted); }
 .ev-main { flex: 1; min-width: 0; }
+
+@media (max-width: 719px) {
+  .events li {
+    gap: 0;
+    padding: 4px 0;
+  }
+  .ev-actions-reveal { display: flex; }
+  .ev-actions-desktop { display: none; }
+  .event-item.is-swiped .ev-front { transform: translateX(-148px); }
+  .ev-open { padding: 10px 4px; gap: 10px; }
+  .ev-open .day-open { display: none; }
+  .ev-name .muted {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    overflow: hidden;
+  }
+}
+@media (min-width: 720px) {
+  .ev-actions-reveal { display: none; }
+  .ev-actions-desktop { display: flex; }
+  .ev-front { transform: none !important; }
+}
 
 .events-tabs { margin: 0 0 18px; }
 .catalog-card .catalog-lead { margin: 0 0 12px; }
