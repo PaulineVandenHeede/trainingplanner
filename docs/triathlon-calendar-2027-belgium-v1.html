@@ -1,0 +1,655 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"/><title>Belgium Triathlon Calendar 2027</title>
+<style>
+@page { size: A4; margin: 14mm 12mm 16mm 12mm; }
+:root {
+  --ink:#1a1c1e; --muted:#5c636a; --soft:#f3f1ed; --accent:#c45c26;
+  --accent-soft:#f6ebe3; --green-soft:#e8efe8; --green:#2f5b39;
+  --tbd:#6b5a2e; --tbd-soft:#f3ecda;
+}
+* { box-sizing:border-box; }
+body { margin:0; color:var(--ink); font-family:"Avenir Next","Segoe UI",Helvetica,Arial,sans-serif; font-size:9.5pt; line-height:1.35; background:#fff; }
+.cover { min-height:100vh; page-break-after:always; display:flex; flex-direction:column; justify-content:space-between; padding:18mm 8mm 14mm; background:#f7f4ef; }
+.cover-kicker { letter-spacing:.18em; text-transform:uppercase; font-size:9pt; color:var(--accent); font-weight:600; }
+.cover h1 { margin:10px 0 8px; font-size:30pt; line-height:1.05; font-weight:700; letter-spacing:-.02em; }
+.cover-lead { max-width:470px; color:var(--muted); font-size:11.5pt; line-height:1.45; }
+.cover-meta { display:grid; grid-template-columns:repeat(3,1fr); gap:10px; margin-top:32px; }
+.meta-card { background:#fff; border:1px solid #e4dfd6; border-radius:10px; padding:14px; }
+.meta-card .label { font-size:8pt; text-transform:uppercase; letter-spacing:.12em; color:var(--muted); }
+.meta-card .value { margin-top:4px; font-size:16pt; font-weight:700; }
+.cover-note { margin-top:24px; padding-top:14px; border-top:1px solid #e4dfd6; color:var(--muted); font-size:8.5pt; max-width:560px; }
+.legend { margin:0 0 14px; padding:10px 12px; background:var(--soft); border-radius:8px; color:var(--muted); font-size:8.5pt; }
+.section { page-break-inside:avoid; margin-bottom:16px; }
+.section-head { display:flex; align-items:baseline; justify-content:space-between; gap:12px; margin-bottom:8px; padding-bottom:6px; border-bottom:2px solid var(--ink); }
+.section-head h2 { margin:0; font-size:15pt; }
+.section-count { color:var(--muted); font-size:8.5pt; text-transform:uppercase; letter-spacing:.1em; }
+table { width:100%; border-collapse:collapse; }
+thead th { text-align:left; font-size:7.5pt; letter-spacing:.08em; text-transform:uppercase; color:var(--muted); font-weight:600; padding:0 8px 7px 0; border-bottom:1px solid #cfc9be; }
+tbody td { vertical-align:top; padding:7px 8px 7px 0; border-bottom:1px solid #ebe6dd; }
+tbody tr:last-child td { border-bottom:none; }
+tr.tbd td { background:#fcfaf5; }
+.date { width:92px; white-space:nowrap; font-variant-numeric:tabular-nums; font-weight:700; color:var(--accent); }
+.date .tbd-tag { display:block; margin-top:2px; width:fit-content; background:var(--tbd-soft); color:var(--tbd); border-radius:999px; padding:1px 6px; font-size:7pt; letter-spacing:.08em; text-transform:uppercase; font-weight:700; }
+.event-name { font-weight:650; margin-bottom:2px; }
+.start,.formats { color:var(--muted); font-size:8.5pt; }
+.note { margin-top:2px; color:var(--tbd); font-size:7.5pt; font-style:italic; }
+.region { display:inline-block; margin-top:3px; font-size:7.5pt; letter-spacing:.06em; text-transform:uppercase; color:#7a8188; }
+.distances { width:34%; font-variant-numeric:tabular-nums; }
+.pill-row { display:flex; flex-wrap:wrap; gap:4px; }
+.pill { display:inline-block; background:var(--accent-soft); color:#8a3d14; border-radius:999px; padding:2px 7px; font-size:7.5pt; font-weight:600; white-space:nowrap; }
+.pill.long { background:var(--green-soft); color:var(--green); }
+.pill.fmt { background:#e7eef6; color:#2f4f6b; }
+.footer-note { margin-top:14px; color:var(--muted); font-size:8pt; }
+</style></head><body>
+
+  <section class="cover">
+    <div>
+      <div class="cover-kicker">Training Pal · Event research · v1.1</div>
+      <h1>Belgium Triathlon<br/>Calendar 2027</h1>
+      <p class="cover-lead">Sprint, Olympic/kwart, half/70.3, full Ironman, cross/XTERRA and duathlon — with distance options and start locations. TBD rows are 2026 returnees or aggregator dates still awaiting the organiser.</p>
+      <div class="cover-meta">
+        <div class="meta-card"><div class="label">Events</div><div class="value">60+</div></div>
+        <div class="meta-card"><div class="label">Confirmed</div><div class="value">~35</div></div>
+        <div class="meta-card"><div class="label">TBD</div><div class="value">~25</div></div>
+      </div>
+    </div>
+    <p class="cover-note">Sources: Belgian Triathlon BK calendar, Triathlon Signal, running.life, XTERRA, Ironman/Knokke-Heist, Cave Triathlon, Openlakes, LCW Belgium (checked Dec 2026). Not in the app yet.</p>
+  </section>
+<p class="legend">Orange pills = route options. Blue pills = format tags. Green pills = middle/full ultra-style distances. <strong>TBD</strong> = provisional. Formats: sprint ≈ 0.75/20/5, olympic/kwart ≈ 1.5/40/10, half ≈ 1.9/90/21, full ≈ 3.8/180/42.2.</p>
+
+  <section class="section">
+    <div class="section-head"><h2>Jan – April</h2><div class="section-count">Winter duathlon / early season</div></div>
+    <table>
+      <thead><tr><th>Date</th><th>Event</th><th>Distances / formats</th></tr></thead>
+      <tbody>
+        <tr>
+          <td class="date">15–16 Jan</td>
+          <td>
+            <div class="event-name">Spa Winter Duo-Athlon</div>
+            <div class="start">Start: Spa</div>
+            <div class="formats">Cross duathlon (run–MTB–run)</div>
+            <div class="region">Liège</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill fmt">5.5 / 19.5 / 5.5 km</span><span class="pill">solo / duo / relay</span></div></td>
+        </tr>
+        <tr>
+          <td class="date">30 Jan</td>
+          <td>
+            <div class="event-name">Crossduatlon Westrozebeke</div>
+            <div class="start">Start: Westrozebeke</div>
+            <div class="formats">Cross duathlon</div>
+            <div class="region">West Flanders</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">4 / 20 / 4 km</span><span class="pill">1.7 / 10 / 1.7 km</span></div></td>
+        </tr>
+        <tr>
+          <td class="date">14 Feb</td>
+          <td>
+            <div class="event-name">Crossduatlon Meetria</div>
+            <div class="start">Start: Recreatiedomein De Mosten</div>
+            <div class="formats">Cross duathlon</div>
+            <div class="region">Limburg</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">4 / 24 / 2 km</span></div></td>
+        </tr>
+        <tr>
+          <td class="date">14 Mar</td>
+          <td>
+            <div class="event-name">CrossDuathlon Amay (BK Cross Duathlon)</div>
+            <div class="start">Start: Amay</div>
+            <div class="formats">BK cross duathlon</div>
+            <div class="region">Liège</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">7.2 / 24.5 / 2.9 km</span><span class="pill">youth distances</span></div></td>
+        </tr>
+        <tr>
+          <td class="date">14 Mar</td>
+          <td>
+            <div class="event-name">Winter Cross Triathlon</div>
+            <div class="start">Start: Carlsbourg / Paliseul</div>
+            <div class="formats">Cross triathlon</div>
+            <div class="region">Luxembourg</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">400 m / 10 / 2.5 km</span><span class="pill">youth formats</span></div></td>
+        </tr>
+        <tr class="tbd">
+          <td class="date">~ late Apr<span class="tbd-tag">TBD</span></td>
+          <td>
+            <div class="event-name">Inofec Sprint Triatlon Tielt</div>
+            <div class="start">Start: Tielt</div>
+            <div class="formats">Sprint</div><div class="note">Ran 26 Apr 2026 — 2027 date not published yet</div>
+            <div class="region">West Flanders</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill fmt">0.75 / 20 / 5 km</span></div></td>
+        </tr>
+        <tr>
+          <td class="date">18 Apr</td>
+          <td>
+            <div class="event-name">Sprint Triatlon Meulebeke</div>
+            <div class="start">Start: Meulebeke</div>
+            <div class="formats">Sprint</div>
+            <div class="region">West Flanders</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill fmt">0.5 / 20 / 5 km</span></div></td>
+        </tr></tbody>
+    </table>
+  </section>
+
+  <section class="section">
+    <div class="section-head"><h2>May</h2><div class="section-count">Peak spring + BK titles</div></div>
+    <table>
+      <thead><tr><th>Date</th><th>Event</th><th>Distances / formats</th></tr></thead>
+      <tbody>
+        <tr>
+          <td class="date">1–2 May</td>
+          <td>
+            <div class="event-name">KTT Triathlon weekend + BK Team Triathlon</div>
+            <div class="start">Start: Viersel (Nete canal)</div>
+            <div class="formats">BK Ploegentriatlon (1 May)</div>
+            <div class="region">Antwerp</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">team triathlon BK</span><span class="pill">weekend races</span></div></td>
+        </tr>
+        <tr>
+          <td class="date">2 May</td>
+          <td>
+            <div class="event-name">Potrell Triathlon de Peerdevisscher</div>
+            <div class="start">Start: Koksijde / Oostduinkerke</div>
+            <div class="formats">Olympic / kwart</div>
+            <div class="region">West Flanders</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill fmt">1 / 40 / 10 km</span></div></td>
+        </tr>
+        <tr class="tbd">
+          <td class="date">~ early May<span class="tbd-tag">TBD</span></td>
+          <td>
+            <div class="event-name">Veurne 1/8 &amp; 1/4 Triathlon</div>
+            <div class="start">Start: Veurne</div>
+            <div class="note">Ran 3 May 2026</div>
+            <div class="region">West Flanders</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">1.2 / 45 / 12 km</span></div></td>
+        </tr>
+        <tr>
+          <td class="date">6 May</td>
+          <td>
+            <div class="event-name">TVH Triatlon Izegem (Stadstriatlon)</div>
+            <div class="start">Start: Izegem (Roeselare–Leie canal)</div>
+            <div class="formats">Olympic + super sprint · Ascension Day</div>
+            <div class="region">West Flanders</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill fmt">1 / 40 / 10 km</span><span class="pill">0.35 / 12 / 3.5 km</span></div></td>
+        </tr>
+        <tr>
+          <td class="date">8 May</td>
+          <td>
+            <div class="event-name">BK Sprint Triathlon Zwevegem</div>
+            <div class="start">Start: Zwevegem</div>
+            <div class="formats">Belgian Championship sprint</div>
+            <div class="region">West Flanders</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill fmt">sprint BK</span></div></td>
+        </tr>
+        <tr>
+          <td class="date">9 May</td>
+          <td>
+            <div class="event-name">Halve Triatlon Lievegem</div>
+            <div class="start">Start: Beke / Lievegem</div>
+            <div class="formats">Middle / half</div>
+            <div class="region">East Flanders</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill long">1.9 / 90 / 21 km</span></div></td>
+        </tr>
+        <tr>
+          <td class="date">9 May</td>
+          <td>
+            <div class="event-name">Leuven City Triatlon</div>
+            <div class="start">Start: Leuvense Vaart / Wilsele → historic centre</div>
+            <div class="formats">City triathlon · individual / duo / trio</div>
+            <div class="region">Flemish Brabant</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill fmt">0.75 / 36 / 10.3 km</span></div></td>
+        </tr>
+        <tr class="tbd">
+          <td class="date">~ mid May<span class="tbd-tag">TBD</span></td>
+          <td>
+            <div class="event-name">Ros Beiaard City Triathlon Dendermonde</div>
+            <div class="start">Start: Dendermonde</div>
+            <div class="note">Ran mid-May 2026</div>
+            <div class="region">East Flanders</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">olympic / sprint TBC</span></div></td>
+        </tr>
+        <tr class="tbd">
+          <td class="date">~ mid May<span class="tbd-tag">TBD</span></td>
+          <td>
+            <div class="event-name">Geel 1/8 &amp; 1/4 Triatlon</div>
+            <div class="start">Start: Geel</div>
+            <div class="note">Ran mid-May 2026</div>
+            <div class="region">Antwerp</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">1 / 40 / 10.2 km</span><span class="pill">sprint</span></div></td>
+        </tr>
+        <tr>
+          <td class="date">16 May</td>
+          <td>
+            <div class="event-name">Triathlon de Seneffe (40th edition)</div>
+            <div class="start">Start: Seneffe</div>
+            <div class="formats">Olympic + promo</div>
+            <div class="region">Hainaut</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">Olympic / DO</span><span class="pill">Promo</span></div></td>
+        </tr>
+        <tr class="tbd">
+          <td class="date">16 May<span class="tbd-tag">TBD</span></td>
+          <td>
+            <div class="event-name">ILUMEN / 111 Triathlon Bilzen</div>
+            <div class="start">Start: Bilzen</div>
+            <div class="note">Sportsites lists 1 / 100 / 10 km for 16 May 2027</div>
+            <div class="region">Limburg</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">1 / 100 / 10 km</span><span class="pill">other formats TBC</span></div></td>
+        </tr>
+        <tr>
+          <td class="date">23 May</td>
+          <td>
+            <div class="event-name">BK Standard / Kwarttriatlon Freux</div>
+            <div class="start">Start: Freux (Libramont)</div>
+            <div class="formats">Belgian Championship olympic</div>
+            <div class="region">Luxembourg</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill fmt">1.5 / 40 / 10 km</span></div></td>
+        </tr>
+        <tr class="tbd">
+          <td class="date">~ May<span class="tbd-tag">TBD</span></td>
+          <td>
+            <div class="event-name">BATT Éco Triathlon Freux</div>
+            <div class="start">Start: Freux</div>
+            <div class="note">Ran 24 May 2026; BK standard is confirmed Freux 23 May 2027 — may be same weekend</div>
+            <div class="region">Luxembourg</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">1.5 / 40 / 10 km</span></div></td>
+        </tr>
+        <tr>
+          <td class="date">30 May</td>
+          <td>
+            <div class="event-name">Viven Triatlon Damme</div>
+            <div class="start">Start: Damme / Oostkerke</div>
+            <div class="formats">Olympic / kwart (+ aquabike option)</div>
+            <div class="region">West Flanders</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill fmt">1 / 45 / 10 km</span><span class="pill">aquabike 1 / 45</span></div></td>
+        </tr>
+        <tr>
+          <td class="date">29 May</td>
+          <td>
+            <div class="event-name">Swimrun Brugge</div>
+            <div class="start">Start: Sint-Pietersplas, Bruges</div>
+            <div class="formats">Swimrun</div>
+            <div class="region">West Flanders</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill fmt">swimrun formats</span></div></td>
+        </tr>
+        <tr class="tbd">
+          <td class="date">30 May<span class="tbd-tag">TBD</span></td>
+          <td>
+            <div class="event-name">Antwerp Chillathlon</div>
+            <div class="start">Start: Antwerp</div>
+            <div class="note">Listed on calendars for 30 May 2027; confirm on chillathlon.com</div>
+            <div class="region">Antwerp</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill fmt">Olympic / kwart</span></div></td>
+        </tr>
+        <tr class="tbd">
+          <td class="date">~ late May<span class="tbd-tag">TBD</span></td>
+          <td>
+            <div class="event-name">HB Accountants Triatlon Turnhout (Taxantria)</div>
+            <div class="start">Start: Turnhout</div>
+            <div class="note">Ran 31 May 2026 (hosted BK standard in 2026)</div>
+            <div class="region">Antwerp</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">1.5 / 40 / 10 km</span></div></td>
+        </tr></tbody>
+    </table>
+  </section>
+
+  <section class="section">
+    <div class="section-head"><h2>June – July</h2><div class="section-count">Big city + Ardennes + Cave BK</div></div>
+    <table>
+      <thead><tr><th>Date</th><th>Event</th><th>Distances / formats</th></tr></thead>
+      <tbody>
+        <tr>
+          <td class="date">6 Jun</td>
+          <td>
+            <div class="event-name">XTERRA Belgium</div>
+            <div class="start">Start: Namur Citadel</div>
+            <div class="formats">Cross triathlon + duathlon</div>
+            <div class="region">Namur</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill fmt">1.5 / 43 / 10 km</span><span class="pill">0.5 / 21 / 5 km</span><span class="pill">discovery / kids / duathlon</span></div></td>
+        </tr>
+        <tr>
+          <td class="date">19 Jun</td>
+          <td>
+            <div class="event-name">Triatlon Brugge</div>
+            <div class="start">Start: Bruges</div>
+            <div class="formats">Olympic / kwart (2 bike options)</div>
+            <div class="region">West Flanders</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill fmt">1 / 45 / 10 km</span><span class="pill">1 / 40 / 10 km</span></div></td>
+        </tr>
+        <tr class="tbd">
+          <td class="date">12–13 Jun<span class="tbd-tag">TBD</span></td>
+          <td>
+            <div class="event-name">Trifest Swim Bike Run for Fun</div>
+            <div class="start">Start: listed on sportsites (confirm venue)</div>
+            <div class="formats">Fun / experience triathlon</div>
+            <div class="note">Listed 12–13 Jun 2027 as 1 / 40 / 10 — confirm organiser</div>
+            <div class="region">Belgium</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill fmt">1 / 40 / 10 km</span></div></td>
+        </tr>
+        <tr>
+          <td class="date">26 Jun</td>
+          <td>
+            <div class="event-name">Lollepotters Triatlon</div>
+            <div class="start">Start: Rijkevorsel</div>
+            <div class="formats">Short / intro triathlon · 32nd edition</div>
+            <div class="region">Antwerp</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill fmt">0.3 / 20 / 4 km</span></div></td>
+        </tr>
+        <tr class="tbd">
+          <td class="date">~ early Jun<span class="tbd-tag">TBD</span></td>
+          <td>
+            <div class="event-name">Roesel Triatlon &amp; Trio</div>
+            <div class="start">Start: Roeselare</div>
+            <div class="note">Ran 7 Jun 2026</div>
+            <div class="region">West Flanders</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">0.6 / 20 / 5 km</span><span class="pill">trio</span></div></td>
+        </tr>
+        <tr class="tbd">
+          <td class="date">~ late Jun<span class="tbd-tag">TBD</span></td>
+          <td>
+            <div class="event-name">Meetjesland Kwart &amp; Trio Eeklo</div>
+            <div class="start">Start: Eeklo</div>
+            <div class="note">Ran 28 Jun 2026</div>
+            <div class="region">East Flanders</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">1 / 40 / 10 km</span><span class="pill">trio</span></div></td>
+        </tr>
+        <tr class="tbd">
+          <td class="date">~ late Jun<span class="tbd-tag">TBD</span></td>
+          <td>
+            <div class="event-name">CAAAP Kortrijk City Triatlon</div>
+            <div class="start">Start: Kortrijk</div>
+            <div class="note">Ran 21 Jun 2026</div>
+            <div class="region">West Flanders</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">1 / 44 / 10 km</span><span class="pill">trio / business</span></div></td>
+        </tr>
+        <tr>
+          <td class="date">10 Jul</td>
+          <td>
+            <div class="event-name">Triathlon de la Salm</div>
+            <div class="start">Start: Vielsalm</div>
+            <div class="formats">Olympic + sprint</div>
+            <div class="region">Luxembourg</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill fmt">1.5 / 42 / 10 km</span><span class="pill">0.75 / 21 / 5 km</span></div></td>
+        </tr>
+        <tr class="tbd">
+          <td class="date">~ mid Jul<span class="tbd-tag">TBD</span></td>
+          <td>
+            <div class="event-name">TriTime1880 Kwarttriatlon</div>
+            <div class="start">Start: Kapelle-op-den-Bos</div>
+            <div class="note">Ran 21 Jul 2026</div>
+            <div class="region">Flemish Brabant</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">1 / 40 / 10 km</span></div></td>
+        </tr>
+        <tr>
+          <td class="date">24–25 Jul</td>
+          <td>
+            <div class="event-name">The Cave Triathlon + BK Middle Distance</div>
+            <div class="start">Start: Kanne (Riemst)</div>
+            <div class="formats">Half / 70.3 (BK on Sun 25 Jul) + sprint Sat</div>
+            <div class="region">Limburg</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill long">1.9 / 90 / 21 km</span><span class="pill">0.75 / 30 / 6 km</span></div></td>
+        </tr></tbody>
+    </table>
+  </section>
+
+  <section class="section">
+    <div class="section-head"><h2>August – October</h2><div class="section-count">Full Ironman + late season</div></div>
+    <table>
+      <thead><tr><th>Date</th><th>Event</th><th>Distances / formats</th></tr></thead>
+      <tbody>
+        <tr>
+          <td class="date">1 Aug</td>
+          <td>
+            <div class="event-name">Ostbelgien Triathlon</div>
+            <div class="start">Start: Eupen</div>
+            <div class="formats">Middle distance</div>
+            <div class="region">Liège</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill long">1.9 / 73.5 / 20 km</span></div></td>
+        </tr>
+        <tr>
+          <td class="date">7–8 Aug</td>
+          <td>
+            <div class="event-name">XTERRA Ardennes</div>
+            <div class="start">Start: Lac de la Gileppe</div>
+            <div class="formats">Cross triathlon (long / full / sprint) · schedule subject to change</div>
+            <div class="region">Liège</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill long">1.9 / 70 / 16 km</span><span class="pill">1 / 42 / 8 km</span><span class="pill">0.25 / 18 / 3 km</span></div></td>
+        </tr>
+        <tr class="tbd">
+          <td class="date">8 Aug<span class="tbd-tag">TBD</span></td>
+          <td>
+            <div class="event-name">Hoeks Triatlon Lommel</div>
+            <div class="start">Start: Lommel</div>
+            <div class="formats">Olympic + sprint + trio</div><div class="note">Traditionally 2nd Sunday of August</div>
+            <div class="region">Limburg</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">1.5 / 40 / 10 km</span><span class="pill">0.75 / 20 / 5 km</span><span class="pill">trio</span></div></td>
+        </tr>
+        <tr class="tbd">
+          <td class="date">~ early Aug<span class="tbd-tag">TBD</span></td>
+          <td>
+            <div class="event-name">Swim, Bike, Run FUN (Better Tri Together)</div>
+            <div class="start">Start: Domein Lilse Bergen, Lille / Hemeldonk</div>
+            <div class="formats">Experience triathlon · free order of disciplines · e-bikes OK</div>
+            <div class="note">5th edition ran 2 Aug 2026; 2027 date not published yet — expect early August</div>
+            <div class="region">Antwerp</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">micro 50 m / 8 / 1.8 km</span><span class="pill">mini 380 m / 20 / 5.9 km</span><span class="pill">maxi 1 / 40 / 10 km</span></div></td>
+        </tr>
+        <tr class="tbd">
+          <td class="date">~1 Aug<span class="tbd-tag">TBD</span></td>
+          <td>
+            <div class="event-name">Triathlon De Bres</div>
+            <div class="start">Start: Rijkevorsel</div>
+            <div class="note">Ran 1 Aug 2026 (evening start)</div>
+            <div class="region">Antwerp</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">0.4 / 22 / 4 km</span></div></td>
+        </tr>
+        <tr class="tbd">
+          <td class="date">14 Aug<span class="tbd-tag">TBD</span></td>
+          <td>
+            <div class="event-name">Sterke Peer Triatlon</div>
+            <div class="start">Start: Wuustwezel</div>
+            <div class="note">Listed for 14 Aug 2027 on regional calendars</div>
+            <div class="formats">Sprint</div>
+            <div class="region">Antwerp</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill fmt">sprint</span></div></td>
+        </tr>
+        <tr>
+          <td class="date">22 Aug</td>
+          <td>
+            <div class="event-name">City Triathlon Deinze</div>
+            <div class="start">Start: Deinze (Grote Markt finish)</div>
+            <div class="formats">City triathlon · drafting / non-drafting / relay</div>
+            <div class="region">East Flanders</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill long">1 / 75 / 10 km</span><span class="pill">0.75 / 20 / 5 km</span></div></td>
+        </tr>
+        <tr class="tbd">
+          <td class="date">~ late Aug<span class="tbd-tag">TBD</span></td>
+          <td>
+            <div class="event-name">Mr. T. Sporta Triathlon Gent</div>
+            <div class="start">Start: Ghent</div>
+            <div class="note">Ran 23 Aug 2026</div>
+            <div class="region">East Flanders</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">0.8 / 20 / 5 km</span><span class="pill">0.3 / 10 / 2.5 km</span></div></td>
+        </tr>
+        <tr class="tbd">
+          <td class="date">~ late Aug<span class="tbd-tag">TBD</span></td>
+          <td>
+            <div class="event-name">Grenstriatlon Boekhoute</div>
+            <div class="start">Start: Boekhoute</div>
+            <div class="note">Ran 29 Aug 2026</div>
+            <div class="region">East Flanders</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">0.75 / 21 / 5 km</span></div></td>
+        </tr>
+        <tr class="tbd">
+          <td class="date">~ late Aug<span class="tbd-tag">TBD</span></td>
+          <td>
+            <div class="event-name">Triathlon de Chièvres</div>
+            <div class="start">Start: Chièvres</div>
+            <div class="note">Ran 30 Aug 2026</div>
+            <div class="region">Hainaut</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">1.5 / 40 / 10 km</span></div></td>
+        </tr>
+        <tr>
+          <td class="date">5 Sep</td>
+          <td>
+            <div class="event-name">IRONMAN Belgium Knokke-Heist</div>
+            <div class="start">Start: Swim Sluis (NL) → finish Knokke-Heist</div>
+            <div class="formats">Full Ironman · replaces 70.3 + 5150 at this venue</div>
+            <div class="region">West Flanders</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill long">3.8 / 180 / 42.2 km</span></div></td>
+        </tr>
+        <tr>
+          <td class="date">12 Sep</td>
+          <td>
+            <div class="event-name">BK Youth Triathlon Hofstade</div>
+            <div class="start">Start: Sport Vlaanderen Hofstade</div>
+            <div class="formats">Belgian Championship youth</div>
+            <div class="region">Flemish Brabant</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill fmt">youth formats</span></div></td>
+        </tr>
+        <tr class="tbd">
+          <td class="date">~ early Sep<span class="tbd-tag">TBD</span></td>
+          <td>
+            <div class="event-name">Hofstade 1/4 + Short + Business Triathlon</div>
+            <div class="start">Start: Sport Vlaanderen Hofstade</div>
+            <div class="note">Ran 5 Sep 2026; youth BK confirmed Hofstade 12 Sep 2027</div>
+            <div class="region">Flemish Brabant</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">1.5 / 38 / 10.2 km</span></div></td>
+        </tr>
+        <tr class="tbd">
+          <td class="date">~ mid Sep<span class="tbd-tag">TBD</span></td>
+          <td>
+            <div class="event-name">Triathlon du Powermaxx</div>
+            <div class="start">Start: Saint-Léger</div>
+            <div class="note">Ran 13 Sep 2026</div>
+            <div class="region">Luxembourg</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">0.75 / 20 / 5 km</span></div></td>
+        </tr>
+        <tr class="tbd">
+          <td class="date">~ late Sep<span class="tbd-tag">TBD</span></td>
+          <td>
+            <div class="event-name">Brasschaat 1/4 &amp; 1/8 Triatlon</div>
+            <div class="start">Start: Brasschaat</div>
+            <div class="note">41st edition ran 27 Sep 2026</div>
+            <div class="region">Antwerp</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">1 / 45 / 10 km</span><span class="pill">0.75 / 25 / 5 km</span></div></td>
+        </tr>
+        <tr>
+          <td class="date">18–19 Sep</td>
+          <td>
+            <div class="event-name">Openlakes Belgium</div>
+            <div class="start">Start: Lac de l'Eau d'Heure</div>
+            <div class="formats">Olympic + sprint (+ half)</div>
+            <div class="region">Hainaut</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">1.5 / 42 / 10 km</span><span class="pill">0.5 / 21 / 5 km</span><span class="pill">half available</span></div></td>
+        </tr>
+        <tr>
+          <td class="date">18 Sep</td>
+          <td>
+            <div class="event-name">BK Youth Mixed Relay Willebroek</div>
+            <div class="start">Start: Willebroek</div>
+            <div class="formats">New BK format 2027</div>
+            <div class="region">Antwerp</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill fmt">mixed relay</span></div></td>
+        </tr>
+        <tr>
+          <td class="date">24–26 Sep</td>
+          <td>
+            <div class="event-name">Long Course Weekend Belgium</div>
+            <div class="start">Start: Nieuwpoort</div>
+            <div class="formats">Full / middle / swim–bike–run weekend</div>
+            <div class="region">West Flanders</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill long">3.8 / 180 / 42.2 km</span><span class="pill long">1.9 / 90 / 21.1 km</span><span class="pill">single disciplines</span></div></td>
+        </tr>
+        <tr class="tbd">
+          <td class="date">~ late Sep<span class="tbd-tag">TBD</span></td>
+          <td>
+            <div class="event-name">Triathlon d'Opprebais</div>
+            <div class="start">Start: Opprebais</div>
+            <div class="note">Ran 20 Sep 2026 (Supercoupe finale)</div>
+            <div class="region">Walloon Brabant</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">1.5 / 40 / 10 km</span></div></td>
+        </tr>
+        <tr>
+          <td class="date">3 Oct</td>
+          <td>
+            <div class="event-name">BK Middle Distance Duathlon Bellegem</div>
+            <div class="start">Start: Bellegem</div>
+            <div class="formats">Belgian Championship</div>
+            <div class="region">West Flanders</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill fmt">middle duathlon BK</span></div></td>
+        </tr>
+        <tr>
+          <td class="date">10 Oct</td>
+          <td>
+            <div class="event-name">BK Sprint + Youth Duathlon Ocquier</div>
+            <div class="start">Start: Ocquier</div>
+            <div class="formats">Belgian Championship</div>
+            <div class="region">Liège</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">sprint duathlon BK</span><span class="pill">youth</span></div></td>
+        </tr>
+        <tr class="tbd">
+          <td class="date">~ early Oct<span class="tbd-tag">TBD</span></td>
+          <td>
+            <div class="event-name">Triathlon d'Andenne</div>
+            <div class="start">Start: Andenne Arena</div>
+            <div class="note">Ran 4 Oct 2026</div>
+            <div class="region">Namur</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">formats TBC</span></div></td>
+        </tr></tbody>
+    </table>
+  </section>
+<p class="footer-note">v1.1 · Added Swim Bike Run FUN (Lilse Bergen), Trifest, Leuven City, Lollepotters, Deinze, Bilzen 111, Swimrun Brugge + many 2026 club returnees as TBD.</p>
+</body></html>

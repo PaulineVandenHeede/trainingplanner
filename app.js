@@ -18,10 +18,10 @@ function tt(key, vars) {
   return typeof window.t === "function" ? window.t(key, vars) : key;
 }
 const KIND_MATCH = {
-  run: ["run"], quality: ["run"], long: ["run", "walk"], event: ["run", "walk", "bike", "swim", "ski"],
-  race: ["run", "walk", "bike", "swim", "ski"],
-  walk: ["walk"], walkrun: ["run", "walk"], ski: ["ski"], swim: ["swim"], walkswim: ["swim"], bike: ["bike"],
-  brick: ["bike", "run"],
+  run: ["run"], quality: ["run"], long: ["run", "walk"], event: ["run", "walk", "bike", "ebike", "swim", "ski"],
+  race: ["run", "walk", "bike", "ebike", "swim", "ski"],
+  walk: ["walk"], walkrun: ["run", "walk"], ski: ["ski"], swim: ["swim"], walkswim: ["swim"],
+  bike: ["bike"], ebike: ["ebike"], brick: ["bike", "run"],
 };
 const AGENDA_EVENT_SPORTS = () => (window.EVENT_SPORTS || ["run", "swim", "bike", "triathlon", "duathlon", "aquathlon", "walk", "ski"]);
 const LEG_SPORTS = () => AGENDA_EVENT_SPORTS().filter((s) => !window.isMultiDisciplineSport?.(s));
@@ -128,6 +128,34 @@ function matchPlanDay(plan, dayActs) {
       match: null,
       unmatched: acts.slice(),
       byDatetime: {},
+    };
+  }
+
+  // E-bike commute days are often several short legs — match on total distance.
+  if (plan.kind === "ebike") {
+    const legs = acts.filter((a) => a.cat === "ebike");
+    if (!legs.length) {
+      return {
+        trainable: true,
+        done: false,
+        matched: null,
+        match: null,
+        unmatched: acts.slice(),
+        byDatetime: {},
+      };
+    }
+    const totalDist = legs.reduce((sum, a) => sum + (Number(a.dist) || 0), 0);
+    const synthetic = { ...legs[0], dist: totalDist };
+    const m = scoreActivityAgainstPlan(synthetic, plan);
+    const byDatetime = {};
+    for (const a of legs) byDatetime[a.datetime] = { ...m, leg: "ebike", totalDist };
+    return {
+      trainable: true,
+      done: !!m,
+      matched: legs[0],
+      match: m ? { ...m, legs: legs.length, totalDist } : null,
+      unmatched: acts.filter((a) => a.cat !== "ebike"),
+      byDatetime,
     };
   }
 
@@ -543,20 +571,35 @@ window.searchPublicEvents = async function searchPublicEvents(q) {
       .limit(30);
     return { data, error };
   };
-  let { data, error } = await runQuery("id,name,date,km,sport,swim_m,bike_km");
-  if (error) ({ data, error } = await runQuery("id,name,date,km"));
-  if (error || !data) return [];
+  let remote = [];
+  try {
+    let { data, error } = await runQuery("id,name,date,km,sport,swim_m,bike_km,location");
+    if (error) ({ data, error } = await runQuery("id,name,date,km,sport,swim_m,bike_km"));
+    if (error) ({ data, error } = await runQuery("id,name,date,km"));
+    if (!error && data) remote = data;
+  } catch { /* ignore */ }
+  const local = typeof window.searchEventCatalog === "function" ? window.searchEventCatalog(safe, { limit: 30 }) : [];
   const seen = new Set();
-  return data.filter((ev) => {
-    const key = `${(ev.name || "").toLowerCase()}|${ev.date}|${ev.km}`;
-    if (seen.has(key)) return false;
+  const out = [];
+  for (const ev of [...remote, ...local]) {
+    const key = `${(ev.name || "").toLowerCase()}|${ev.date}|${ev.km ?? ""}`;
+    if (seen.has(key)) continue;
     seen.add(key);
-    return true;
-  }).map((ev) => ({
-    ...ev,
-    sport: typeof window.inferSportFromEvent === "function" ? window.inferSportFromEvent(ev) : (ev.sport || "run"),
-  }));
+    out.push({
+      ...ev,
+      sport: typeof window.inferSportFromEvent === "function" ? window.inferSportFromEvent(ev) : (ev.sport || "run"),
+    });
+    if (out.length >= 30) break;
+  }
+  return out;
 };
+
+function isCatalogSourceId(id) {
+  const s = String(id || "");
+  if (!s) return false;
+  if (s.startsWith("be2027-") || s.startsWith("cat-")) return true;
+  return !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(s);
+}
 
 async function loadActivities() {
   if (!CURRENT_USER_ID) return [];
@@ -636,7 +679,7 @@ function stravaViewLink(a) {
 
 function plannedLogSport(plan) {
   if (!plan) return "run";
-  if (plan.kind === "ski" || plan.kind === "walk" || plan.kind === "swim" || plan.kind === "bike") {
+  if (plan.kind === "ski" || plan.kind === "walk" || plan.kind === "swim" || plan.kind === "bike" || plan.kind === "ebike") {
     return plan.kind;
   }
   const label = String(plan.label || "").toLowerCase();
@@ -804,6 +847,11 @@ let eventFormDraft = null;
 let eventFollowUpId = null;
 let eventEditingId = null;
 let eventPersonalDraft = null;
+let eventsPageTab = "agenda"; // agenda | calendar
+let catalogFilters = { sport: "all", minKm: 0, maxKm: null, q: "" };
+let catalogFiltersOpen = false;
+let catalogMonth = null; // YYYY-MM
+let catalogSelectedDay = null; // YYYY-MM-DD
 
 function captureEventFormDraft(formEl) {
   const form = formEl || document.querySelector("#app .event-form");
@@ -2926,22 +2974,445 @@ function eventsCard(now, upcoming, opts = {}) {
     </section>`;
 }
 
+function catalogDistanceExtent(sport = "all") {
+  const rows = window.EVENT_CATALOG || [];
+  let max = 0;
+  for (const row of rows) {
+    if (sport && sport !== "all" && row.sport !== sport) continue;
+    const km = Number(row.km);
+    if (km > max) max = km;
+  }
+  if (!(max > 0)) max = sport === "bike" ? 200 : sport === "triathlon" ? 50 : 50;
+  const step = sport === "bike" || sport === "all" ? 5 : 1;
+  const ceiling = Math.max(step, Math.ceil(max / step) * step);
+  return { min: 0, max: ceiling, step };
+}
+
+function catalogRangeValues(sport = catalogFilters.sport || "all") {
+  const extent = catalogDistanceExtent(sport);
+  let minKm = Number(catalogFilters.minKm);
+  let maxKm = catalogFilters.maxKm == null ? extent.max : Number(catalogFilters.maxKm);
+  if (!Number.isFinite(minKm) || minKm < extent.min) minKm = extent.min;
+  if (!Number.isFinite(maxKm) || maxKm > extent.max) maxKm = extent.max;
+  if (minKm > maxKm) minKm = maxKm;
+  return { ...extent, minKm, maxKm, isFull: minKm <= extent.min && maxKm >= extent.max };
+}
+
+function catalogActiveDistBounds(sport = catalogFilters.sport || "all") {
+  const range = catalogRangeValues(sport);
+  if (range.isFull) return { minKm: null, maxKm: null };
+  return { minKm: range.minKm, maxKm: range.maxKm };
+}
+
+function catalogRangeLabelText(range = catalogRangeValues()) {
+  const unit = typeof distUnit === "function" ? distUnit() : "km";
+  if (range.isFull) return tt("events.distAny");
+  return tt("events.distRangeValue", { min: range.minKm, max: range.maxKm, unit });
+}
+
+function catalogExtraFilterCount() {
+  const range = catalogRangeValues(catalogFilters.sport || "all");
+  let n = 0;
+  if (!range.isFull) n += 1;
+  if (String(catalogFilters.q || "").trim()) n += 1;
+  return n;
+}
+
+function catalogRangeSliderHtml(sport) {
+  const range = catalogRangeValues(sport);
+  const minPct = ((range.minKm - range.min) / (range.max - range.min || 1)) * 100;
+  const maxPct = ((range.maxKm - range.min) / (range.max - range.min || 1)) * 100;
+  const hint = sport === "triathlon" ? tt("events.distRangeTriHint") : tt("events.distRangeHint");
+  return `
+    <div class="catalog-range" data-catalog-range>
+      <div class="catalog-range-head">
+        <div>
+          <span class="catalog-range-title">${esc(tt("events.distRange"))}</span>
+          <span class="muted small-text catalog-range-hint">${esc(hint)}</span>
+        </div>
+        <strong class="catalog-range-value">${esc(catalogRangeLabelText(range))}</strong>
+      </div>
+      <div class="catalog-range-sliders" style="--range-min:${minPct}%;--range-max:${maxPct}%;">
+        <input type="range" name="catalog_min_km" min="${range.min}" max="${range.max}" step="${range.step}" value="${range.minKm}" aria-label="${esc(tt("events.distMin"))}" />
+        <input type="range" name="catalog_max_km" min="${range.min}" max="${range.max}" step="${range.step}" value="${range.maxKm}" aria-label="${esc(tt("events.distMax"))}" />
+      </div>
+      <div class="catalog-range-scale">
+        <span>0</span>
+        <span>${range.max} ${esc(typeof distUnit === "function" ? distUnit() : "km")}</span>
+      </div>
+    </div>`;
+}
+
+function catalogFilterButtonsHtml() {
+  const open = !!catalogFiltersOpen;
+  const active = catalogExtraFilterCount();
+  return `
+    <span class="catalog-legend-sep" aria-hidden="true"></span>
+    <button type="button" class="button ghost small catalog-filter-btn${open ? " is-open" : ""}${active ? " has-filters" : ""}" data-action="catalog-filters-toggle" aria-expanded="${open ? "true" : "false"}" aria-controls="catalog-filters-panel">
+      ${esc(tt("events.filters"))}${active ? ` <span class="catalog-filter-badge">${active}</span>` : ""}
+    </button>
+    ${active ? `<button type="button" class="button ghost small" data-action="catalog-filters-clear">${esc(tt("events.filtersClear"))}</button>` : ""}`;
+}
+
+function catalogFiltersPanelHtml(sport, q) {
+  const open = !!catalogFiltersOpen;
+  return `
+    <div class="catalog-filters-panel" id="catalog-filters-panel" ${open ? "" : "hidden"}>
+      <label class="catalog-search">
+        <span class="catalog-range-title">${esc(tt("events.calendarSearch"))}</span>
+        <input type="search" name="catalog_q" value="${esc(q)}" placeholder="${esc(tt("events.calendarSearchPh"))}" autocomplete="off" />
+      </label>
+      ${catalogRangeSliderHtml(sport)}
+    </div>`;
+}
+
+function applyCatalogRangeFromInput(input) {
+  if (!input) return catalogRangeValues();
+  const sport = catalogFilters.sport || "all";
+  const extent = catalogDistanceExtent(sport);
+  const range = catalogRangeValues(sport);
+  let minKm = range.minKm;
+  let maxKm = range.maxKm;
+  const value = Number(input.value);
+  if (input.name === "catalog_min_km") {
+    minKm = Math.min(Math.max(extent.min, value), maxKm);
+    input.value = String(minKm);
+  } else if (input.name === "catalog_max_km") {
+    maxKm = Math.max(Math.min(extent.max, value), minKm);
+    input.value = String(maxKm);
+  }
+  catalogFilters = {
+    ...catalogFilters,
+    minKm,
+    maxKm: maxKm >= extent.max && minKm <= extent.min ? null : maxKm,
+  };
+  if (minKm <= extent.min && (catalogFilters.maxKm == null || maxKm >= extent.max)) {
+    catalogFilters = { ...catalogFilters, minKm: 0, maxKm: null };
+  }
+  return catalogRangeValues(sport);
+}
+
+function syncCatalogRangeUi(range) {
+  const root = document.querySelector("[data-catalog-range]");
+  if (!root || !range) return;
+  const valueEl = root.querySelector(".catalog-range-value");
+  if (valueEl) valueEl.textContent = catalogRangeLabelText(range);
+  const track = root.querySelector(".catalog-range-sliders");
+  if (track) {
+    const minPct = ((range.minKm - range.min) / (range.max - range.min || 1)) * 100;
+    const maxPct = ((range.maxKm - range.min) / (range.max - range.min || 1)) * 100;
+    track.style.setProperty("--range-min", `${minPct}%`);
+    track.style.setProperty("--range-max", `${maxPct}%`);
+  }
+  const minInput = root.querySelector("input[name=catalog_min_km]");
+  const maxInput = root.querySelector("input[name=catalog_max_km]");
+  if (minInput) minInput.value = String(range.minKm);
+  if (maxInput) maxInput.value = String(range.maxKm);
+}
+
+function catalogEventGroups(rows) {
+  const map = new Map();
+  for (const row of rows) {
+    const key = `${row.date}|${row.name}|${row.sport}`;
+    let g = map.get(key);
+    if (!g) {
+      g = {
+        key,
+        name: row.name,
+        date: row.date,
+        end_date: row.end_date,
+        sport: row.sport,
+        location: row.location,
+        region: row.region,
+        tbd: !!row.tbd,
+        formats: row.formats,
+        options: [],
+      };
+      map.set(key, g);
+    }
+    g.tbd = g.tbd || !!row.tbd;
+    g.options.push(row);
+  }
+  return [...map.values()];
+}
+
+function catalogSportLabel(sport) {
+  return (window.SPORT_LABEL && window.SPORT_LABEL[sport]) || sport || "";
+}
+
+function catalogDistLabel(row) {
+  if (row.distance_label) return row.distance_label;
+  if (row.sport === "triathlon" && (row.swim_m || row.bike_km)) {
+    const swim = row.swim_m != null
+      ? (row.swim_m >= 1000 ? `${(row.swim_m / 1000).toFixed(row.swim_m % 1000 ? 2 : 0)}` : `${row.swim_m} m`)
+      : "–";
+    const bike = row.bike_km != null ? row.bike_km : "–";
+    const run = row.km != null ? row.km : "–";
+    return row.swim_m == null ? `${run} / ${bike} / ${run}` : `${swim} / ${bike} / ${run} km`;
+  }
+  return row.km != null ? fmtDistWithUnit(row.km) : "—";
+}
+
+function catalogShiftMonth(monthKey, delta) {
+  const [y, m] = String(monthKey || "2027-01").split("-").map(Number);
+  const d = new Date(y, (m - 1) + delta, 1);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+}
+
+function catalogDefaultMonth(groups) {
+  const nowKey = ymd(today()).slice(0, 7);
+  if (groups.some((g) => String(g.date || "").slice(0, 7) === nowKey)) return nowKey;
+  const upcoming = groups.find((g) => String(g.date || "").slice(0, 7) >= nowKey);
+  if (upcoming) return String(upcoming.date).slice(0, 7);
+  if (groups.length) return String(groups[0].date).slice(0, 7);
+  return nowKey < "2027-01" ? "2027-01" : nowKey;
+}
+
+function ensureCatalogMonth(groups) {
+  if (!catalogMonth || !/^\d{4}-\d{2}$/.test(catalogMonth)) {
+    catalogMonth = catalogDefaultMonth(groups);
+  }
+  if (catalogSelectedDay && catalogSelectedDay.slice(0, 7) !== catalogMonth) {
+    catalogSelectedDay = null;
+  }
+  return catalogMonth;
+}
+
+function catalogCoversDay(g, dayStr) {
+  const start = String(g.date || "").slice(0, 10);
+  if (!start || !dayStr) return false;
+  const end = String(g.end_date || g.date || "").slice(0, 10);
+  return dayStr >= start && dayStr <= end;
+}
+
+function catalogInMonth(g, monthKey) {
+  const start = String(g.date || "").slice(0, 10);
+  const end = String(g.end_date || g.date || "").slice(0, 10);
+  if (!start || !monthKey) return false;
+  const monthStart = `${monthKey}-01`;
+  const last = new Date(Number(monthKey.slice(0, 4)), Number(monthKey.slice(5, 7)), 0).getDate();
+  const monthEnd = `${monthKey}-${String(last).padStart(2, "0")}`;
+  return start <= monthEnd && end >= monthStart;
+}
+
+function catalogDayMarks(groups, monthKey) {
+  const marks = {};
+  for (const g of groups) {
+    if (!catalogInMonth(g, monthKey)) continue;
+    const start = String(g.date || "").slice(0, 10);
+    const end = String(g.end_date || g.date || "").slice(0, 10);
+    let cur = parseDate(start);
+    const stop = parseDate(end);
+    // Clamp iteration to visible month for multi-day events
+    const monthStart = parseDate(`${monthKey}-01`);
+    const last = new Date(monthStart.getFullYear(), monthStart.getMonth() + 1, 0);
+    if (cur < monthStart) cur = monthStart;
+    const limit = stop > last ? last : stop;
+    while (cur <= limit) {
+      const key = ymd(cur);
+      if (!marks[key]) marks[key] = { count: 0, sports: new Set(), tbd: false };
+      marks[key].count += 1;
+      marks[key].sports.add(g.sport);
+      marks[key].tbd = marks[key].tbd || !!g.tbd;
+      cur = addDays(cur, 1);
+    }
+  }
+  return marks;
+}
+
+function catalogMonthGridHtml(monthKey, marks) {
+  const monthStart = parseDate(`${monthKey}-01`);
+  const label = fmt(monthStart, { month: "long", year: "numeric" });
+  const startPad = (monthStart.getDay() + 6) % 7; // Monday-first
+  const daysInMonth = new Date(monthStart.getFullYear(), monthStart.getMonth() + 1, 0).getDate();
+  const todayStr = ymd(today());
+  const selected = catalogSelectedDay;
+  const dow = DAY_NAMES().map((n) => n.slice(0, 2));
+  const cells = [];
+  for (let i = 0; i < startPad; i++) cells.push(`<div class="cal-cell is-empty" aria-hidden="true"></div>`);
+  for (let day = 1; day <= daysInMonth; day++) {
+    const dateStr = `${monthKey}-${String(day).padStart(2, "0")}`;
+    const mark = marks[dateStr];
+    const has = !!mark?.count;
+    const sports = mark ? [...mark.sports] : [];
+    const classes = [
+      "cal-cell",
+      has ? "has-events" : "",
+      dateStr === todayStr ? "is-today" : "",
+      dateStr === selected ? "is-selected" : "",
+      mark?.tbd ? "is-tbd" : "",
+    ].filter(Boolean).join(" ");
+    const dots = sports.slice(0, 3).map((s) => `<span class="cal-dot sport-${esc(s)}"></span>`).join("");
+    const title = has
+      ? tt(mark.count === 1 ? "events.dayCountOne" : "events.dayCount", { count: mark.count })
+      : "";
+    cells.push(`
+      <button type="button" class="${classes}" data-action="catalog-day" data-date="${esc(dateStr)}" ${has ? "" : "disabled"} title="${esc(title)}" aria-pressed="${dateStr === selected ? "true" : "false"}">
+        <span class="cal-daynum">${day}</span>
+        ${has ? `<span class="cal-dots" aria-hidden="true">${dots}</span>` : ""}
+      </button>`);
+  }
+  while (cells.length % 7) cells.push(`<div class="cal-cell is-empty" aria-hidden="true"></div>`);
+  return `
+    <div class="catalog-month-nav">
+      <button type="button" class="button ghost small" data-action="catalog-month-prev" aria-label="${esc(tt("events.prevMonth"))}">‹</button>
+      <h3 class="catalog-month-label">${esc(label)}</h3>
+      <button type="button" class="button ghost small" data-action="catalog-month-next" aria-label="${esc(tt("events.nextMonth"))}">›</button>
+    </div>
+    <div class="catalog-cal" role="grid" aria-label="${esc(label)}">
+      <div class="cal-weekdays" aria-hidden="true">${dow.map((d) => `<span>${esc(d)}</span>`).join("")}</div>
+      <div class="cal-grid">${cells.join("")}</div>
+      ${catalogSportLegendHtml(catalogFilters.sport || "all")}
+    </div>`;
+}
+
+function catalogSportChip(sport, { interactive = false, active = false } = {}) {
+  const id = sport || "run";
+  const label = id === "all" ? tt("common.all") : catalogSportLabel(id);
+  const classes = [
+    "catalog-sport",
+    `sport-${esc(id)}`,
+    interactive ? "is-filter" : "",
+    interactive && active ? "is-active" : "",
+  ].filter(Boolean).join(" ");
+  const dot = id === "all"
+    ? `<i class="cal-dot sport-all" aria-hidden="true"></i>`
+    : `<i class="cal-dot sport-${esc(id)}" aria-hidden="true"></i>`;
+  if (!interactive) {
+    return `<span class="${classes}">${dot}${esc(label)}</span>`;
+  }
+  return `
+    <button type="button" class="${classes}" data-action="catalog-sport" data-sport="${esc(id)}" aria-pressed="${active ? "true" : "false"}"${active ? ' aria-current="true"' : ""}>
+      ${dot}${esc(label)}
+    </button>`;
+}
+
+function catalogSportLegendHtml(activeSport = "all") {
+  const selected = activeSport || "all";
+  const sports = ["all", "bike", "triathlon", "run"];
+  return `
+    <div class="catalog-legend" role="group" aria-label="${esc(tt("events.sportLegend"))}">
+      ${sports.map((s) => catalogSportChip(s, { interactive: true, active: selected === s })).join("")}
+      ${catalogFilterButtonsHtml()}
+    </div>`;
+}
+
+function catalogListItem(g) {
+  const d = parseDate(g.date);
+  const endStr = g.end_date && g.end_date !== g.date ? g.end_date : "";
+  const dateLabel = endStr
+    ? `<strong>${fmt(d, { day: "numeric" })}–${fmt(parseDate(endStr), { day: "numeric" })}</strong><span>${fmt(d, { month: "short" })}</span>`
+    : `<strong>${fmt(d, { day: "numeric" })}</strong><span>${fmt(d, { month: "short" })}</span>`;
+  const opts = g.options.filter((o) => o.km != null || o.distance_label).length
+    ? g.options
+    : g.options.slice(0, 1);
+  const pills = opts.map((o) => `
+    <button type="button" class="catalog-pill" data-action="catalog-add" data-catalog-id="${esc(o.id)}" title="${esc(tt("events.addDistance"))}">
+      ${esc(catalogDistLabel(o))}
+    </button>`).join("");
+  const sport = g.sport || "run";
+  return `
+    <li class="catalog-item sport-${esc(sport)}${g.tbd ? " is-tbd" : ""}">
+      <div class="ev-date">${dateLabel}</div>
+      <div class="ev-main">
+        <span class="ev-name">${esc(g.name)}${g.tbd ? ` <span class="tbd-badge">${esc(tt("events.tbd"))}</span>` : ""}</span>
+        <span class="ev-personal catalog-meta">
+          ${catalogSportChip(sport)}${g.location ? `<span class="catalog-meta-sep">·</span><span>${esc(g.location)}</span>` : ""}${g.formats ? `<span class="catalog-meta-sep">·</span><span>${esc(g.formats)}</span>` : ""}
+        </span>
+        <div class="catalog-pills">${pills || `<span class="muted">${esc(tt("events.distUnknown"))}</span>`}</div>
+      </div>
+    </li>`;
+}
+
+function eventsCalendarCard() {
+  const sport = catalogFilters.sport || "all";
+  const q = catalogFilters.q || "";
+  const bounds = catalogActiveDistBounds(sport);
+  const rows = typeof window.filterEventCatalog === "function"
+    ? window.filterEventCatalog({
+      sport,
+      minKm: bounds.minKm,
+      maxKm: bounds.maxKm,
+      q,
+      includePast: true,
+    })
+    : [];
+  const groups = catalogEventGroups(rows);
+  const monthKey = ensureCatalogMonth(groups);
+  const monthGroups = groups.filter((g) => catalogInMonth(g, monthKey));
+  const activeMonth = monthKey;
+  const marks = catalogDayMarks(groups, activeMonth);
+  const selected = catalogSelectedDay;
+  const listGroups = selected
+    ? monthGroups.filter((g) => catalogCoversDay(g, selected))
+    : monthGroups;
+  const listTitle = selected
+    ? tt("events.listDay", { date: fmt(parseDate(selected), { weekday: "short", day: "numeric", month: "short" }) })
+    : tt("events.listMonth", { month: fmt(parseDate(`${activeMonth}-01`), { month: "long", year: "numeric" }) });
+  return `
+    <section class="card catalog-card" id="event-calendar">
+      <div class="card-head">
+        <div>
+          <div class="eyebrow">${tt("events.calendarEyebrow")}</div>
+          <h2>${tt("events.calendarTitle")}</h2>
+        </div>
+      </div>
+      ${catalogMonthGridHtml(activeMonth, marks)}
+      ${catalogFiltersPanelHtml(sport, q)}
+      <div class="catalog-month-list">
+        <div class="act-month-head catalog-list-head">
+          <h2>${esc(listTitle)}</h2>
+          <div class="catalog-list-meta">
+            <span class="muted">${listGroups.length}</span>
+            ${selected ? `<button type="button" class="button ghost small" data-action="catalog-day-clear">${esc(tt("events.showMonth"))}</button>` : ""}
+          </div>
+        </div>
+        ${listGroups.length ? `
+          <ul class="events catalog-list">
+            ${listGroups.map(catalogListItem).join("")}
+          </ul>` : `
+          <p class="muted" style="margin:10px 0 0">${selected ? tt("events.calendarDayEmpty") : tt("events.calendarEmpty")}</p>`}
+      </div>
+      <p class="muted small-text catalog-foot">${tt("events.calendarFoot")}</p>
+    </section>`;
+}
+
+function openAgendaFromCatalog(ev) {
+  if (!ev) return;
+  eventsPageTab = "agenda";
+  eventFollowUpId = null;
+  eventEditingId = null;
+  const fields = agendaFieldsFromEvent({
+    ...ev,
+    source_id: "",
+    is_public: false,
+    effort: "easy",
+    kind: "race",
+  });
+  eventFormDraft = {
+    open: true,
+    locked: false,
+    ownEvent: true,
+    editId: null,
+    fields,
+  };
+  if (currentRoute() !== "events") go("/events");
+  else render(true);
+  queueMicrotask(() => {
+    document.getElementById("events")?.scrollIntoView({ block: "start" });
+    document.querySelector(".event-form [name=date]")?.focus();
+  });
+}
+
 function renderPastEvents(now) {
   const upcoming = upcomingEventsList(now, ACTS);
-  const past = pastEventsList(now, ACTS);
+  const tab = eventsPageTab === "calendar" ? "calendar" : "agenda";
   return `
-    <section class="hero compact">
-      <div>
-        <div class="eyebrow"><a href="/home">${tt("nav.home")}</a> · ${tt("nav.events")}</div>
-        <h1>${tt("home.upcomingEvents")}</h1>
-        <p class="muted">${upcoming.length
-          ? tt("events.upcomingCount", { count: upcoming.length })
-          : past.length
-            ? tt("events.noneUpcoming")
-            : tt("events.emptyLead")}</p>
-      </div>
-    </section>
-    ${eventsCard(now, upcoming, { acts: ACTS })}
+    <div class="home-zone-toggle events-tabs" role="tablist" aria-label="${esc(tt("nav.events"))}">
+      <button type="button" class="home-zone-btn${tab === "agenda" ? " active" : ""}" role="tab" aria-selected="${tab === "agenda"}" data-action="events-tab" data-tab="agenda">${tt("events.tabAgenda")}</button>
+      <button type="button" class="home-zone-btn${tab === "calendar" ? " active" : ""}" role="tab" aria-selected="${tab === "calendar"}" data-action="events-tab" data-tab="calendar">${tt("events.tabCalendar")}</button>
+    </div>
+    ${tab === "calendar" ? eventsCalendarCard() : eventsCard(now, upcoming, { acts: ACTS })}
   `;
 }
 
@@ -3007,7 +3478,10 @@ window.applyPublicEventToAgenda = function applyPublicEventToAgenda(form, ev) {
   applyAgendaPreset(form, "custom");
   if (form.km) form.km.value = ev.km != null ? displayDistValue(ev.km) : "";
   if (form.effort) form.effort.value = "easy";
-  if (form.source_id) form.source_id.value = ev.id || "";
+  if (form.source_id) {
+    // Local catalog IDs are not race_catalog UUIDs — leave empty so save works.
+    form.source_id.value = (ev.id && !isCatalogSourceId(ev.id)) ? ev.id : "";
+  }
   if (form.swim_m) form.swim_m.value = ev.swim_m || "";
   if (form.bike_km) form.bike_km.value = ev.bike_km || "";
   if (form.note) form.note.value = "";
@@ -3225,11 +3699,19 @@ function eventsOverlappingWeek(weekStartDate, weekEndDate) {
 
 function renderPlan(acts, now) {
   const curWk = weekOf(now);
-  const weeks = WEEKS.map((w) => {
+  const weekEntries = WEEKS.map((w) => {
     const s = weekStart(w.wk), e = addDays(s, 6);
+    return { w, s, e, done: e < now };
+  });
+  // Current + upcoming first; completed weeks sit at the bottom, more muted.
+  const ordered = [
+    ...weekEntries.filter((entry) => !entry.done),
+    ...weekEntries.filter((entry) => entry.done),
+  ];
+  const weeks = ordered.map(({ w, s, e, done }) => {
     const evs = eventsOverlappingWeek(s, e);
     return `
-      <details id="plan-w${w.wk}" class="week ${w.wk === curWk ? "cur" : ""} ${e < now ? "done" : ""}" ${isPlanWeekOpen(w.wk, curWk) ? "open" : ""}>
+      <details id="plan-w${w.wk}" class="week ${w.wk === curWk ? "cur" : ""} ${done ? "done" : ""}" ${isPlanWeekOpen(w.wk, curWk) ? "open" : ""}>
         <summary>
           <span class="wk">W${w.wk}</span>
           <span class="dates">${short(s)} – ${short(e)}</span>
@@ -5395,8 +5877,7 @@ document.addEventListener("click", async (e) => {
       go("/connections");
       return;
     }
-    const syncButtons = document.querySelectorAll("[data-action=garmin-sync]");
-    syncButtons.forEach((el) => { el.disabled = true; });
+    setSyncButtonsDisabled(true);
     try {
       const message = await performGarminSync();
       render(true);
@@ -5406,7 +5887,7 @@ document.addEventListener("click", async (e) => {
       render(true);
       toast(err.message || "Garmin sync failed.", true);
     } finally {
-      document.querySelectorAll("[data-action=garmin-sync]").forEach((el) => { el.disabled = false; });
+      setSyncButtonsDisabled(false);
     }
     return;
   }
@@ -5431,8 +5912,7 @@ document.addEventListener("click", async (e) => {
       go("/connections");
       return;
     }
-    const syncButtons = document.querySelectorAll("[data-action=strava-sync]");
-    syncButtons.forEach((el) => { el.disabled = true; });
+    setSyncButtonsDisabled(true);
     try {
       const message = await performStravaSync();
       render(true);
@@ -5442,7 +5922,7 @@ document.addEventListener("click", async (e) => {
       render(true);
       toast(err.message || "Strava sync failed.", true);
     } finally {
-      document.querySelectorAll("[data-action=strava-sync]").forEach((el) => { el.disabled = false; });
+      setSyncButtonsDisabled(false);
     }
     return;
   }
@@ -5740,6 +6220,70 @@ document.addEventListener("click", async (e) => {
   }
   if (!btn) return;
 
+  if (btn.dataset.action === "events-tab") {
+    const next = btn.dataset.tab === "calendar" ? "calendar" : "agenda";
+    if (eventsPageTab === next) return;
+    eventsPageTab = next;
+    render(true);
+    return;
+  }
+  if (btn.dataset.action === "catalog-filters-toggle") {
+    catalogFiltersOpen = !catalogFiltersOpen;
+    render(true);
+    if (catalogFiltersOpen) {
+      queueMicrotask(() => document.querySelector("input[name=catalog_q]")?.focus());
+    }
+    return;
+  }
+  if (btn.dataset.action === "catalog-filters-clear") {
+    catalogFilters = { ...catalogFilters, minKm: 0, maxKm: null, q: "" };
+    catalogSelectedDay = null;
+    catalogMonth = null;
+    catalogFiltersOpen = true;
+    render(true);
+    queueMicrotask(() => document.querySelector("input[name=catalog_q]")?.focus());
+    return;
+  }
+  if (btn.dataset.action === "catalog-sport") {
+    const next = btn.dataset.sport || "all";
+    catalogFilters = { ...catalogFilters, sport: next, minKm: 0, maxKm: null };
+    catalogMonth = null;
+    catalogSelectedDay = null;
+    render(true);
+    return;
+  }
+  if (btn.dataset.action === "catalog-month-prev") {
+    catalogMonth = catalogShiftMonth(catalogMonth || "2027-01", -1);
+    catalogSelectedDay = null;
+    render(true);
+    return;
+  }
+  if (btn.dataset.action === "catalog-month-next") {
+    catalogMonth = catalogShiftMonth(catalogMonth || "2027-01", 1);
+    catalogSelectedDay = null;
+    render(true);
+    return;
+  }
+  if (btn.dataset.action === "catalog-day") {
+    const day = btn.dataset.date || "";
+    catalogSelectedDay = catalogSelectedDay === day ? null : day;
+    if (day) catalogMonth = day.slice(0, 7);
+    render(true);
+    queueMicrotask(() => document.querySelector(".catalog-month-list")?.scrollIntoView({ block: "nearest" }));
+    return;
+  }
+  if (btn.dataset.action === "catalog-day-clear") {
+    catalogSelectedDay = null;
+    render(true);
+    return;
+  }
+  if (btn.dataset.action === "catalog-add") {
+    const id = btn.dataset.catalogId;
+    const ev = (window.EVENT_CATALOG || []).find((row) => String(row.id) === String(id));
+    if (!ev) return;
+    openAgendaFromCatalog(ev);
+    return;
+  }
   if (btn.dataset.action === "toggle-form") {
     const form = document.querySelector(".event-form");
     if (!form) return;
@@ -6404,6 +6948,12 @@ function personalPayload(form, required) {
 }
 
 document.addEventListener("change", async (e) => {
+  if (e.target?.name === "catalog_min_km" || e.target?.name === "catalog_max_km") {
+    syncCatalogRangeUi(applyCatalogRangeFromInput(e.target));
+    catalogSelectedDay = null;
+    render(true);
+    return;
+  }
 
   const legRest = e.target.closest("[data-action=leg-rest]");
   if (legRest) {
@@ -6557,6 +7107,29 @@ document.addEventListener("change", async (e) => {
 });
 
 document.addEventListener("input", (e) => {
+  if (e.target?.name === "catalog_min_km" || e.target?.name === "catalog_max_km") {
+    // Keep drag smooth: update label/track only; apply results on change.
+    syncCatalogRangeUi(applyCatalogRangeFromInput(e.target));
+    return;
+  }
+  if (e.target?.name === "catalog_q") {
+    clearTimeout(e.target._catalogT);
+    e.target._catalogT = setTimeout(() => {
+      catalogFilters = { ...catalogFilters, q: e.target.value || "" };
+      catalogMonth = null;
+      catalogSelectedDay = null;
+      render(true);
+      queueMicrotask(() => {
+        const input = document.querySelector("input[name=catalog_q]");
+        if (input) {
+          input.focus();
+          const len = input.value.length;
+          try { input.setSelectionRange(len, len); } catch { /* ignore */ }
+        }
+      });
+    }, 220);
+    return;
+  }
   const personal = e.target.closest?.(".event-personal.is-followup");
   if (personal && (e.target.name === "note" || e.target.name === "effort")) {
     rememberEventPersonal(personal);
