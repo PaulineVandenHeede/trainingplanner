@@ -552,6 +552,7 @@ async function performStravaSync() {
 function setSyncButtonsDisabled(disabled) {
   document.querySelectorAll(".sync-btn, [data-action=garmin-sync], [data-action=strava-sync]").forEach((el) => {
     el.disabled = disabled;
+    el.classList.toggle("is-syncing", !!disabled);
   });
 }
 

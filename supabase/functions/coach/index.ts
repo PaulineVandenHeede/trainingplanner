@@ -208,6 +208,32 @@ function planHeader(plan: Record<string, unknown>, week: number) {
   return { sport, lines: bits.filter(Boolean) };
 }
 
+function normalizeLang(raw: unknown): "en" | "nl" {
+  const v = String(raw || "en").trim().toLowerCase();
+  if (v === "nl" || v.startsWith("nl-") || v.startsWith("nl_")) return "nl";
+  return "en";
+}
+
+async function loadAthleteLanguage(userClient: ReturnType<typeof createClient>, userId: string) {
+  const { data } = await userClient.from("profiles").select("language").eq("user_id", userId).maybeSingle();
+  return normalizeLang(data?.language);
+}
+
+/** Athlete-facing coach copy must follow the profile language preference. */
+function languageRules(lang: "en" | "nl") {
+  if (lang === "nl") {
+    return [
+      "Language: the athlete's app language is Dutch (Nederlands).",
+      "Write ALL athlete-facing text in Dutch: summary, reply, alert, report, weekNotes, weekFeedback, activityFeedback, and adaptation summary/rationale/actions.",
+      "Keep JSON keys, ids, started_at values, pace numbers, and schema field names in English.",
+    ];
+  }
+  return [
+    "Language: the athlete's app language is English.",
+    "Write ALL athlete-facing text in English: summary, reply, alert, report, weekNotes, weekFeedback, activityFeedback, and adaptation summary/rationale/actions.",
+  ];
+}
+
 function sportRules(sport: string, distancePreset: unknown) {
   const preset = String(distancePreset || "").toLowerCase();
   if (sport === "triathlon") {
@@ -496,11 +522,12 @@ async function handleStart(userClient: ReturnType<typeof createClient>, userId: 
     .limit(1);
   if (open?.[0]) return json({ jobId: open[0].id, status: open[0].status, existing: true });
 
-  const [{ data: plan }, { data: changes }, { data: acts }, recovery] = await Promise.all([
+  const [{ data: plan }, { data: changes }, { data: acts }, recovery, lang] = await Promise.all([
     userClient.from("plans").select(PLAN_FIELDS).eq("user_id", userId).maybeSingle(),
     userClient.from("changes").select("id, type, summary, details, status, created_at").eq("user_id", userId).eq("status", "pending").order("created_at", { ascending: false }),
     userClient.from("activities").select("started_at, activity_type, distance, avg_pace, avg_hr, title").eq("user_id", userId).order("started_at", { ascending: false }).limit(200),
     loadRecovery(userClient, userId),
+    loadAthleteLanguage(userClient, userId),
   ]);
   if (!plan) return json({ error: "No plan" }, 400);
   const blocked = await stravaBlockedStarts(userClient, userId);
@@ -516,6 +543,8 @@ async function handleStart(userClient: ReturnType<typeof createClient>, userId: 
   const prompt = [
     "You are the training-plan coach for this athlete. Do not write code or files.",
     "Read the snapshot and return ONE JSON object only, no extra prose.",
+    "",
+    ...languageRules(lang),
     "",
     `User id: ${userId}`,
     ...header.lines,
@@ -651,11 +680,12 @@ async function handleChat(userClient: ReturnType<typeof createClient>, userId: s
     .limit(1);
   if (open?.[0]) return json({ jobId: open[0].id, status: open[0].status, existing: true, kind: "chat" });
 
-  const [{ data: plan }, { data: changes }, { data: acts }, recovery] = await Promise.all([
+  const [{ data: plan }, { data: changes }, { data: acts }, recovery, lang] = await Promise.all([
     userClient.from("plans").select(PLAN_FIELDS).eq("user_id", userId).maybeSingle(),
     userClient.from("changes").select("id, type, summary, details, status, created_at").eq("user_id", userId).eq("status", "pending").order("created_at", { ascending: false }),
     userClient.from("activities").select("started_at, activity_type, distance, avg_pace, avg_hr, title").eq("user_id", userId).order("started_at", { ascending: false }).limit(200),
     loadRecovery(userClient, userId),
+    loadAthleteLanguage(userClient, userId),
   ]);
   if (!plan) return json({ error: "No plan" }, 400);
   const blocked = await stravaBlockedStarts(userClient, userId);
@@ -676,6 +706,8 @@ async function handleChat(userClient: ReturnType<typeof createClient>, userId: s
     "You are the training-plan coach for this athlete in a live chat. Do not write code or files.",
     "Read the snapshot and chat thread. Reply as the coach in the JSON fields below.",
     "Answer the athlete's latest message clearly. You may also adjust the plan when warranted.",
+    "",
+    ...languageRules(lang),
     "",
     `User id: ${userId}`,
     ...header.lines,
@@ -810,10 +842,11 @@ async function handleProgress(userClient: ReturnType<typeof createClient>, userI
     }, 503);
   }
 
-  const [{ data: plan }, { data: acts }, recovery] = await Promise.all([
+  const [{ data: plan }, { data: acts }, recovery, lang] = await Promise.all([
     userClient.from("plans").select(PLAN_FIELDS).eq("user_id", userId).maybeSingle(),
     userClient.from("activities").select("started_at, activity_type, distance, avg_pace, avg_hr, title").eq("user_id", userId).order("started_at", { ascending: false }).limit(200),
     loadRecovery(userClient, userId),
+    loadAthleteLanguage(userClient, userId),
   ]);
   if (!plan) return json({ error: "No plan" }, 400);
   const blocked = await stravaBlockedStarts(userClient, userId);
@@ -825,6 +858,8 @@ async function handleProgress(userClient: ReturnType<typeof createClient>, userI
   const prompt = [
     "You are the training-plan coach for this athlete. Do not write code or files. Do not change the plan.",
     "Write a progress report from the snapshot. Return ONE JSON object only, no extra prose.",
+    "",
+    ...languageRules(lang),
     "",
     ...header.lines,
     plan.notes ? `Athlete notes: ${plan.notes}` : "",
@@ -967,9 +1002,10 @@ async function handleFeedback(userClient: ReturnType<typeof createClient>, userI
     return json({ error: "CURSOR_API_KEY is not set", needsKey: true }, 503);
   }
 
-  const [{ data: plan }, recovery] = await Promise.all([
+  const [{ data: plan }, recovery, lang] = await Promise.all([
     userClient.from("plans").select(PLAN_FIELDS).eq("user_id", userId).maybeSingle(),
     loadRecovery(userClient, userId),
+    loadAthleteLanguage(userClient, userId),
   ]);
   if (!plan) return json({ error: "No plan" }, 400);
   const header = planHeader(plan, week);
@@ -977,6 +1013,8 @@ async function handleFeedback(userClient: ReturnType<typeof createClient>, userI
   const prompt = [
     "You are the training-plan coach for this athlete. Do not write code or files. Do not change the plan, paces, or weekly volume.",
     "Comment on this one training week. Return ONE JSON object only, no extra prose.",
+    "",
+    ...languageRules(lang),
     "",
     ...header.lines,
     plan.notes ? `Athlete notes: ${plan.notes}` : "",

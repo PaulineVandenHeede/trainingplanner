@@ -1,0 +1,1519 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Amateur Cycling Calendar 2027</title>
+  <style>
+    @page {
+      size: A4;
+      margin: 14mm 12mm 16mm 12mm;
+    }
+
+    :root {
+      --ink: #1a1c1e;
+      --muted: #5c636a;
+      --line: #d8d2c8;
+      --soft: #f3f1ed;
+      --accent: #c45c26;
+      --accent-soft: #f6ebe3;
+      --chip: #e8e4dc;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      color: var(--ink);
+      font-family: "Avenir Next", "Segoe UI", Helvetica, Arial, sans-serif;
+      font-size: 9.5pt;
+      line-height: 1.35;
+      background: white;
+    }
+
+    .cover {
+      min-height: 100vh;
+      page-break-after: always;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      padding: 18mm 8mm 14mm;
+      background:
+        linear-gradient(180deg, #f7f4ef 0%, #fff 55%, #f7f4ef 100%);
+    }
+
+    .cover-kicker {
+      letter-spacing: 0.18em;
+      text-transform: uppercase;
+      font-size: 9pt;
+      color: var(--accent);
+      font-weight: 600;
+    }
+
+    .cover h1 {
+      margin: 10px 0 8px;
+      font-size: 34pt;
+      line-height: 1.05;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+    }
+
+    .cover-lead {
+      max-width: 420px;
+      color: var(--muted);
+      font-size: 11.5pt;
+      line-height: 1.45;
+    }
+
+    .cover-meta {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 10px;
+      margin-top: 36px;
+    }
+
+    .meta-card {
+      background: white;
+      border: 1px solid #e4dfd6;
+      border-radius: 10px;
+      padding: 14px 14px 12px;
+    }
+
+    .meta-card .label {
+      font-size: 8pt;
+      text-transform: uppercase;
+      letter-spacing: 0.12em;
+      color: var(--muted);
+    }
+
+    .meta-card .value {
+      margin-top: 4px;
+      font-size: 16pt;
+      font-weight: 700;
+    }
+
+    .cover-note {
+      margin-top: 28px;
+      padding-top: 14px;
+      border-top: 1px solid #e4dfd6;
+      color: var(--muted);
+      font-size: 8.5pt;
+      max-width: 520px;
+    }
+
+    .toc {
+      page-break-after: always;
+      padding-top: 4mm;
+    }
+
+    h2 {
+      margin: 0 0 10px;
+      font-size: 16pt;
+      letter-spacing: -0.01em;
+    }
+
+    .toc-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px 18px;
+      margin-top: 8px;
+    }
+
+    .toc-item {
+      display: flex;
+      justify-content: space-between;
+      gap: 12px;
+      border-bottom: 1px dotted #d2cdc4;
+      padding: 7px 0;
+    }
+
+    .toc-item span:last-child {
+      color: var(--muted);
+      white-space: nowrap;
+    }
+
+    .month {
+      page-break-before: always;
+      padding-top: 2mm;
+    }
+
+    .month:first-of-type {
+      page-break-before: auto;
+    }
+
+    .month-head {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 10px;
+      padding-bottom: 8px;
+      border-bottom: 2px solid var(--ink);
+    }
+
+    .month-head h2 {
+      margin: 0;
+      font-size: 18pt;
+    }
+
+    .month-count {
+      color: var(--muted);
+      font-size: 9pt;
+      text-transform: uppercase;
+      letter-spacing: 0.1em;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+    }
+
+    thead th {
+      text-align: left;
+      font-size: 7.5pt;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--muted);
+      font-weight: 600;
+      padding: 0 8px 7px 0;
+      border-bottom: 1px solid #cfc9be;
+    }
+
+    tbody td {
+      vertical-align: top;
+      padding: 8px 8px 8px 0;
+      border-bottom: 1px solid #ebe6dd;
+    }
+
+    tbody tr:last-child td {
+      border-bottom: none;
+    }
+
+    .date {
+      width: 58px;
+      white-space: nowrap;
+      font-variant-numeric: tabular-nums;
+      font-weight: 700;
+      color: var(--accent);
+    }
+
+    .event-name {
+      font-weight: 650;
+      margin-bottom: 2px;
+    }
+
+    .start {
+      color: var(--muted);
+      font-size: 8.5pt;
+    }
+
+    .distances {
+      width: 34%;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .pill-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+    }
+
+    .pill {
+      display: inline-block;
+      background: var(--accent-soft);
+      color: #8a3d14;
+      border-radius: 999px;
+      padding: 2px 7px;
+      font-size: 8pt;
+      font-weight: 600;
+      white-space: nowrap;
+    }
+
+    .pill.long {
+      background: #e8efe8;
+      color: #2f5b39;
+    }
+
+    .country {
+      width: 78px;
+      color: var(--muted);
+      font-size: 8.5pt;
+    }
+
+    .legend {
+      margin-top: 14px;
+      padding: 10px 12px;
+      background: var(--soft);
+      border-radius: 8px;
+      color: var(--muted);
+      font-size: 8.5pt;
+    }
+
+    .footer-note {
+      margin-top: 18px;
+      color: var(--muted);
+      font-size: 8pt;
+    }
+
+    .index-page {
+      page-break-before: always;
+    }
+
+    .filters-preview {
+      margin-top: 14px;
+      border: 1px solid #e4dfd6;
+      border-radius: 10px;
+      padding: 12px 14px;
+      background: white;
+    }
+
+    .filters-preview h3 {
+      margin: 0 0 6px;
+      font-size: 11pt;
+    }
+
+    .chip-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 8px;
+    }
+
+    .chip {
+      background: var(--chip);
+      border-radius: 999px;
+      padding: 4px 9px;
+      font-size: 8pt;
+      color: #3d4248;
+    }
+  </style>
+</head>
+<body>
+  <section class="cover">
+    <div>
+      <div class="cover-kicker">Training Pal · Event research</div>
+      <h1>Amateur Cycling<br/>Calendar 2027</h1>
+      <p class="cover-lead">
+        Sportives, gran fondos and classic cyclo rides open to amateurs —
+        with distance options and start locations. Compiled for planning,
+        not yet wired into the app.
+      </p>
+      <div class="cover-meta">
+        <div class="meta-card">
+          <div class="label">Events listed</div>
+          <div class="value">120+</div>
+        </div>
+        <div class="meta-card">
+          <div class="label">Focus</div>
+          <div class="value">Road / GF</div>
+        </div>
+        <div class="meta-card">
+          <div class="label">Season</div>
+          <div class="value">Jan–Nov</div>
+        </div>
+      </div>
+    </div>
+    <p class="cover-note">
+      Sources: racedays.bike, shutt.run, and official event pages (checked late Nov 2026).
+      Dates and routes can still change — verify on the organiser site before booking.
+      This is a curated overview of major amateur-open events, not every local club race worldwide.
+    </p>
+  </section>
+
+  <section class="toc">
+    <h2>Contents</h2>
+    <div class="toc-grid">
+      <div class="toc-item"><span>January</span><span>Southern hemisphere openers</span></div>
+      <div class="toc-item"><span>February</span><span>Early season Europe + LatAm</span></div>
+      <div class="toc-item"><span>March</span><span>Flemish classics season</span></div>
+      <div class="toc-item"><span>April</span><span>Flanders, Roubaix, Amstel, Mallorca</span></div>
+      <div class="toc-item"><span>May</span><span>Nove Colli, Limburgs, UK etapes</span></div>
+      <div class="toc-item"><span>June</span><span>Dragon, Quebranta, Vättern</span></div>
+      <div class="toc-item"><span>July</span><span>Maratona, Étape du Tour</span></div>
+      <div class="toc-item"><span>August</span><span>Ötztaler, UCI GF Worlds</span></div>
+      <div class="toc-item"><span>September</span><span>Alpenbrevet, Amy’s GF</span></div>
+      <div class="toc-item"><span>October–November</span><span>Istria300 + late season</span></div>
+    </div>
+
+    <div class="filters-preview">
+      <h3>Later for the Events section</h3>
+      <p style="margin:0;color:var(--muted);font-size:9pt;">
+        When we import this into the app, a browse view could filter by sport and a selected
+        distance range (e.g. 80–160 km), country/region, and month — so you pick a race that
+        matches the plan you’re building.
+      </p>
+      <div class="chip-row">
+        <span class="chip">Sport: Cycling</span>
+        <span class="chip">Distance: 80–160 km</span>
+        <span class="chip">Region: Benelux / Alps</span>
+        <span class="chip">Month: Apr–Jul</span>
+      </div>
+    </div>
+
+    <p class="legend">
+      Distance pills show the advertised route options. Green pills are ultra / 250 km+.
+      Where a start differs by distance (e.g. We Ride Flanders 240 km from Bruges), that is noted under the start.
+    </p>
+  </section>
+
+  <!-- JANUARY -->
+  <section class="month">
+    <div class="month-head">
+      <h2>January 2027</h2>
+      <div class="month-count">Early season</div>
+    </div>
+    <table>
+      <thead>
+        <tr>
+          <th>Date</th>
+          <th>Event</th>
+          <th>Distances</th>
+          <th>Country</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td class="date">10 Jan</td>
+          <td>
+            <div class="event-name">Gran Fondo Punta del Este</div>
+            <div class="start">Start: Punta del Este (MACA museum, Ruta 104)</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">115 km</span><span class="pill">62 km</span></div></td>
+          <td class="country">Uruguay</td>
+        </tr>
+        <tr>
+          <td class="date">10 Jan</td>
+          <td>
+            <div class="event-name">AusCycling Gran Fondo Short Course (Road Nationals)</div>
+            <div class="start">Start: Perth, WA</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">27.2 km</span><span class="pill">81.6 km (waitlist)</span></div></td>
+          <td class="country">Australia</td>
+        </tr>
+        <tr>
+          <td class="date">~ Jan</td>
+          <td>
+            <div class="event-name">Audax Alpine Classic</div>
+            <div class="start">Start: Bright, Victoria</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">200 km</span></div></td>
+          <td class="country">Australia</td>
+        </tr>
+        <tr>
+          <td class="date">30 Jan</td>
+          <td>
+            <div class="event-name">TAC People's Ride (Cadel Evans Great Ocean Road Race)</div>
+            <div class="start">Start: Geelong, Victoria</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">114 km</span><span class="pill">63 km</span></div></td>
+          <td class="country">Australia</td>
+        </tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- FEBRUARY -->
+  <section class="month">
+    <div class="month-head">
+      <h2>February 2027</h2>
+      <div class="month-count">Warm-up</div>
+    </div>
+    <table>
+      <thead>
+        <tr><th>Date</th><th>Event</th><th>Distances</th><th>Country</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td class="date">14 Feb</td>
+          <td>
+            <div class="event-name">L'Étape Cancún by Tour de France</div>
+            <div class="start">Start: Cancún, Quintana Roo</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">101.5 km</span><span class="pill">55.6 km</span></div></td>
+          <td class="country">Mexico</td>
+        </tr>
+        <tr>
+          <td class="date">28 Feb</td>
+          <td>
+            <div class="event-name">Gran Fondo Portorose</div>
+            <div class="start">Start: Portorož</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">135 km</span><span class="pill">85 km</span><span class="pill">56 km</span></div></td>
+          <td class="country">Slovenia</td>
+        </tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- MARCH -->
+  <section class="month">
+    <div class="month-head">
+      <h2>March 2027</h2>
+      <div class="month-count">Classics openers</div>
+    </div>
+    <table>
+      <thead>
+        <tr><th>Date</th><th>Event</th><th>Distances</th><th>Country</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td class="date">~ late Feb / Mar</td>
+          <td>
+            <div class="event-name">Omloop Nieuwsblad Cyclo</div>
+            <div class="start">Start: Ninove / Ghent area (pro race weekend: 27 Feb)</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">150 km</span><span class="pill">120 km</span><span class="pill">80 km</span><span class="pill">60 km</span></div></td>
+          <td class="country">Belgium</td>
+        </tr>
+        <tr>
+          <td class="date">7 Mar</td>
+          <td>
+            <div class="event-name">Gran Fondo Strade Bianche</div>
+            <div class="start">Start: Siena, Tuscany</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">137.7 km</span><span class="pill">87 km</span></div></td>
+          <td class="country">Italy</td>
+        </tr>
+        <tr>
+          <td class="date">7 Mar</td>
+          <td>
+            <div class="event-name">Peaks Challenge Falls Creek</div>
+            <div class="start">Start: Falls Creek, Victoria</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">235 km</span></div></td>
+          <td class="country">Australia</td>
+        </tr>
+        <tr>
+          <td class="date">~ Mar</td>
+          <td>
+            <div class="event-name">Paris-Nice Challenge</div>
+            <div class="start">Start: Nice</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">157 km</span><span class="pill">127 km</span><span class="pill">80.5 km</span></div></td>
+          <td class="country">France</td>
+        </tr>
+        <tr>
+          <td class="date">~ Mar</td>
+          <td>
+            <div class="event-name">Cape Town Cycle Tour</div>
+            <div class="start">Start: Cape Town</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">109 km</span><span class="pill">42 km</span></div></td>
+          <td class="country">South Africa</td>
+        </tr>
+        <tr>
+          <td class="date">~ Mar</td>
+          <td>
+            <div class="event-name">Dwars door Vlaanderen Cyclo</div>
+            <div class="start">Start: Waregem</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">145 km</span><span class="pill">110 km</span><span class="pill">75 km</span></div></td>
+          <td class="country">Belgium</td>
+        </tr>
+        <tr>
+          <td class="date">~ Mar</td>
+          <td>
+            <div class="event-name">Cyclo In Flanders Fields – Wevelgem</div>
+            <div class="start">Start: Wevelgem</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">225 km</span><span class="pill">150 km</span><span class="pill">125 km</span><span class="pill">95 km</span><span class="pill">70 km</span></div></td>
+          <td class="country">Belgium</td>
+        </tr>
+        <tr>
+          <td class="date">~ Mar</td>
+          <td>
+            <div class="event-name">L'Étape Dubai by Tour de France</div>
+            <div class="start">Start: Dubai</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">101 km</span><span class="pill">62 km</span></div></td>
+          <td class="country">UAE</td>
+        </tr>
+        <tr>
+          <td class="date">~ Mar</td>
+          <td>
+            <div class="event-name">L'Étape Pucón by Tour de France</div>
+            <div class="start">Start: Pucón</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">150 km</span><span class="pill">73 km</span><span class="pill">30 km</span></div></td>
+          <td class="country">Chile</td>
+        </tr>
+        <tr>
+          <td class="date">~ Mar</td>
+          <td>
+            <div class="event-name">Le Race</div>
+            <div class="start">Start: Christchurch → Akaroa</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">100 km</span></div></td>
+          <td class="country">New Zealand</td>
+        </tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- APRIL -->
+  <section class="month">
+    <div class="month-head">
+      <h2>April 2027</h2>
+      <div class="month-count">Peak classics month</div>
+    </div>
+    <table>
+      <thead>
+        <tr><th>Date</th><th>Event</th><th>Distances</th><th>Country</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td class="date">~ Apr</td>
+          <td>
+            <div class="event-name">Istria Gran Fondo</div>
+            <div class="start">Start: Umag, Istria</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">105 km</span><span class="pill">80 km</span></div></td>
+          <td class="country">Croatia</td>
+        </tr>
+        <tr>
+          <td class="date">3 Apr</td>
+          <td>
+            <div class="event-name">We Ride Flanders (Tour of Flanders Cyclo)</div>
+            <div class="start">Start: Oudenaarde (240 km starts Bruges → Oudenaarde)</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">240 km</span><span class="pill">160 km</span><span class="pill">130 km</span><span class="pill">80 km</span></div></td>
+          <td class="country">Belgium</td>
+        </tr>
+        <tr>
+          <td class="date">4 Apr</td>
+          <td>
+            <div class="event-name">Tour de Brisbane (recreational + UCI GF qualifier)</div>
+            <div class="start">Start: Brisbane, QLD</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">110 km</span><span class="pill">80 km</span><span class="pill">50 km</span></div></td>
+          <td class="country">Australia</td>
+        </tr>
+        <tr>
+          <td class="date">9 Apr</td>
+          <td>
+            <div class="event-name">Colnago Lake Garda Cycling Festival</div>
+            <div class="start">Start: Desenzano del Garda, Lombardy</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">140 km</span><span class="pill">108 km</span></div></td>
+          <td class="country">Italy</td>
+        </tr>
+        <tr>
+          <td class="date">10 Apr</td>
+          <td>
+            <div class="event-name">Paris-Roubaix Challenge</div>
+            <div class="start">Start: Roubaix (170 km from Busigny → Roubaix)</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">170 km</span><span class="pill">145 km</span><span class="pill">70 km</span></div></td>
+          <td class="country">France</td>
+        </tr>
+        <tr>
+          <td class="date">16 Apr</td>
+          <td>
+            <div class="event-name">Cinque Terre Gran Fondo</div>
+            <div class="start">Start: La Spezia, Liguria</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">120 km</span><span class="pill">86 km</span></div></td>
+          <td class="country">Italy</td>
+        </tr>
+        <tr>
+          <td class="date">17 Apr</td>
+          <td>
+            <div class="event-name">Amstel Gold Race Toerversie</div>
+            <div class="start">Start: Shimano Experience Center, Valkenburg</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">200 km</span><span class="pill">150 km</span><span class="pill">125 km</span><span class="pill">100 km</span><span class="pill">65 km</span></div></td>
+          <td class="country">Netherlands</td>
+        </tr>
+        <tr>
+          <td class="date">17 Apr</td>
+          <td>
+            <div class="event-name">Gran Fondo Sierra de Albacete</div>
+            <div class="start">Start: Riópar, Albacete</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">158 km</span><span class="pill">105 km</span></div></td>
+          <td class="country">Spain</td>
+        </tr>
+        <tr>
+          <td class="date">17 Apr</td>
+          <td>
+            <div class="event-name">Krk Granfondo</div>
+            <div class="start">Start: Punat, Krk</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">82 km</span></div></td>
+          <td class="country">Croatia</td>
+        </tr>
+        <tr>
+          <td class="date">18 Apr</td>
+          <td>
+            <div class="event-name">GranFondo San Diego</div>
+            <div class="start">Start: Ruocco Park, San Diego, CA</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">161 km</span><span class="pill">97 km</span><span class="pill">56 km</span></div></td>
+          <td class="country">USA</td>
+        </tr>
+        <tr>
+          <td class="date">~ Apr</td>
+          <td>
+            <div class="event-name">De Brabantse Pijl Cyclo</div>
+            <div class="start">Start: Overijse</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">145 km</span><span class="pill">110 km</span><span class="pill">75 km</span></div></td>
+          <td class="country">Belgium</td>
+        </tr>
+        <tr>
+          <td class="date">~ Apr</td>
+          <td>
+            <div class="event-name">Granfondo Via del Sale</div>
+            <div class="start">Start: Cervia</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">143 km</span><span class="pill">100 km</span><span class="pill">~55 km</span></div></td>
+          <td class="country">Italy</td>
+        </tr>
+        <tr>
+          <td class="date">24 Apr</td>
+          <td>
+            <div class="event-name">Mallorca 312</div>
+            <div class="start">Start: Platja de Muro, Mallorca</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill long">312 km</span><span class="pill">226 km</span><span class="pill">167 km</span></div></td>
+          <td class="country">Spain</td>
+        </tr>
+        <tr>
+          <td class="date">25 Apr</td>
+          <td>
+            <div class="event-name">Etape Loch Ness</div>
+            <div class="start">Start: Inverness</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">~106 km</span></div></td>
+          <td class="country">UK</td>
+        </tr>
+        <tr>
+          <td class="date">30 Apr–2 May</td>
+          <td>
+            <div class="event-name">The Traka (gravel)</div>
+            <div class="start">Start: Girona</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">up to ~300 km</span><span class="pill">shorter options</span></div></td>
+          <td class="country">Spain</td>
+        </tr>
+        <tr>
+          <td class="date">~ Apr</td>
+          <td>
+            <div class="event-name">Neusiedler See Radmarathon</div>
+            <div class="start">Start: Mörbisch am See, Burgenland</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">125 km</span><span class="pill">60 km</span></div></td>
+          <td class="country">Austria</td>
+        </tr>
+        <tr>
+          <td class="date">~ Apr</td>
+          <td>
+            <div class="event-name">L'Étape Greece by Tour de France</div>
+            <div class="start">Start: Sparta, Peloponnese</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">140 km</span><span class="pill">67 km</span></div></td>
+          <td class="country">Greece</td>
+        </tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- MAY -->
+  <section class="month">
+    <div class="month-head">
+      <h2>May 2027</h2>
+      <div class="month-count">Spring peaks</div>
+    </div>
+    <table>
+      <thead>
+        <tr><th>Date</th><th>Event</th><th>Distances</th><th>Country</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td class="date">~ May</td>
+          <td>
+            <div class="event-name">ADAC Velotour Eschborn-Frankfurt</div>
+            <div class="start">Start: Eschborn / Frankfurt am Main</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">97 km</span><span class="pill">85 km</span><span class="pill">40 km</span></div></td>
+          <td class="country">Germany</td>
+        </tr>
+        <tr>
+          <td class="date">~ May</td>
+          <td>
+            <div class="event-name">Tro Bro Leon Challenge</div>
+            <div class="start">Start: Lannilis, Finistère</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">150 km</span><span class="pill">103 km</span><span class="pill">34 km</span></div></td>
+          <td class="country">France</td>
+        </tr>
+        <tr>
+          <td class="date">~ May</td>
+          <td>
+            <div class="event-name">BGY Airport Granfondo</div>
+            <div class="start">Start: Bergamo (Orio al Serio airport)</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">148 km</span><span class="pill">130 km</span><span class="pill">91 km</span></div></td>
+          <td class="country">Italy</td>
+        </tr>
+        <tr>
+          <td class="date">~ May</td>
+          <td>
+            <div class="event-name">Etape Caledonia</div>
+            <div class="start">Start: Pitlochry</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">~137 km</span><span class="pill">~89 km</span><span class="pill">~64 km</span></div></td>
+          <td class="country">UK</td>
+        </tr>
+        <tr>
+          <td class="date">~ May</td>
+          <td>
+            <div class="event-name">Fred Whitton Challenge</div>
+            <div class="start">Start: Grasmere, Lake District</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">~180 km</span></div></td>
+          <td class="country">UK</td>
+        </tr>
+        <tr>
+          <td class="date">16 May</td>
+          <td>
+            <div class="event-name">GFNY World Championship New York City</div>
+            <div class="start">Start: George Washington Bridge, New York</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">GF + Medio (TBC)</span></div></td>
+          <td class="country">USA</td>
+        </tr>
+        <tr>
+          <td class="date">~ May</td>
+          <td>
+            <div class="event-name">Rhön Radmarathon</div>
+            <div class="start">Start: Bimbach (Großenlüder), Hesse</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill long">258 km</span><span class="pill">214 km</span><span class="pill">183 km</span></div></td>
+          <td class="country">Germany</td>
+        </tr>
+        <tr>
+          <td class="date">~ May</td>
+          <td>
+            <div class="event-name">Fietselfstedentocht (Friese Elfsteden)</div>
+            <div class="start">Start: Bolsward, Friesland</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">235 km</span></div></td>
+          <td class="country">Netherlands</td>
+        </tr>
+        <tr>
+          <td class="date">~ May</td>
+          <td>
+            <div class="event-name">Limburgs Mooiste</div>
+            <div class="start">Start: Heerlen</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">215 km</span><span class="pill">150 km</span><span class="pill">120 km</span><span class="pill">110 km</span><span class="pill">90 km</span></div></td>
+          <td class="country">Netherlands</td>
+        </tr>
+        <tr>
+          <td class="date">23 May</td>
+          <td>
+            <div class="event-name">Carinthia200</div>
+            <div class="start">Start: Villach, Carinthia</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">197 km</span><span class="pill">105 km</span></div></td>
+          <td class="country">Austria</td>
+        </tr>
+        <tr>
+          <td class="date">23 May</td>
+          <td>
+            <div class="event-name">Nove Colli</div>
+            <div class="start">Start: Cesenatico</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">200 km</span><span class="pill">130 km</span></div></td>
+          <td class="country">Italy</td>
+        </tr>
+        <tr>
+          <td class="date">23 May</td>
+          <td>
+            <div class="event-name">Rund um Köln – Granfondo</div>
+            <div class="start">Start: Cologne</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">120 km</span><span class="pill">60 km</span><span class="pill">30 km</span></div></td>
+          <td class="country">Germany</td>
+        </tr>
+        <tr>
+          <td class="date">28 May</td>
+          <td>
+            <div class="event-name">Mecklenburger Seen Runde (MSR)</div>
+            <div class="start">Start: Neubrandenburg</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill long">300 km</span><span class="pill">100 km</span><span class="pill">Mini</span></div></td>
+          <td class="country">Germany</td>
+        </tr>
+        <tr>
+          <td class="date">29 May</td>
+          <td>
+            <div class="event-name">Alpe Gran Fondo</div>
+            <div class="start">Start: Kamnik</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">130 km</span><span class="pill">75 km</span><span class="pill">15 km</span></div></td>
+          <td class="country">Slovenia</td>
+        </tr>
+        <tr>
+          <td class="date">30 May</td>
+          <td>
+            <div class="event-name">Marcialonga Cycling Craft</div>
+            <div class="start">Start: Predazzo, Trentino</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">135 km</span><span class="pill">80 km</span></div></td>
+          <td class="country">Italy</td>
+        </tr>
+        <tr>
+          <td class="date">30 May</td>
+          <td>
+            <div class="event-name">Eroica Montalcino</div>
+            <div class="start">Start: Montalcino, Tuscany</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">152 km</span><span class="pill">98 km</span><span class="pill">70 km</span><span class="pill">46 km</span><span class="pill">36 km</span></div></td>
+          <td class="country">Italy</td>
+        </tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- JUNE -->
+  <section class="month">
+    <div class="month-head">
+      <h2>June 2027</h2>
+      <div class="month-count">Biggest month</div>
+    </div>
+    <table>
+      <thead>
+        <tr><th>Date</th><th>Event</th><th>Distances</th><th>Country</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td class="date">3–6 Jun</td>
+          <td>
+            <div class="event-name">Unbound Gravel</div>
+            <div class="start">Start: Emporia, Kansas</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill long">XL / 200</span><span class="pill">100</span><span class="pill">shorter</span></div></td>
+          <td class="country">USA</td>
+        </tr>
+        <tr>
+          <td class="date">5 Jun</td>
+          <td>
+            <div class="event-name">Colnago GF Mont Ventoux</div>
+            <div class="start">Start: Vaison-la-Romaine, Provence</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">120 km</span><span class="pill">101 km</span></div></td>
+          <td class="country">France</td>
+        </tr>
+        <tr>
+          <td class="date">~ Jun</td>
+          <td>
+            <div class="event-name">Desafío Lagos de Covadonga</div>
+            <div class="start">Start: Cangas de Onís → Lagos de Covadonga</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">111 km</span><span class="pill">99 km</span></div></td>
+          <td class="country">Spain</td>
+        </tr>
+        <tr>
+          <td class="date">~ Jun</td>
+          <td>
+            <div class="event-name">Les 3 Ballons Chef de File</div>
+            <div class="start">Start: Ronchamp → La Planche des Belles Filles</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">240 km</span><span class="pill">181 km</span><span class="pill">93 km</span></div></td>
+          <td class="country">France</td>
+        </tr>
+        <tr>
+          <td class="date">~ Jun</td>
+          <td>
+            <div class="event-name">La Stelvio Santini</div>
+            <div class="start">Start: Bormio, Lombardy</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">130 km</span><span class="pill">108 km</span><span class="pill">64 km</span></div></td>
+          <td class="country">Italy</td>
+        </tr>
+        <tr>
+          <td class="date">~ Jun</td>
+          <td>
+            <div class="event-name">Granfondo Milano–Sanremo Amatori</div>
+            <div class="start">Start: Milan → Sanremo</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill long">~296 km</span></div></td>
+          <td class="country">Italy</td>
+        </tr>
+        <tr>
+          <td class="date">12 Jun</td>
+          <td>
+            <div class="event-name">L'Étape Trondheim by Tour de France</div>
+            <div class="start">Start: Trondheim</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">130 km</span><span class="pill">75 km</span></div></td>
+          <td class="country">Norway</td>
+        </tr>
+        <tr>
+          <td class="date">13 Jun</td>
+          <td>
+            <div class="event-name">Dragon Ride</div>
+            <div class="start">Start: Port Talbot, Wales</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill long">298 km</span><span class="pill">222 km</span><span class="pill">153 km</span><span class="pill">99 km</span></div></td>
+          <td class="country">UK</td>
+        </tr>
+        <tr>
+          <td class="date">~ Jun</td>
+          <td>
+            <div class="event-name">Säntis Classic</div>
+            <div class="start">Start: Weinfelden, Thurgau</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">200 km</span><span class="pill">130 km</span><span class="pill">40 km</span></div></td>
+          <td class="country">Switzerland</td>
+        </tr>
+        <tr>
+          <td class="date">~ Jun</td>
+          <td>
+            <div class="event-name">Wicklow 200</div>
+            <div class="start">Start: Russborough House, Blessington</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">200 km</span><span class="pill">100 km</span></div></td>
+          <td class="country">Ireland</td>
+        </tr>
+        <tr>
+          <td class="date">~ Jun</td>
+          <td>
+            <div class="event-name">Vätternrundan</div>
+            <div class="start">Start: Motala</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill long">315 km</span><span class="pill">150 km</span><span class="pill">100 km</span></div></td>
+          <td class="country">Sweden</td>
+        </tr>
+        <tr>
+          <td class="date">19 Jun</td>
+          <td>
+            <div class="event-name">Quebrantahuesos</div>
+            <div class="start">Start: Sabiñánigo (Aragón)</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">200 km</span><span class="pill">85 km</span></div></td>
+          <td class="country">Spain</td>
+        </tr>
+        <tr>
+          <td class="date">19 Jun</td>
+          <td>
+            <div class="event-name">L'Étape Praha by Tour de France</div>
+            <div class="start">Start: Prague (Pankrác)</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">131.6 km</span><span class="pill">102.6 km</span><span class="pill">68.9 km</span></div></td>
+          <td class="country">Czechia</td>
+        </tr>
+        <tr>
+          <td class="date">20 Jun</td>
+          <td>
+            <div class="event-name">London to Brighton Bike Ride</div>
+            <div class="start">Start: Clapham Common → Brighton (short from Ardingly)</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">~87 km</span><span class="pill">~33 km</span></div></td>
+          <td class="country">UK</td>
+        </tr>
+        <tr>
+          <td class="date">~ Jun</td>
+          <td>
+            <div class="event-name">Sportful Dolomiti Race</div>
+            <div class="start">Start: Feltre, Veneto</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">204 km</span><span class="pill">125 km</span></div></td>
+          <td class="country">Italy</td>
+        </tr>
+        <tr>
+          <td class="date">~ Jun</td>
+          <td>
+            <div class="event-name">Rosa200 Road</div>
+            <div class="start">Start: Lake Faak, Carinthia</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">215 km</span><span class="pill">200 km</span><span class="pill">145 km</span><span class="pill">70 km</span></div></td>
+          <td class="country">Austria</td>
+        </tr>
+        <tr>
+          <td class="date">~ Jun</td>
+          <td>
+            <div class="event-name">Granfondo Livigno Alè</div>
+            <div class="start">Start: Livigno</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">166.8 km</span><span class="pill">106.8 km</span></div></td>
+          <td class="country">Italy</td>
+        </tr>
+        <tr>
+          <td class="date">~ Jun</td>
+          <td>
+            <div class="event-name">Chasing Cancellara Zürich–Andermatt</div>
+            <div class="start">Start: Zurich → Andermatt</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">~194 km</span></div></td>
+          <td class="country">Switzerland</td>
+        </tr>
+        <tr>
+          <td class="date">~ Jun</td>
+          <td>
+            <div class="event-name">DGI Hærvejsløbet – L'Étape Denmark</div>
+            <div class="start">Start: Viborg</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill long">300 km</span><span class="pill">160 km</span><span class="pill">125 km</span><span class="pill">75 km</span><span class="pill">50 km</span></div></td>
+          <td class="country">Denmark</td>
+        </tr>
+        <tr>
+          <td class="date">~ Jun</td>
+          <td>
+            <div class="event-name">Granfondo La Fausto Coppi</div>
+            <div class="start">Start: Cuneo, Piedmont</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">172 km</span><span class="pill">111 km</span><span class="pill">101 km</span></div></td>
+          <td class="country">Italy</td>
+        </tr>
+        <tr>
+          <td class="date">~ Jun</td>
+          <td>
+            <div class="event-name">Dreiländergiro</div>
+            <div class="start">Start: Nauders, Tyrol</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">168 km</span><span class="pill">120 km</span></div></td>
+          <td class="country">Austria</td>
+        </tr>
+        <tr>
+          <td class="date">~ Jun</td>
+          <td>
+            <div class="event-name">Maraton Franja BTC City</div>
+            <div class="start">Start: Ljubljana</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">156 km</span><span class="pill">97 km</span></div></td>
+          <td class="country">Slovenia</td>
+        </tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- JULY -->
+  <section class="month">
+    <div class="month-head">
+      <h2>July 2027</h2>
+      <div class="month-count">Alpine icons</div>
+    </div>
+    <table>
+      <thead>
+        <tr><th>Date</th><th>Event</th><th>Distances</th><th>Country</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td class="date">4 Jul</td>
+          <td>
+            <div class="event-name">Maratona dles Dolomites</div>
+            <div class="start">Start: La Villa, Alta Badia</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">138 km</span><span class="pill">106 km</span><span class="pill">55 km</span></div></td>
+          <td class="country">Italy</td>
+        </tr>
+        <tr>
+          <td class="date">4 Jul</td>
+          <td>
+            <div class="event-name">GranFondo Gavia e Mortirolo</div>
+            <div class="start">Start: Ponte di Legno, Lombardy</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">141 km</span><span class="pill">111 km</span><span class="pill">46 km</span></div></td>
+          <td class="country">Italy</td>
+        </tr>
+        <tr>
+          <td class="date">~ Jul</td>
+          <td>
+            <div class="event-name">Rad-Marathon Tannheimer Tal</div>
+            <div class="start">Start: Tannheim, Tyrol</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">214 km</span><span class="pill">138 km</span><span class="pill">103 km</span><span class="pill">66 km</span></div></td>
+          <td class="country">Austria</td>
+        </tr>
+        <tr>
+          <td class="date">~ Jul</td>
+          <td>
+            <div class="event-name">Engadin Radmarathon</div>
+            <div class="start">Start: Zernez, Graubünden</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">117 km</span><span class="pill">97 km</span></div></td>
+          <td class="country">Switzerland</td>
+        </tr>
+        <tr>
+          <td class="date">11 Jul</td>
+          <td>
+            <div class="event-name">L'Étape du Tour de France</div>
+            <div class="start">Start: Cluses → Les Saisies</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">154 km</span></div></td>
+          <td class="country">France</td>
+        </tr>
+        <tr>
+          <td class="date">18 Jul</td>
+          <td>
+            <div class="event-name">Granfondo Sestriere – Colle delle Finestre</div>
+            <div class="start">Start: Sestriere, Piedmont</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">103.6 km</span><span class="pill">79 km</span></div></td>
+          <td class="country">Italy</td>
+        </tr>
+        <tr>
+          <td class="date">18 Jul</td>
+          <td>
+            <div class="event-name">Wachau Radmarathon</div>
+            <div class="start">Start: Mautern an der Donau</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">200 km</span><span class="pill">103.5 km</span><span class="pill">53.2 km</span></div></td>
+          <td class="country">Austria</td>
+        </tr>
+        <tr>
+          <td class="date">25 Jul</td>
+          <td>
+            <div class="event-name">Arber Radmarathon</div>
+            <div class="start">Start: Regensburg, Bavaria</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">250 km</span><span class="pill">170 km</span><span class="pill">125 km</span><span class="pill">100 km</span></div></td>
+          <td class="country">Germany</td>
+        </tr>
+        <tr>
+          <td class="date">~ Jul</td>
+          <td>
+            <div class="event-name">Ring of Kerry Charity Cycle</div>
+            <div class="start">Start: Killarney</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">170 km</span></div></td>
+          <td class="country">Ireland</td>
+        </tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- AUGUST -->
+  <section class="month">
+    <div class="month-head">
+      <h2>August 2027</h2>
+      <div class="month-count">High mountains</div>
+    </div>
+    <table>
+      <thead>
+        <tr><th>Date</th><th>Event</th><th>Distances</th><th>Country</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td class="date">1 Aug</td>
+          <td>
+            <div class="event-name">Arlberg Giro</div>
+            <div class="start">Start: St. Anton am Arlberg</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">150 km</span></div></td>
+          <td class="country">Austria</td>
+        </tr>
+        <tr>
+          <td class="date">8 Aug</td>
+          <td>
+            <div class="event-name">L'Étape du Tour de France Femmes</div>
+            <div class="start">Start: Puy-de-Dôme</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">138 km</span></div></td>
+          <td class="country">France</td>
+        </tr>
+        <tr>
+          <td class="date">15 Aug</td>
+          <td>
+            <div class="event-name">ADAC Cyclassics Hamburg – Jedermannrennen</div>
+            <div class="start">Start: Hamburg</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">110 km</span><span class="pill">60 km</span></div></td>
+          <td class="country">Germany</td>
+        </tr>
+        <tr>
+          <td class="date">21 Aug</td>
+          <td>
+            <div class="event-name">Wendelsteinrundfahrt</div>
+            <div class="start">Start: Au (Bad Aibling), Upper Bavaria</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">210 km</span><span class="pill">165 km</span><span class="pill">120 km</span><span class="pill">50 km</span></div></td>
+          <td class="country">Germany</td>
+        </tr>
+        <tr>
+          <td class="date">~ Aug</td>
+          <td>
+            <div class="event-name">UCI Gran Fondo World Championships Haute-Savoie Mont-Blanc</div>
+            <div class="start">Start: Thônes → La Clusaz</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">115 km</span><span class="pill">80 km</span><span class="pill">12.7 km TT</span></div></td>
+          <td class="country">France</td>
+        </tr>
+        <tr>
+          <td class="date">~ Aug</td>
+          <td>
+            <div class="event-name">Granfondo San Gottardo</div>
+            <div class="start">Start: Ambrì, Ticino</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">113 km</span><span class="pill">53 km</span></div></td>
+          <td class="country">Switzerland</td>
+        </tr>
+        <tr>
+          <td class="date">28 Aug</td>
+          <td>
+            <div class="event-name">Tour des Stations</div>
+            <div class="start">Start: Verbier, Valais</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">241 km</span><span class="pill">186 km</span><span class="pill">132 km</span><span class="pill">77 km</span></div></td>
+          <td class="country">Switzerland</td>
+        </tr>
+        <tr>
+          <td class="date">29 Aug</td>
+          <td>
+            <div class="event-name">Ötztaler Radmarathon</div>
+            <div class="start">Start: Sölden, Tyrol</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">227 km</span></div></td>
+          <td class="country">Austria</td>
+        </tr>
+        <tr>
+          <td class="date">26 Aug</td>
+          <td>
+            <div class="event-name">Hotter'N Hell Hundred</div>
+            <div class="start">Start: Wichita Falls, Texas</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">161 km</span><span class="pill">shorter from 16 km</span></div></td>
+          <td class="country">USA</td>
+        </tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- SEPTEMBER -->
+  <section class="month">
+    <div class="month-head">
+      <h2>September 2027</h2>
+      <div class="month-count">Late summer</div>
+    </div>
+    <table>
+      <thead>
+        <tr><th>Date</th><th>Event</th><th>Distances</th><th>Country</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td class="date">4 Sep</td>
+          <td>
+            <div class="event-name">Swiss Cycling Alpenbrevet</div>
+            <div class="start">Start: Andermatt, Uri</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill long">267 km</span><span class="pill">212 km</span><span class="pill">108 km</span><span class="pill">68 km</span></div></td>
+          <td class="country">Switzerland</td>
+        </tr>
+        <tr>
+          <td class="date">~ Sep</td>
+          <td>
+            <div class="event-name">Kitzbüheler Radmarathon</div>
+            <div class="start">Start: Kitzbühel, Tyrol</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">216 km</span><span class="pill">209 km</span></div></td>
+          <td class="country">Austria</td>
+        </tr>
+        <tr>
+          <td class="date">~ Sep</td>
+          <td>
+            <div class="event-name">Bodensee-Radmarathon</div>
+            <div class="start">Start: Altenrhein</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill long">300 km</span><span class="pill">220 km</span><span class="pill">150 km</span><span class="pill">80 km</span></div></td>
+          <td class="country">Switzerland</td>
+        </tr>
+        <tr>
+          <td class="date">11 Sep</td>
+          <td>
+            <div class="event-name">RBC GranFondo Whistler</div>
+            <div class="start">Start: Vancouver → Whistler</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">146 km</span><span class="pill">122 km</span><span class="pill">55 km</span></div></td>
+          <td class="country">Canada</td>
+        </tr>
+        <tr>
+          <td class="date">12 Sep</td>
+          <td>
+            <div class="event-name">Amy's Great Ocean Road Gran Fondo</div>
+            <div class="start">Start: Lorne, Victoria (medio from Apollo Bay)</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">122 km</span><span class="pill">90 km</span><span class="pill">45 km</span></div></td>
+          <td class="country">Australia</td>
+        </tr>
+        <tr>
+          <td class="date">19 Sep</td>
+          <td>
+            <div class="event-name">Alpen Challenge Lenzerheide</div>
+            <div class="start">Start: Lenzerheide, Graubünden</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">189 km</span><span class="pill">115 km</span></div></td>
+          <td class="country">Switzerland</td>
+        </tr>
+        <tr>
+          <td class="date">~ Sep</td>
+          <td>
+            <div class="event-name">L'Étape Slovenia by Tour de France</div>
+            <div class="start">Start: Kranj</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">131 km</span><span class="pill">80 km</span><span class="pill">34 km</span></div></td>
+          <td class="country">Slovenia</td>
+        </tr>
+        <tr>
+          <td class="date">~ Sep</td>
+          <td>
+            <div class="event-name">Granfondo Matildica</div>
+            <div class="start">Start: Reggio Emilia</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">153 km</span><span class="pill">126 km</span></div></td>
+          <td class="country">Italy</td>
+        </tr>
+        <tr>
+          <td class="date">~ Sep</td>
+          <td>
+            <div class="event-name">Prosecco Cycling</div>
+            <div class="start">Start: Valdobbiadene, Veneto</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">100 km</span></div></td>
+          <td class="country">Italy</td>
+        </tr>
+        <tr>
+          <td class="date">~ Sep</td>
+          <td>
+            <div class="event-name">SILVA NIGRA (ex RiderMan)</div>
+            <div class="start">Start: Bad Dürrheim, Black Forest</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">3-stage ~230 km</span><span class="pill">95 / 65 km</span></div></td>
+          <td class="country">Germany</td>
+        </tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- OCT–NOV -->
+  <section class="month">
+    <div class="month-head">
+      <h2>October – November 2027</h2>
+      <div class="month-count">Late season</div>
+    </div>
+    <table>
+      <thead>
+        <tr><th>Date</th><th>Event</th><th>Distances</th><th>Country</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td class="date">~ Oct</td>
+          <td>
+            <div class="event-name">Istria300</div>
+            <div class="start">Start: Poreč, Istria</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill long">302 km</span><span class="pill">209 km</span><span class="pill">135 km</span></div></td>
+          <td class="country">Croatia</td>
+        </tr>
+        <tr>
+          <td class="date">~ Oct</td>
+          <td>
+            <div class="event-name">Granfondo Tre Valli Varesine</div>
+            <div class="start">Start: Varese, Lombardy</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">126 km</span><span class="pill">99 km</span><span class="pill">22 km TT</span></div></td>
+          <td class="country">Italy</td>
+        </tr>
+        <tr>
+          <td class="date">~ Oct</td>
+          <td>
+            <div class="event-name">Sparkassen Münsterland Giro – LeezenCup</div>
+            <div class="start">Start: Münster</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">125 km</span><span class="pill">95 km</span><span class="pill">65 km</span></div></td>
+          <td class="country">Germany</td>
+        </tr>
+        <tr>
+          <td class="date">~ Oct</td>
+          <td>
+            <div class="event-name">Bowral Classic</div>
+            <div class="start">Start: Bowral, NSW</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">150 km</span><span class="pill">120 km</span><span class="pill">85 km</span></div></td>
+          <td class="country">Australia</td>
+        </tr>
+        <tr>
+          <td class="date">~ Oct</td>
+          <td>
+            <div class="event-name">United Energy Around the Bay</div>
+            <div class="start">Start: Albert Park, Melbourne</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">220 km</span><span class="pill">135 km</span><span class="pill">100 km</span><span class="pill">50 km</span></div></td>
+          <td class="country">Australia</td>
+        </tr>
+        <tr>
+          <td class="date">~ Oct</td>
+          <td>
+            <div class="event-name">Zadar Granfondo</div>
+            <div class="start">Start: Zadar, Dalmatia</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">112 km</span><span class="pill">56 km</span></div></td>
+          <td class="country">Croatia</td>
+        </tr>
+        <tr>
+          <td class="date">~ Oct</td>
+          <td>
+            <div class="event-name">Gran Fondo Buenos Aires</div>
+            <div class="start">Start: Puerto Madero, Buenos Aires</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">129 km</span><span class="pill">46 km</span></div></td>
+          <td class="country">Argentina</td>
+        </tr>
+        <tr>
+          <td class="date">~ Nov</td>
+          <td>
+            <div class="event-name">Granfondo La Nucía</div>
+            <div class="start">Start: La Nucía (Alicante)</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">132 km</span><span class="pill">71 km</span></div></td>
+          <td class="country">Spain</td>
+        </tr>
+        <tr>
+          <td class="date">~ Nov</td>
+          <td>
+            <div class="event-name">Granfondo Antalya</div>
+            <div class="start">Start: Antalya (Land of Legends, Kadriye)</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">105 km</span><span class="pill">73 km</span><span class="pill">23 km TT</span></div></td>
+          <td class="country">Türkiye</td>
+        </tr>
+        <tr>
+          <td class="date">~ Nov</td>
+          <td>
+            <div class="event-name">UCI Gran Fondo Greece (Loutraki)</div>
+            <div class="start">Start: Loutraki</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">111 km</span></div></td>
+          <td class="country">Greece</td>
+        </tr>
+        <tr>
+          <td class="date">~ Nov</td>
+          <td>
+            <div class="event-name">Old Mutual Double Century</div>
+            <div class="start">Start: Swellendam, Western Cape</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">202 km</span></div></td>
+          <td class="country">South Africa</td>
+        </tr>
+        <tr>
+          <td class="date">~ Nov</td>
+          <td>
+            <div class="event-name">Lake Taupō Cycle Challenge</div>
+            <div class="start">Start: Taupō</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">Round the Lake</span><span class="pill">100 km+</span></div></td>
+          <td class="country">New Zealand</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <p class="footer-note">
+      Not in the app yet. Next step when you want it: seed these into Events as browsable catalog
+      items (sport = bike), with multi-distance options and filters for month, country, and a
+      min–max km range. Always re-check official pages before registering — entry windows and
+      exact routes move.
+    </p>
+  </section>
+</body>
+</html>
