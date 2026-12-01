@@ -1940,6 +1940,24 @@ button.button { border: none; cursor: pointer; font: inherit; font-weight: 600; 
 .garmin-key-replace { margin-top: 14px; }
 .garmin-key-replace summary { cursor: pointer; }
 .nav-btn.sync-btn:disabled { opacity: 0.55; cursor: wait; }
+.nav-btn.sync-btn:disabled svg,
+.button:disabled[data-action="garmin-sync"] svg,
+.button:disabled[data-action="strava-sync"] svg,
+.is-syncing svg {
+  animation: sync-spin 0.85s linear infinite;
+  transform-origin: center;
+}
+@keyframes sync-spin {
+  to { transform: rotate(360deg); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .nav-btn.sync-btn:disabled svg,
+  .button:disabled[data-action="garmin-sync"] svg,
+  .button:disabled[data-action="strava-sync"] svg,
+  .is-syncing svg {
+    animation: none;
+  }
+}
 .profile-metrics {
   display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
   gap: 10px; margin-top: 14px;
