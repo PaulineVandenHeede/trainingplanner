@@ -845,6 +845,46 @@ function longShareOfWeek(sport, runKm) {
   return 0.35;
 }
 
+// Marathon long runs must reach longCap (~28–32 km) even when weekly volume is modest
+// (~45–55 km). Share-of-week alone caps recreational plans around 13–15 km.
+function longKmForWeek(opts = {}) {
+  const {
+    wk,
+    km,
+    cap,
+    longShare,
+    isRaceWeek,
+    goalLoad,
+    sport,
+    taperFrom,
+    phaseName,
+    n,
+  } = opts;
+  if (isRaceWeek) {
+    return goalLoad || Math.max(sport === "swim" ? 0.8 : 6, Math.round((Number(km) || 0) * (longShare || 0.3)));
+  }
+  const shareBased = Math.max(
+    sport === "swim" ? 0.8 : 6,
+    Math.round((Number(km) || 0) * (Number(longShare) || 0.3)),
+  );
+  const peakCap = Math.max(0, Number(cap) || 0);
+  // Non-marathon: keep volume-share sizing.
+  if (peakCap < 28) return Math.min(peakCap || shareBased, shareBased);
+
+  // Taper: follow the reduced weekly volume down from the peak long.
+  if (phaseName === "Taper") return Math.min(peakCap, shareBased);
+
+  const peakWeek = Math.max(1, (Number(taperFrom) || Number(n) || wk) - 1);
+  const t = Math.min(1, Math.max(0, (Number(wk) - 1) / Math.max(1, peakWeek - 1)));
+  const eased = t * t * (3 - 2 * t); // smoothstep
+  const startLong = Math.max(6, Math.round(peakCap * 0.35));
+  let ramp = Math.round(startLong + (peakCap - startLong) * eased);
+  if (Number(wk) % 4 === 0 && Number(wk) < peakWeek) {
+    ramp = Math.max(6, Math.round(ramp * 0.75));
+  }
+  return Math.min(peakCap, Math.max(shareBased, ramp));
+}
+
 function triDistanceBand(distances = {}) {
   const runKm = Number(distances.run) || 0;
   const bikeKm = Number(distances.bike) || 0;
@@ -959,6 +999,24 @@ function phaseBlocks(n, opts = {}) {
     return [
       { name: "Build", weeks: Math.max(3, n - 2) },
       { name: "Taper", weeks: Math.max(1, Math.min(2, n - 3)) },
+    ];
+  }
+
+  // Marathon / long-race: prefer a 3–4 week taper (incl. race week). Shorter calendars
+  // keep 3; ≥19 weeks get 4 so peak long has a proper step-down before race week.
+  const raceKm = Number(opts.distances?.run) || 0;
+  if ((sport === "run" || sport === "walk") && raceKm >= 42 && n >= 18) {
+    const taperW = n >= 19 ? 4 : 3;
+    const rebuild = Math.max(1, Math.round(n * 0.14));
+    const base = Math.max(4, Math.round(n * 0.32));
+    const build = Math.max(3, Math.round(n * 0.26));
+    const peak = Math.max(1, n - rebuild - base - build - taperW);
+    return [
+      { name: "Rebuild", weeks: rebuild },
+      { name: "Base", weeks: base },
+      { name: "Build", weeks: build },
+      { name: "Peak", weeks: peak },
+      { name: "Taper", weeks: taperW },
     ];
   }
 
@@ -2823,9 +2881,18 @@ window.generateTrainingPlan = function generateTrainingPlan(input) {
     const wk = i + 1;
     const phase = phases.find((p) => wk >= p.from && wk <= p.to) || phases[0];
     const isRaceWeek = !isFitness && wk === raceStartWeek;
-    const longKm = isRaceWeek
-      ? (goalLoad || distances.run || distances.bike || Math.round((distances.swim || 1000) / 1000))
-      : Math.min(cap, Math.max(sport === "swim" ? 0.8 : 6, Math.round(km * longShare)));
+    const longKm = longKmForWeek({
+      wk,
+      km,
+      cap,
+      longShare,
+      isRaceWeek,
+      goalLoad: goalLoad || distances.run || distances.bike || Math.round((distances.swim || 1000) / 1000),
+      sport,
+      taperFrom: taper ? taper.from : n + 1,
+      phaseName: phase.name,
+      n,
+    });
     const extras = [];
     if (wantsRunDays) extras.push(`${runDaysN} ${sport === "walk" ? "walk" : "run"} days`);
     if (strength && wantsRunDays) extras.push("strength after an easy session");
