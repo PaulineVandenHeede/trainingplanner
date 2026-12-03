@@ -2300,9 +2300,79 @@ function followUpEvent() {
 const EV_SWIPE_W = 148;
 let evSwipeDrag = null;
 
+const PTR_THRESHOLD = 72;
+const PTR_MAX = 120;
+let ptrDrag = null;
+
 function eventSwipeEnabled() {
   return typeof window.matchMedia === "function"
     && window.matchMedia("(max-width: 719px)").matches;
+}
+
+function ptrEnabled() {
+  if (ptrDrag?.refreshing) return false;
+  if (typeof APP_READY !== "undefined" && !APP_READY) return false;
+  if (typeof window.matchMedia === "function"
+    && !window.matchMedia("(max-width: 700px), (pointer: coarse)").matches) {
+    return false;
+  }
+  const route = typeof currentRoute === "function" ? currentRoute() : "";
+  if (route === "setup" || route === "create-plan") return false;
+  if (document.body.classList.contains("onboarding")) return false;
+  if (document.body.classList.contains("coach-chat-sheet-open")) return false;
+  if (document.querySelector("dialog[open]")) return false;
+  return true;
+}
+
+function ensurePtrIndicator() {
+  let el = document.getElementById("ptr-indicator");
+  if (el) return el;
+  el = document.createElement("div");
+  el.id = "ptr-indicator";
+  el.className = "ptr-indicator";
+  el.setAttribute("aria-hidden", "true");
+  el.innerHTML = typeof syncIconSvg === "function"
+    ? syncIconSvg()
+    : `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 0 0-15.5-6.4"/><path d="M3 4.5v5h5"/><path d="M3 12a9 9 0 0 0 15.5 6.4"/><path d="M21 19.5v-5h-5"/></svg>`;
+  document.body.appendChild(el);
+  return el;
+}
+
+function setPtrProgress(dy, refreshing = false) {
+  const el = ensurePtrIndicator();
+  const pull = Math.max(0, dy);
+  const progress = Math.min(1, pull / PTR_THRESHOLD);
+  const y = Math.min(PTR_MAX, pull * 0.5);
+  const visible = refreshing || pull > 8;
+  el.classList.toggle("is-visible", visible);
+  el.classList.toggle("is-armed", !refreshing && pull >= PTR_THRESHOLD);
+  el.classList.toggle("is-refreshing", !!refreshing);
+  el.style.opacity = refreshing ? "1" : String(Math.min(1, progress * 1.25));
+  el.style.transform = `translateY(${y}px) scale(${0.86 + progress * 0.14})`;
+  const svg = el.querySelector("svg");
+  if (svg) {
+    svg.style.transform = refreshing ? "" : `rotate(${Math.min(180, progress * 180)}deg)`;
+  }
+}
+
+function resetPtrIndicator() {
+  const el = document.getElementById("ptr-indicator");
+  if (!el) return;
+  el.classList.remove("is-visible", "is-armed", "is-refreshing");
+  el.style.opacity = "";
+  el.style.transform = "";
+  const svg = el.querySelector("svg");
+  if (svg) svg.style.transform = "";
+}
+
+async function finishPtrRefresh() {
+  setPtrProgress(PTR_THRESHOLD, true);
+  try {
+    if (typeof window.runPullToRefresh === "function") await window.runPullToRefresh();
+  } finally {
+    ptrDrag = null;
+    resetPtrIndicator();
+  }
 }
 
 function closeAllEventSwipes(except = null) {
@@ -5818,6 +5888,71 @@ document.addEventListener("pointermove", (e) => {
 
 document.addEventListener("pointerup", endEventSwipeDrag);
 document.addEventListener("pointercancel", endEventSwipeDrag);
+
+document.addEventListener("touchstart", (e) => {
+  if (!ptrEnabled() || ptrDrag) return;
+  if (e.touches.length !== 1) return;
+  if (window.scrollY > 1) return;
+  const t = e.target;
+  if (t?.closest?.("input, textarea, select, [contenteditable=true], .coach-chat-sheet, .account-menu-panel, .nav-more-panel")) return;
+  const touch = e.touches[0];
+  ptrDrag = {
+    id: touch.identifier,
+    startY: touch.clientY,
+    startX: touch.clientX,
+    dy: 0,
+    pulling: false,
+    refreshing: false,
+  };
+}, { passive: true });
+
+document.addEventListener("touchmove", (e) => {
+  if (!ptrDrag || ptrDrag.refreshing) return;
+  const touch = [...e.touches].find((t) => t.identifier === ptrDrag.id);
+  if (!touch) return;
+  const dy = touch.clientY - ptrDrag.startY;
+  const dx = touch.clientX - ptrDrag.startX;
+  if (!ptrDrag.pulling) {
+    if (dy < 10) return;
+    if (Math.abs(dx) > Math.abs(dy) * 0.85) {
+      ptrDrag = null;
+      return;
+    }
+    if (window.scrollY > 1) {
+      ptrDrag = null;
+      return;
+    }
+    ptrDrag.pulling = true;
+  }
+  if (dy <= 0) {
+    ptrDrag.dy = 0;
+    setPtrProgress(0);
+    return;
+  }
+  if (e.cancelable) e.preventDefault();
+  ptrDrag.dy = dy;
+  setPtrProgress(dy);
+}, { passive: false });
+
+document.addEventListener("touchend", (e) => {
+  if (!ptrDrag || ptrDrag.refreshing) return;
+  const ended = [...e.changedTouches].some((t) => t.identifier === ptrDrag.id);
+  if (!ended) return;
+  const shouldRefresh = ptrDrag.pulling && ptrDrag.dy >= PTR_THRESHOLD;
+  if (!shouldRefresh) {
+    ptrDrag = null;
+    resetPtrIndicator();
+    return;
+  }
+  ptrDrag.refreshing = true;
+  finishPtrRefresh();
+}, { passive: true });
+
+document.addEventListener("touchcancel", () => {
+  if (!ptrDrag || ptrDrag.refreshing) return;
+  ptrDrag = null;
+  resetPtrIndicator();
+}, { passive: true });
 
 document.addEventListener("click", async (e) => {
   if (!e.target.closest?.(".event-item") && !evSwipeDrag) closeAllEventSwipes();

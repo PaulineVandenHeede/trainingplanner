@@ -601,6 +601,38 @@ async function runNavSync() {
   }
 }
 
+/** Pull-to-refresh: reload local app data and re-render (does not sync Garmin/Strava). */
+async function runPullToRefresh() {
+  const [acts, events, feedback, busy, changes, gear, messages] = await Promise.all([
+    loadActivities(),
+    loadEvents(),
+    loadFeedback(),
+    typeof hasPlan === "function" && hasPlan() ? loadBusy() : Promise.resolve(BUSY || {}),
+    typeof hasPlan === "function" && hasPlan() ? loadChanges() : Promise.resolve(CHANGES || []),
+    loadGear(),
+    typeof hasPlan === "function" && hasPlan() ? loadCoachMessages() : Promise.resolve(COACH_MESSAGES || []),
+  ]);
+  ACTS = acts;
+  EVENTS = events;
+  FEEDBACK = feedback;
+  BUSY = busy;
+  CHANGES = changes;
+  GEAR = gear;
+  COACH_MESSAGES = messages;
+  try { await loadWellness(); } catch { /* keep existing */ }
+  try {
+    if (typeof hasPlan === "function" && hasPlan() && typeof window.refreshFitnessPaces === "function") {
+      await window.refreshFitnessPaces(ACTS);
+    }
+  } catch { /* keep existing paces */ }
+  if (typeof hasPlan === "function" && hasPlan()) {
+    try { await loadProgressReport(); } catch { /* keep existing */ }
+    try { await loadWeekFeedbackStamp(); } catch { /* keep existing */ }
+  }
+  render(true);
+}
+window.runPullToRefresh = runPullToRefresh;
+
 /** Once per app open: sync connected Garmin/Strava if they haven't synced today. */
 window.AUTO_SYNC_TRIED = false;
 

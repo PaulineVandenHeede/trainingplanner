@@ -59,6 +59,10 @@ body.is-standalone {
   /* Standalone: keep chrome clear of notches / home indicator */
   overscroll-behavior-y: contain;
 }
+@media (max-width: 700px) {
+  /* Prefer in-app pull-to-refresh over the browser's native reload gesture */
+  html, body { overscroll-behavior-y: contain; }
+}
 a { color: inherit; }
 .muted { color: var(--muted); font-weight: 400; }
 h1, h2 { margin: 0; letter-spacing: -0.02em; }
@@ -2377,13 +2381,46 @@ a.card.profile-tile:focus-visible {
 @keyframes sync-spin {
   to { transform: rotate(360deg); }
 }
+.ptr-indicator {
+  position: fixed;
+  left: 50%;
+  top: calc(env(safe-area-inset-top, 0px) + 52px);
+  z-index: 9;
+  width: 36px;
+  height: 36px;
+  margin-left: -18px;
+  display: grid;
+  place-items: center;
+  border-radius: 999px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  color: var(--accent);
+  box-shadow: 0 4px 14px color-mix(in srgb, var(--text) 10%, transparent);
+  opacity: 0;
+  transform: translateY(0) scale(0.86);
+  pointer-events: none;
+  transition: opacity 0.12s ease;
+}
+.ptr-indicator svg {
+  width: 18px;
+  height: 18px;
+  transform-origin: center;
+  transition: transform 0.15s ease;
+}
+.ptr-indicator.is-visible { opacity: 1; }
+.ptr-indicator.is-refreshing svg {
+  animation: sync-spin 0.85s linear infinite;
+}
 @media (prefers-reduced-motion: reduce) {
   .nav-btn.sync-btn:disabled svg,
   .button:disabled[data-action="garmin-sync"] svg,
   .button:disabled[data-action="strava-sync"] svg,
-  .is-syncing svg {
+  .is-syncing svg,
+  .ptr-indicator.is-refreshing svg {
     animation: none;
   }
+  .ptr-indicator { transition: none; }
+  .ptr-indicator svg { transition: none; }
 }
 .profile-metrics {
   display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
