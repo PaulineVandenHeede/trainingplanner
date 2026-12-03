@@ -4335,6 +4335,13 @@ body:not(.coach-chat-rail-open) .coach-chat-fab:not([hidden]) { display: inline-
   color: var(--accent);
   border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
 }
+.recap-month-teaser .go {
+  display: inline-block;
+  margin-top: 10px;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--accent);
+}
 .profile-hub .wrapped-banner {
   padding: 14px 16px;
 }

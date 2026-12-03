@@ -40,6 +40,7 @@
       "recap.monthTitle": "{month} Recap",
       "recap.monthTeaser": "{month} stacked — {sessions} sessions, {deviations} deviations",
       "recap.monthShare": "Share {month}",
+      "recap.monthOpen": "Open story →",
       "recap.wrappedEyebrow": "Year in review",
       "recap.wrappedTitle": "Your {year} Wrapped",
       "recap.wrappedTeaser": "{year} Wrapped just dropped — hype with a side of roast",
@@ -201,6 +202,8 @@
         const [kind, label, km] = day;
         const wanted = plannedSportCats(kind);
         if (!wanted.length || (typeof BUSY !== "undefined" && BUSY[ds])) return;
+        // Same rule as plan "missed": only sessions that matter for the goal event.
+        if (typeof sessionMattersForEvent === "function" && !sessionMattersForEvent(kind, label)) return;
         planned += 1;
         const dayActs = (acts || []).filter((a) => a.date === ds);
         const plan = {
@@ -210,7 +213,8 @@
           label: typeof fmtPlanLabel === "function" ? fmtPlanLabel(label) : label,
           km,
         };
-        if (planDayDone(plan, dayActs, acts)) done += 1;
+        // planDayDone already counts ±MATCH_FLEX_DAYS early/late matches as done.
+        if (typeof planDayDone === "function" && planDayDone(plan, dayActs, acts)) done += 1;
       });
     });
     const adherencePct = planned ? Math.round((done / planned) * 100) : 0;
@@ -1100,8 +1104,7 @@
       ? `<article class="card recap-month-teaser" data-action="open-month-recap" role="button" tabindex="0">
           <div class="eyebrow">${escLocal(t("recap.monthEyebrow"))}</div>
           <h2>${escLocal(t("recap.monthTitle", { month: month.short }))}</h2>
-          <p class="muted">${escLocal((month.copy || monthCopy(month)).teaser)}</p>
-          <span class="chip">${escLocal(month.chip)}</span>
+          <span class="go">${escLocal(t("recap.monthOpen"))}</span>
         </article>`
       : "";
 
