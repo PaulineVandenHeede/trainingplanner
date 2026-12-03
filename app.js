@@ -4239,6 +4239,67 @@ async function loadCoachMessages() {
   }));
 }
 
+let COACH_THINKING_TIMER = null;
+let COACH_THINKING_IDX = 0;
+
+function coachThinkingVariants() {
+  return [
+    tt("coach.chatThinking"),
+    tt("coach.chatThinkingAlt1"),
+    tt("coach.chatThinkingAlt2"),
+    tt("coach.chatThinkingAlt3"),
+    tt("coach.chatThinkingAlt4"),
+  ].filter(Boolean);
+}
+
+function coachThinkingLabel() {
+  const variants = coachThinkingVariants();
+  if (!variants.length) return tt("coach.chatThinking");
+  return variants[COACH_THINKING_IDX % variants.length];
+}
+
+function coachTypingBubbleHtml() {
+  return `
+    <div class="coach-chat-bubble is-assistant is-typing" aria-live="polite" aria-busy="true">
+      <div class="coach-chat-typing">
+        <span class="coach-chat-typing-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+        <span class="coach-chat-typing-text" data-coach-thinking-text>${esc(coachThinkingLabel())}</span>
+      </div>
+    </div>`;
+}
+
+function stopCoachThinkingAnimation() {
+  if (COACH_THINKING_TIMER) clearInterval(COACH_THINKING_TIMER);
+  COACH_THINKING_TIMER = null;
+  COACH_THINKING_IDX = 0;
+}
+
+function startCoachThinkingAnimation() {
+  if (COACH_THINKING_TIMER) return;
+  COACH_THINKING_TIMER = setInterval(() => {
+    if (COACH_STATUS !== "reviewing") {
+      stopCoachThinkingAnimation();
+      return;
+    }
+    const variants = coachThinkingVariants();
+    if (variants.length < 2) return;
+    COACH_THINKING_IDX = (COACH_THINKING_IDX + 1) % variants.length;
+    const next = variants[COACH_THINKING_IDX];
+    document.querySelectorAll("[data-coach-thinking-text]").forEach((el) => {
+      el.classList.add("is-swapping");
+      setTimeout(() => {
+        el.textContent = next;
+        el.classList.remove("is-swapping");
+      }, 180);
+    });
+  }, 2800);
+}
+
+function syncCoachThinkingAnimation() {
+  if (COACH_STATUS === "reviewing") startCoachThinkingAnimation();
+  else stopCoachThinkingAnimation();
+}
+
 function coachChatThreadHtml() {
   const reviewing = COACH_STATUS === "reviewing";
   if (!COACH_MESSAGES.length && !reviewing) {
@@ -4254,10 +4315,7 @@ function coachChatThreadHtml() {
         ${when ? `<div class="coach-chat-meta muted">${esc(when)}</div>` : ""}
       </div>`;
   }).join("");
-  const typing = reviewing
-    ? `<div class="coach-chat-bubble is-assistant is-typing"><div class="coach-chat-text">${esc(tt("coach.chatThinking"))}</div></div>`
-    : "";
-  return bubbles + typing;
+  return bubbles + (reviewing ? coachTypingBubbleHtml() : "");
 }
 
 function coachChatComposerHtml() {
@@ -4299,7 +4357,6 @@ function coachChatPendingHtml() {
 }
 
 function coachChatPanelInner(variant) {
-  const reviewing = COACH_STATUS === "reviewing";
   return `
     <div class="coach-chat-head">
       <div>
@@ -4314,7 +4371,6 @@ function coachChatPanelInner(variant) {
     </div>
     ${coachChatPendingHtml()}
     <div class="coach-chat-thread" data-coach-thread>${coachChatThreadHtml()}</div>
-    ${reviewing ? `<p class="muted small-text coach-chat-status">${esc(tt("coach.chatThinking"))}</p>` : ""}
     ${coachChatComposerHtml()}
   `;
 }
@@ -4382,10 +4438,18 @@ function refreshCoachChatPanels() {
   }
 }
 
+function coachChatRoutes() {
+  return ["home", "plan", "activities"];
+}
+
+function coachChatRouteAllowed(route = currentRoute()) {
+  return hasPlan() && coachChatRoutes().includes(route);
+}
+
 function coachChatIsVisible() {
-  if (!hasPlan()) return false;
+  if (!coachChatRouteAllowed()) return false;
   if (isCoachChatMobile()) return COACH_CHAT_SHEET_OPEN;
-  return currentRoute() === "plan" && !coachChatCollapsed();
+  return !coachChatCollapsed();
 }
 
 function markCoachChatUnreadIfHidden() {
@@ -4396,22 +4460,22 @@ function markCoachChatUnreadIfHidden() {
 function syncCoachChatUi() {
   ensureCoachChatUi();
   const mobile = isCoachChatMobile();
-  const onPlan = currentRoute() === "plan" && hasPlan();
+  const onChatRoute = coachChatRouteAllowed();
   const collapsed = coachChatCollapsed();
   const rail = document.getElementById("coach-chat-rail");
   const sheet = document.getElementById("coach-chat-sheet");
   const fab = document.getElementById("coach-chat-fab");
   const navBtn = document.querySelector("[data-action=coach-chat-toggle]");
 
-  document.body.classList.toggle("coach-chat-rail-open", !mobile && onPlan && !collapsed);
+  document.body.classList.toggle("coach-chat-rail-open", !mobile && onChatRoute && !collapsed);
   document.body.classList.toggle("coach-chat-sheet-open", mobile && COACH_CHAT_SHEET_OPEN);
 
   if (rail) {
-    const showRail = !mobile && onPlan && !collapsed;
+    const showRail = !mobile && onChatRoute && !collapsed;
     rail.hidden = !showRail;
   }
   if (fab) {
-    fab.hidden = !(!mobile && onPlan && collapsed);
+    fab.hidden = !(!mobile && onChatRoute && collapsed);
   }
   if (sheet) {
     sheet.hidden = !(mobile && COACH_CHAT_SHEET_OPEN);
@@ -4429,6 +4493,7 @@ function syncCoachChatUi() {
   });
 
   refreshCoachChatPanels();
+  syncCoachThinkingAnimation();
 }
 
 function focusCoachChatComposer(prefill = "") {
@@ -4451,7 +4516,7 @@ async function openCoachChat(opts = {}) {
     COACH_CHAT_SHEET_OPEN = true;
   } else {
     setCoachChatCollapsed(false);
-    if (currentRoute() !== "plan") go("/plan");
+    if (!coachChatRouteAllowed()) go("/plan");
   }
   syncCoachChatUi();
   const prefill = opts.prefill || "";
@@ -4487,26 +4552,30 @@ async function sendCoachChat(text, opts = {}) {
   }];
   COACH_STATUS = "reviewing";
   syncCoachChatUi();
-  if (currentRoute() === "plan") render(true);
+  if (coachChatRouteAllowed()) render(true);
 
   try {
     const result = await invokeCoach({ action: "chat" });
     if (result.status === "applied") {
       COACH_STATUS = "idle";
       if (!opts.silent) toastCoachResult(result, tt("coach.chatReplied"));
-      const { data: plan } = await sb.from("plans").select("*").eq("user_id", CURRENT_USER_ID).maybeSingle();
-      if (plan) applyPlanRow(plan);
       const previousNote = currentReviewNote();
-      [CHANGES, FEEDBACK, BUSY, COACH_MESSAGES] = await Promise.all([
-        loadChanges(),
-        loadFeedback(),
-        loadBusy(),
-        loadCoachMessages(),
-      ]);
+      if (typeof window.runPullToRefresh === "function") await window.runPullToRefresh();
+      else {
+        const { data: plan } = await sb.from("plans").select("*").eq("user_id", CURRENT_USER_ID).maybeSingle();
+        if (plan) applyPlanRow(plan);
+        [CHANGES, FEEDBACK, BUSY, COACH_MESSAGES] = await Promise.all([
+          loadChanges(),
+          loadFeedback(),
+          loadBusy(),
+          loadCoachMessages(),
+        ]);
+        render(true);
+      }
       maybeStampReviewFeedback(previousNote);
       markCoachChatUnreadIfHidden();
-      render(true);
       syncCoachChatUi();
+      refreshOpenDay();
       await flushPendingEventCoachNotify();
       return result;
     }
@@ -4591,12 +4660,16 @@ async function sendCoachRequest(opts = {}) {
     if (data.status === "applied") {
       COACH_STATUS = "idle";
       toastCoachResult(data, "Plan updated.");
-      const { data: plan } = await sb.from("plans").select("*").eq("user_id", CURRENT_USER_ID).maybeSingle();
-      if (plan) applyPlanRow(plan);
       const previousNote = currentReviewNote();
-      [CHANGES, FEEDBACK, BUSY] = await Promise.all([loadChanges(), loadFeedback(), loadBusy()]);
+      if (typeof window.runPullToRefresh === "function") await window.runPullToRefresh();
+      else {
+        const { data: plan } = await sb.from("plans").select("*").eq("user_id", CURRENT_USER_ID).maybeSingle();
+        if (plan) applyPlanRow(plan);
+        [CHANGES, FEEDBACK, BUSY] = await Promise.all([loadChanges(), loadFeedback(), loadBusy()]);
+        render(true);
+      }
       maybeStampReviewFeedback(previousNote);
-      render(true);
+      refreshOpenDay();
       return data;
     }
     COACH_STATUS = data.jobId ? "reviewing" : "idle";
@@ -4634,18 +4707,21 @@ async function pollCoachJob(jobId, opts = {}) {
       COACH_STATUS = "idle";
       const isChat = data.kind === "chat" || opts.kind === "chat";
       toastCoachResult(data, isChat ? tt("coach.chatReplied") : "Plan updated.");
-      const { data: plan } = await sb.from("plans").select("*").eq("user_id", CURRENT_USER_ID).maybeSingle();
-      if (plan) applyPlanRow(plan);
       const previousNote = currentReviewNote();
-      [CHANGES, FEEDBACK, BUSY, COACH_MESSAGES] = await Promise.all([
-        loadChanges(),
-        loadFeedback(),
-        loadBusy(),
-        loadCoachMessages(),
-      ]);
+      if (typeof window.runPullToRefresh === "function") await window.runPullToRefresh();
+      else {
+        const { data: plan } = await sb.from("plans").select("*").eq("user_id", CURRENT_USER_ID).maybeSingle();
+        if (plan) applyPlanRow(plan);
+        [CHANGES, FEEDBACK, BUSY, COACH_MESSAGES] = await Promise.all([
+          loadChanges(),
+          loadFeedback(),
+          loadBusy(),
+          loadCoachMessages(),
+        ]);
+        render(true);
+      }
       maybeStampReviewFeedback(previousNote);
       if (isChat) markCoachChatUnreadIfHidden();
-      render(true);
       syncCoachChatUi();
       refreshOpenDay();
       await flushPendingEventCoachNotify();
@@ -4659,7 +4735,12 @@ async function pollCoachJob(jobId, opts = {}) {
       return;
     }
     COACH_STATUS = "reviewing";
-    syncCoachChatUi();
+    // Keep the typing bubble mounted while polling so its animation stays smooth.
+    document.querySelectorAll(".coach-chat-badge").forEach((badge) => {
+      badge.hidden = false;
+      badge.textContent = "…";
+    });
+    syncCoachThinkingAnimation();
     COACH_POLL = setTimeout(() => pollCoachJob(jobId, opts), 4000);
   } catch (err) {
     COACH_STATUS = "idle";
@@ -7391,6 +7472,13 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") {
     closeAccountMenu();
     closeNavMoreMenu();
+  }
+  const chatInput = e.target.closest?.(".coach-chat-form textarea");
+  if (chatInput && e.key === "Enter" && !e.shiftKey) {
+    e.preventDefault();
+    if (chatInput.disabled) return;
+    chatInput.form?.requestSubmit();
+    return;
   }
   if (e.key !== "Enter" && e.key !== " ") return;
   const day = e.target.closest?.(".day.clickable, .today-card-hit");

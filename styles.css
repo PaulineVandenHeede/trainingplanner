@@ -3552,7 +3552,54 @@ body.coach-chat-rail-open .coach-chat-rail .coach-chat-panel {
   background: color-mix(in srgb, var(--accent) 16%, transparent);
 }
 .coach-chat-bubble.is-assistant { align-self: flex-start; }
-.coach-chat-bubble.is-typing { opacity: 0.75; }
+.coach-chat-bubble.is-typing {
+  background: color-mix(in srgb, var(--text) 4%, transparent);
+}
+.coach-chat-typing {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 1.45em;
+}
+.coach-chat-typing-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.coach-chat-typing-dots i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.28;
+  animation: coach-typing-dot 1.15s ease-in-out infinite;
+}
+.coach-chat-typing-dots i:nth-child(2) { animation-delay: 0.16s; }
+.coach-chat-typing-dots i:nth-child(3) { animation-delay: 0.32s; }
+@keyframes coach-typing-dot {
+  0%, 70%, 100% { opacity: 0.28; transform: translateY(0) scale(0.92); }
+  35% { opacity: 1; transform: translateY(-3px) scale(1); }
+}
+.coach-chat-typing-text {
+  font-size: 14px;
+  line-height: 1.45;
+  color: color-mix(in srgb, var(--text) 72%, transparent);
+  transition: opacity 0.18s ease, transform 0.18s ease;
+}
+.coach-chat-typing-text.is-swapping {
+  opacity: 0;
+  transform: translateY(3px);
+}
+@media (prefers-reduced-motion: reduce) {
+  .coach-chat-typing-dots i { animation: none; opacity: 0.55; }
+  .coach-chat-typing-text,
+  .coach-chat-typing-text.is-swapping {
+    transition: none;
+    transform: none;
+    opacity: 1;
+  }
+}
 .coach-chat-text {
   white-space: pre-wrap;
   word-break: break-word;
@@ -3560,7 +3607,6 @@ body.coach-chat-rail-open .coach-chat-rail .coach-chat-panel {
   line-height: 1.45;
 }
 .coach-chat-meta { margin-top: 4px; font-size: 11px; }
-.coach-chat-status { margin: 0 14px 8px; }
 .coach-chat-form {
   display: grid;
   grid-template-columns: 1fr auto;

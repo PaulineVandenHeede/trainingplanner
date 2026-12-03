@@ -601,8 +601,14 @@ async function runNavSync() {
   }
 }
 
-/** Pull-to-refresh: reload local app data and re-render (does not sync Garmin/Strava). */
+/** Reload local app data and re-render (does not sync Garmin/Strava). */
 async function runPullToRefresh() {
+  if (typeof hasPlan === "function" && hasPlan() && typeof CURRENT_USER_ID !== "undefined" && CURRENT_USER_ID) {
+    try {
+      const { data: plan } = await sb.from("plans").select("*").eq("user_id", CURRENT_USER_ID).maybeSingle();
+      if (plan && typeof applyPlanRow === "function") applyPlanRow(plan);
+    } catch { /* keep existing plan */ }
+  }
   const [acts, events, feedback, busy, changes, gear, messages] = await Promise.all([
     loadActivities(),
     loadEvents(),
