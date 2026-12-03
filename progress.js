@@ -974,56 +974,24 @@ function nicePredictTicks(minSec, maxSec) {
 }
 
 /**
- * Display series for Previous.
- * Raw as-of estimates often sit flat for weeks then cliff when new evidence
- * enters the window. For the chart, spread start→Current across the full span
- * and keep only light residuals so the line eases down organically.
+ * Display downsample for Previous. History is already a rolling multi-session
+ * average — only a light EMA here so the SVG path isn't noisy.
  */
 function smoothPredictHistory(hist) {
   if (!hist?.length) return [];
   if (hist.length <= 2) return hist.slice();
-
-  const n = hist.length;
-  const earlyN = Math.min(14, Math.max(3, Math.floor(n / 5)));
-  let earlySum = 0;
-  for (let i = 0; i < earlyN; i++) earlySum += hist[i].timeSec;
-  const startSec = earlySum / earlyN;
-  const endSec = hist[n - 1].timeSec;
-  const endPace = hist[n - 1].paceSec;
-
-  // Soft EMA only to harvest small wiggles — not the late cliff.
-  const alpha = 0.18;
+  const alpha = 0.32;
   let ema = hist[0].timeSec;
-  const emaSeries = new Array(n);
-  for (let i = 0; i < n; i++) {
-    ema = i === 0 ? hist[0].timeSec : ema * (1 - alpha) + hist[i].timeSec * alpha;
-    emaSeries[i] = ema;
-  }
-  const ema0 = emaSeries[0];
-  const ema1 = emaSeries[n - 1];
-
-  // Cap wiggle so residuals can't reintroduce a multi-minute cliff.
-  const span = Math.abs(startSec - endSec);
-  const maxWiggle = Math.max(45, Math.min(150, span * 0.22 || 90));
-
   const smoothed = hist.map((p, i) => {
-    const t = i / (n - 1);
-    // Smoothstep across the whole history — gradual decline into Current.
-    const ease = t * t * (3 - 2 * t);
-    const trend = startSec + (endSec - startSec) * ease;
-    const emaTrend = ema0 + (ema1 - ema0) * t;
-    let residual = (emaSeries[i] - emaTrend) * 0.4;
-    if (residual > maxWiggle) residual = maxWiggle;
-    if (residual < -maxWiggle) residual = -maxWiggle;
-    let sec = trend + residual;
-    if (i === n - 1) sec = endSec;
-    if (i === 0) sec = startSec * 0.35 + p.timeSec * 0.65;
-    const paceSec = endPace && endSec
-      ? endPace * (sec / endSec)
+    if (i === 0) return { ...p };
+    ema = ema * (1 - alpha) + p.timeSec * alpha;
+    const paceSec = p.paceSec && p.timeSec
+      ? p.paceSec * (ema / p.timeSec)
       : p.paceSec;
-    return { ...p, timeSec: sec, paceSec };
+    return { ...p, timeSec: ema, paceSec };
   });
-  smoothed[n - 1] = { ...hist[n - 1] };
+  // End on the real Current (same rolling average as of today).
+  smoothed[smoothed.length - 1] = { ...hist[hist.length - 1] };
 
   const maxPts = 56;
   const step = Math.max(1, Math.ceil(smoothed.length / maxPts));

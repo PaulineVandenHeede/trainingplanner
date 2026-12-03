@@ -1297,7 +1297,8 @@ function longRaceRealityFactor(targetKm, samples, acts, asOfDate) {
   else if (weekKm > 0 && weekKm < 55) factor *= 1.02;
   else if (weekKm > 0 && weekKm < 70) factor *= 1.01;
 
-  return Math.min(1.18, factor);
+  // Slightly less harsh than full short-race penalty — keep honesty, not doom.
+  return Math.min(1.15, 1 + (factor - 1) * 0.88);
 }
 
 /**
@@ -1315,14 +1316,15 @@ function marathonHonestyBlend(rawSec, goalSec, acts, asOfDate) {
     if (longestRecent < 28) return rawSec * (longestRecent < 22 ? 1.05 : 1.03);
     return rawSec;
   }
-  // ~3.5–4.5% slower than plan race pace until durability is earned.
+  // ~2.5–3.5% slower than plan race pace until durability is earned.
   // Keep cushion changes coarse so logging one long doesn't cliff the chart.
-  let cushion = 1.04;
-  if (earned) cushion = 1.012;
-  else if (longestRecent >= 30 && weekKm >= 45) cushion = 1.028;
-  else if (longestRecent >= 26 || weekKm >= 40) cushion = 1.035;
+  let cushion = 1.032;
+  if (earned) cushion = 1.01;
+  else if (longestRecent >= 30 && weekKm >= 45) cushion = 1.02;
+  else if (longestRecent >= 26 || weekKm >= 40) cushion = 1.026;
   const honestToday = goalSec * cushion;
-  const wHonest = earned ? 0.55 : 0.82;
+  // Let the rolling session average speak a bit more — still not fully raw VDOT.
+  const wHonest = earned ? 0.45 : 0.68;
   return rawSec * (1 - wHonest) + honestToday * wHonest;
 }
 
@@ -2141,6 +2143,11 @@ window.racePrediction = function racePrediction(acts, now) {
   const targetKm = spec.targetRunKm || 0;
   const marathonLike = targetKm >= 30;
 
+  const from = start;
+  const endHist = now < race ? now : race;
+  // Freeze durability at chart end so a new long/volume doesn't cliff the last weeks.
+  const durabilityAsOf = endHist;
+
   function distBoost(s) {
     // For marathon targets, longer efforts are better evidence than a hot 5K VDOT.
     if (!marathonLike) return 1;
@@ -2163,7 +2170,7 @@ window.racePrediction = function racePrediction(acts, now) {
     if (!prior.length) return { vdot: null, runSec: null, used: [] };
     const asOf = parseDate(ds);
     const windowDays = 28;
-    const halfLife = 12;
+    const halfLife = 9;
     let from = ymd(addDays(asOf, -windowDays));
     let pool = prior.filter((s) => s.date >= from);
     // Need enough sessions for a stable average — widen before falling back.
@@ -2182,8 +2189,8 @@ window.racePrediction = function racePrediction(acts, now) {
       if (!(s.vdot > 0)) return;
       const age = Math.max(0, daysBetween(parseDate(s.date), asOf));
       const ageW = Math.exp(-age / halfLife);
-      // Easy runs count, but lightly — quality/race/long drive the average.
-      const easyPen = s.source === "easy" ? 0.35 : 1;
+      // Easy runs count lightly — quality/race/long drive the average.
+      const easyPen = s.source === "easy" ? 0.2 : (s.source === "hr" ? 0.75 : 1);
       const w = sourceRank(s.source) * ageW * distBoost(s) * easyPen;
       if (w <= 0) return;
       scored.push({ s, w });
@@ -2212,11 +2219,6 @@ window.racePrediction = function racePrediction(acts, now) {
     }
     return { vdot, runSec, used };
   }
-
-  const from = start;
-  const endHist = now < race ? now : race;
-  // Freeze durability at chart end so a new long/volume doesn't cliff the last weeks.
-  const durabilityAsOf = endHist;
 
   function eventAt(date) {
     const ds = typeof date === "string" ? date : ymd(date);
@@ -2257,6 +2259,23 @@ window.racePrediction = function racePrediction(acts, now) {
     history.push({ date: ymd(endHist), timeSec: goalRun, paceSec: goalRun, vdot: null });
   }
   if (!history.length) return { spec, empty: true, currentSec: null, projectedSec: null };
+
+  // Trailing mean of daily rolling estimates — still data-based, just less jagged day-to-day.
+  const trailDays = Math.min(5, history.length);
+  if (trailDays > 1) {
+    const raw = history.map((p) => p.timeSec);
+    for (let i = 0; i < history.length; i++) {
+      const a = Math.max(0, i - trailDays + 1);
+      let sum = 0;
+      for (let j = a; j <= i; j++) sum += raw[j];
+      const sec = sum / (i - a + 1);
+      const prev = history[i];
+      const paceSec = prev.paceSec && prev.timeSec
+        ? prev.paceSec * (sec / prev.timeSec)
+        : prev.paceSec;
+      history[i] = { ...prev, timeSec: sec, paceSec };
+    }
+  }
 
   const current = history[history.length - 1];
   const currentSec = current.timeSec;
