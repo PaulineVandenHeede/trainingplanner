@@ -2162,17 +2162,15 @@ a.card.profile-tile:focus-visible {
 .profile-tile-volume {
   display: flex;
   flex-direction: column;
-  justify-content: flex-end;
+  justify-content: center;
   gap: 3px;
   height: 100%;
   min-height: 0;
 }
 .profile-tile-volume-chart {
-  width: 100%;
-  flex: 1 1 auto;
+  width: min(100%, calc(72px * 160 / 44));
   height: auto;
-  min-height: 36px;
-  max-height: none;
+  aspect-ratio: 160 / 44;
   display: block;
   overflow: visible;
 }
@@ -2264,9 +2262,6 @@ a.card.profile-tile:focus-visible {
   }
   .profile-tile-streak .streak-cell {
     border-radius: 6px;
-  }
-  .profile-tile-volume-chart {
-    min-height: 28px;
   }
   .profile-tile-go {
     top: 9px;

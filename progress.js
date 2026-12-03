@@ -386,7 +386,7 @@ function volumeMonthChartVisual(acts, now = new Date()) {
   const monthLabel = now.toLocaleDateString(typeof window.localeTag === "function" ? window.localeTag() : "en-GB", { month: "short" });
   return `
     <div class="profile-tile-volume" aria-hidden="true">
-      <svg class="profile-tile-volume-chart" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">
+      <svg class="profile-tile-volume-chart" viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMinYMid meet">
         <polygon class="area" points="${areaPoints}"></polygon>
         <polyline class="line" fill="none" points="${linePoints}"></polyline>
         <circle class="today" cx="${todayX}" cy="${todayY}" r="2.6"></circle>
@@ -468,15 +468,19 @@ function streakMonths(acts, now) {
   const nowMon = mondayOf(now);
   const months = [];
   weeks.forEach((start) => {
+    // ISO-style: week belongs to the month of its Thursday, so a Dec month
+    // that starts mid-week still shows the in-progress week (Mon may be Nov).
+    const thursday = addDays(start, 3);
+    if (thursday.getFullYear() !== year) return;
     const cell = streakWeekLevel(acts, start, nowMon);
-    const labelDate = start.getFullYear() < year ? new Date(year, 0, 1) : start;
-    const key = `${year}-${labelDate.getMonth()}`;
+    const monthIndex = thursday.getMonth();
+    const key = `${year}-${monthIndex}`;
     let month = months.find((m) => m.key === key);
     if (!month) {
       month = {
         key,
-        monthIndex: labelDate.getMonth(),
-        name: labelDate.toLocaleDateString(typeof window.localeTag === "function" ? window.localeTag() : "en-GB", { month: "short" }),
+        monthIndex,
+        name: thursday.toLocaleDateString(typeof window.localeTag === "function" ? window.localeTag() : "en-GB", { month: "short" }),
         cells: [],
       };
       months.push(month);
