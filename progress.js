@@ -490,12 +490,9 @@ function streakMonths(acts, now) {
   return months;
 }
 
-function streakMonthDotsHtml(months, { currentOnly = false, now = new Date() } = {}) {
-  const rows = currentOnly
-    ? months.filter((m) => m.monthIndex === now.getMonth())
-    : months;
-  if (!rows.length) return "";
-  return rows
+function streakMonthDotsHtml(months) {
+  if (!months.length) return "";
+  return months
     .map((m) => {
       const cells = m.cells
         .map(
@@ -503,11 +500,7 @@ function streakMonthDotsHtml(months, { currentOnly = false, now = new Date() } =
             `<span class="streak-cell lvl-${c.level}${c.cur ? " cur" : ""}${c.future ? " future" : ""}" title="${esc(c.title)}"></span>`
         )
         .join("");
-      return currentOnly
-        ? `<div class="profile-tile-streak" aria-hidden="true">
-            <div class="profile-tile-streak-weeks">${cells}</div>
-          </div>`
-        : `<div class="streak-month">
+      return `<div class="streak-month">
             <span class="streak-month-label">${m.name}</span>
             <div class="streak-weeks">${cells}</div>
           </div>`;
@@ -515,20 +508,59 @@ function streakMonthDotsHtml(months, { currentOnly = false, now = new Date() } =
     .join("");
 }
 
+/** Current-month day grid for the streak tile (Mon-start). */
+function monthDayActivityVisual(acts, now = new Date()) {
+  const year = now.getFullYear();
+  const monthIndex = now.getMonth();
+  const today = now.getDate();
+  const daysInMonth = new Date(year, monthIndex + 1, 0).getDate();
+  const prefix = `${year}-${String(monthIndex + 1).padStart(2, "0")}-`;
+  const counts = Array.from({ length: daysInMonth + 1 }, () => 0);
+  (acts || []).forEach((a) => {
+    if (!a?.date || !String(a.date).startsWith(prefix)) return;
+    if (a.cat && YEAR_SPORTS.includes(a.cat) === false) return;
+    const day = Number(String(a.date).slice(8, 10));
+    if (day >= 1 && day <= daysInMonth) counts[day] += 1;
+  });
+  const lead = (new Date(year, monthIndex, 1).getDay() + 6) % 7;
+  const cells = [];
+  for (let i = 0; i < lead; i += 1) cells.push('<span class="streak-day pad"></span>');
+  let activeDays = 0;
+  for (let d = 1; d <= daysInMonth; d += 1) {
+    const n = counts[d] || 0;
+    const future = d > today;
+    const cur = d === today;
+    if (!future && n > 0) activeDays += 1;
+    const level = future || !n ? 0 : n >= 3 ? 3 : n >= 2 ? 2 : 1;
+    const ds = `${prefix}${String(d).padStart(2, "0")}`;
+    const title = n
+      ? `${short(parseDate(ds))} · ${n} activit${n === 1 ? "y" : "ies"}`
+      : future
+        ? short(parseDate(ds))
+        : `${short(parseDate(ds))} · rest`;
+    cells.push(
+      `<span class="streak-day lvl-${level}${cur ? " cur" : ""}${future ? " future" : ""}" title="${esc(title)}"></span>`
+    );
+  }
+  return {
+    activeDays,
+    html: `<div class="profile-tile-streak is-days" aria-hidden="true">
+      <div class="profile-tile-streak-days">${cells.join("")}</div>
+    </div>`,
+  };
+}
+
 function renderStreakTeaser(acts, now) {
   const { current, longest } = weeklyStreaks(acts, now);
-  const months = streakMonths(acts, now);
-  const month = months.find((m) => m.monthIndex === now.getMonth());
-  const activeWeeks = (month?.cells || []).filter((c) => !c.future && c.level > 0).length;
-  const visual = streakMonthDotsHtml(months, { currentOnly: true, now });
+  const days = monthDayActivityVisual(acts, now);
   return profileTeaserCard({
     href: "/profile/streak",
     eyebrow: tt("profile.streakEyebrow"),
     title: current ? tt("profile.streakTitle") : tt("profile.streakEmptyTitle"),
-    line: tt("profile.streakMonthLine", { count: activeWeeks }),
+    line: tt("profile.streakDayLine", { count: days.activeDays }),
     meta: current || longest || "",
     metaUnit: current || longest ? tt("profile.streakUnit") : "",
-    visual,
+    visual: days.html,
   });
 }
 

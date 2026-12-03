@@ -2021,45 +2021,47 @@ a.card.profile-tile:focus-visible {
   display: flex;
   flex-direction: column;
   justify-content: center;
+  align-items: center;
   gap: 6px;
   height: 100%;
   min-height: 0;
+  padding: 2px 0;
+  box-sizing: border-box;
 }
-.profile-tile-streak-weeks {
+.profile-tile-streak-days {
   display: grid;
-  grid-auto-flow: column;
-  grid-auto-columns: minmax(0, 1fr);
-  align-items: center;
-  gap: 5px;
-  width: 100%;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 3px;
+  width: 92%;
 }
-.profile-tile-streak .streak-cell {
+.profile-tile-streak .streak-day {
   width: 100%;
-  max-width: none;
   aspect-ratio: 1 / 1;
-  height: auto;
-  border-radius: 8px;
+  border-radius: 3px;
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 6%, transparent);
-}
-.profile-tile-streak .streak-cell.lvl-0 {
   background: color-mix(in srgb, var(--line) 88%, var(--text));
 }
-.profile-tile-streak .streak-cell.lvl-1 {
+.profile-tile-streak .streak-day.pad {
+  visibility: hidden;
+  box-shadow: none;
+  background: transparent;
+}
+.profile-tile-streak .streak-day.lvl-1 {
   background: color-mix(in srgb, var(--run) 45%, var(--bg));
 }
-.profile-tile-streak .streak-cell.lvl-2 {
+.profile-tile-streak .streak-day.lvl-2 {
   background: color-mix(in srgb, var(--run) 72%, var(--bg));
 }
-.profile-tile-streak .streak-cell.lvl-3 {
+.profile-tile-streak .streak-day.lvl-3 {
   background: var(--run);
 }
-.profile-tile-streak .streak-cell.cur {
-  outline: 2px solid var(--text);
-  outline-offset: 1px;
-  box-shadow: 0 2px 8px color-mix(in srgb, var(--run) 35%, transparent);
+.profile-tile-streak .streak-day.cur {
+  outline: 1.5px solid var(--text);
+  outline-offset: 0;
+  box-shadow: 0 1px 4px color-mix(in srgb, var(--run) 30%, transparent);
 }
-.profile-tile-streak .streak-cell.future {
-  opacity: 0.28;
+.profile-tile-streak .streak-day.future {
+  opacity: 0.22;
 }
 .profile-tile-streak-label {
   font-size: 10px;
@@ -2257,11 +2259,9 @@ a.card.profile-tile:focus-visible {
   .profile-tile-phases-caption {
     font-size: 8px;
   }
-  .profile-tile-streak-weeks {
-    gap: 4px;
-  }
-  .profile-tile-streak .streak-cell {
-    border-radius: 6px;
+  .profile-tile-streak-days {
+    width: 90%;
+    gap: 2px;
   }
   .profile-tile-go {
     top: 9px;
