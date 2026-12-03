@@ -2712,6 +2712,25 @@ a.year-stat:focus-visible { outline: 2px solid var(--text); outline-offset: 2px;
 .act-filters { margin-bottom: 8px; }
 .act-filters .choice-btn { text-decoration: none; }
 .act-month { margin-top: 18px; scroll-margin-top: 80px; }
+details.act-month > summary.act-month-head {
+  list-style: none;
+  cursor: pointer;
+  justify-content: flex-start;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 0;
+}
+details.act-month > summary.act-month-head::-webkit-details-marker { display: none; }
+details.act-month > summary.act-month-head::before {
+  content: "▸";
+  color: var(--muted);
+  transition: transform 0.15s;
+  flex: 0 0 auto;
+}
+details.act-month[open] > summary.act-month-head::before { transform: rotate(90deg); }
+details.act-month[open] > summary.act-month-head { margin-bottom: 4px; }
+details.act-month > summary.act-month-head h2 { flex: 1; min-width: 0; }
+details.act-month > summary.act-month-head .muted { margin-left: auto; }
 .chart-inner.week-vol-inner { width: 100%; min-width: 640px; }
 .chart-inner .week-vol-chart { pointer-events: none; }
 .week-vol-chart { width: 100%; height: auto; display: block; min-width: 640px; }
@@ -2735,7 +2754,7 @@ a.year-stat:focus-visible { outline: 2px solid var(--text); outline-offset: 2px;
 .lg-ebike { background: var(--ebike); }
 .lg-walk { background: var(--walk); }
 .act-month-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; margin-bottom: 4px; }
-.act-month-head h2 { font-size: 15px; }
+.act-month-head h2 { font-size: 15px; margin: 0; }
 .year-month { margin-top: 18px; }
 .year-month-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; margin-bottom: 8px; }
 .year-month-head h3 { margin: 0; font-size: 15px; }

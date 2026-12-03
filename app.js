@@ -5925,6 +5925,8 @@ function renderActivities(acts, now) {
       : pool.length
         ? tt("act.nothingInYear", { year })
         : tt("act.nothingYet");
+  const currentMonthKey = ymd(now || today()).slice(0, 7);
+  const hashMonth = (location.hash.match(/^#act-(\d{4}-\d{2})$/) || [])[1] || "";
   return `
     <section class="hero compact">
       <div>
@@ -5951,14 +5953,17 @@ function renderActivities(acts, now) {
           <a class="choice-btn${filter === cat ? " active" : ""}" href="${activitiesHref(year, cat, now)}"${filter === cat ? ' aria-current="true"' : ""}>${esc(label)}${n ? ` ${n}` : ""}</a>`).join("")}
       </div>
       ${renderActivityWeekChart(yearPool, year, filter, now)}
-      ${rows.length ? groups.map((g) => `
-        <div class="act-month" id="act-${g.key}">
-          <div class="act-month-head">
+      ${rows.length ? groups.map((g) => {
+        const open = g.key === currentMonthKey || g.key === hashMonth;
+        return `
+        <details class="act-month" id="act-${g.key}"${open ? " open" : ""}>
+          <summary class="act-month-head">
             <h2>${esc(g.label)}</h2>
             <span class="muted">${g.items.length} · ${activityVolumeLabel(g.items, filter)}</span>
-          </div>
+          </summary>
           <ul class="days">${g.items.map(activityListRow).join("")}</ul>
-        </div>`).join("") : `
+        </details>`;
+      }).join("") : `
         <p class="muted" style="margin:14px 0 0">${yearPool.length
           ? tt("act.noSportInYear", { sport: YEAR_SPORT_LABEL(filter).toLowerCase(), year })
           : tt("act.noSessionsInYear", { year })}</p>`}
@@ -6839,6 +6844,12 @@ document.addEventListener("click", async (e) => {
       go(url.pathname, { force: dest === "/home" });
       return;
     }
+  }
+  const actMonthLink = e.target.closest('a[href^="#act-"]');
+  if (actMonthLink) {
+    const id = (actMonthLink.getAttribute("href") || "").slice(1);
+    const monthEl = id ? document.getElementById(id) : null;
+    if (monthEl?.matches?.("details.act-month")) monthEl.open = true;
   }
   const weekSummary = e.target.closest("details.week > summary");
   if (weekSummary && !e.target.closest(".day.clickable")) {
