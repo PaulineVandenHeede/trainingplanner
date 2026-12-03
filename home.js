@@ -665,12 +665,68 @@ function todaySessionMeta(plan) {
   return { effort, target, gear };
 }
 
+function todayWatchPanelHtml(plan, ds, attrs = "") {
+  const canGarmin = !!(plan && typeof canExportGarminWorkout === "function" && canExportGarminWorkout(plan));
+  const canApple = !!(plan && typeof canExportAppleWorkout === "function" && canExportAppleWorkout(plan));
+  if (!canGarmin && !canApple) return { canWatch: false, button: "" };
+  const exportAttrs = attrs || `data-date="${esc(ds)}"`;
+  return {
+    canWatch: true,
+    button: `<button class="button ghost small" type="button" data-action="open-watch-workout" ${exportAttrs}>${esc(tt("home.watchWorkout"))}</button>`,
+  };
+}
+
+function watchWorkoutDialogHtml(plan, attrs = "") {
+  const canGarmin = !!(plan && typeof canExportGarminWorkout === "function" && canExportGarminWorkout(plan));
+  const canApple = !!(plan && typeof canExportAppleWorkout === "function" && canExportAppleWorkout(plan));
+  return `
+    <div class="dialog-body watch-dialog-body">
+      <header class="dialog-head">
+        <div>
+          <h2>${esc(tt("home.watchWorkout"))}</h2>
+          <p class="muted small-text">${esc(tt("home.watchWorkoutPick"))}</p>
+        </div>
+        <button class="icon-button" type="button" data-action="close-watch-dialog" aria-label="${esc(tt("common.close"))}">✕</button>
+      </header>
+      <div class="watch-dialog-choices">
+        ${canApple ? `<button class="button" type="button" data-action="export-apple-workout" ${attrs}>${esc(tt("home.appleWorkout"))}</button>` : ""}
+        ${canGarmin ? `<button class="button ghost" type="button" data-action="export-garmin-workout" ${attrs}>${esc(tt("home.garminWorkout"))}</button>` : ""}
+      </div>
+    </div>`;
+}
+
+function openWatchWorkoutDialog(opts = {}) {
+  const dialog = document.getElementById("watch-dialog");
+  if (!dialog) return;
+  const ds = String(opts.date || ymd(today())).slice(0, 10);
+  const plan = opts.plan || (opts.kind || opts.label
+    ? { kind: opts.kind, label: opts.label, km: opts.km != null && opts.km !== "" ? Number(opts.km) : null }
+    : planFor(ds));
+  const attrs = opts.kind || opts.label
+    ? `data-kind="${esc(plan.kind || "")}" data-label="${esc(plan.label || "")}" data-km="${esc(plan.km ?? "")}"`
+    : `data-date="${esc(ds)}"`;
+  if (!(typeof canExportGarminWorkout === "function" && canExportGarminWorkout(plan))
+    && !(typeof canExportAppleWorkout === "function" && canExportAppleWorkout(plan))) {
+    return;
+  }
+  dialog.innerHTML = watchWorkoutDialogHtml(plan, attrs);
+  if (typeof dialog.showModal === "function") dialog.showModal();
+  else dialog.setAttribute("open", "");
+}
+
+function closeWatchWorkoutDialog() {
+  const dialog = document.getElementById("watch-dialog");
+  if (!dialog) return;
+  if (typeof dialog.close === "function") dialog.close();
+  else dialog.removeAttribute("open");
+  dialog.innerHTML = "";
+}
+
 function todayActionsHtml(plan, ds, statusClass) {
   if (statusClass === "busy") {
     return `
       <div class="today-actions">
         <button class="button ghost small" type="button" data-action="unbusy" data-date="${esc(ds)}">${esc(tt("home.todayUnbusy"))}</button>
-        <button class="button ghost small" type="button" data-action="today-ask-toggle">${esc(tt("home.todayAsk"))}</button>
       </div>`;
   }
 
@@ -678,10 +734,10 @@ function todayActionsHtml(plan, ds, statusClass) {
   const canMove = trainable && todayMoveCandidates(plan).length > 0;
   const canBusy = trainable;
   const canIcs = !!(plan && plan.kind !== "rest");
-  const canGarmin = !!(plan && typeof canExportGarminWorkout === "function" && canExportGarminWorkout(plan));
+  const watch = todayWatchPanelHtml(plan, ds);
   const canMarkDone = !!(plan && plannedSportCats(plan.kind).length && statusClass !== "done" && statusClass !== "busy" && parseDate(ds) <= today());
 
-  if (!canBusy && !canMove && !canIcs && !canGarmin && !canMarkDone && statusClass === "free") return "";
+  if (!canBusy && !canMove && !canIcs && !watch.canWatch && !canMarkDone && statusClass === "free") return "";
 
   const movePanel = canMove
     ? `<div class="today-panel" data-today-panel="move" hidden>
@@ -698,11 +754,10 @@ function todayActionsHtml(plan, ds, statusClass) {
   return `
     <div class="today-actions">
       ${canMarkDone ? `<button class="button small" type="button" data-action="open-log-session" data-date="${esc(ds)}">${esc(tt("act.markDone"))}</button>` : ""}
+      ${watch.button}
       ${canBusy ? `<button class="button ghost small" type="button" data-action="today-busy" data-date="${esc(ds)}">${esc(tt("common.busy"))}</button>` : ""}
       ${canMove ? `<button class="button ghost small" type="button" data-action="today-move-toggle" aria-expanded="false">${esc(tt("home.todayMove"))}</button>` : ""}
-      <button class="button ghost small" type="button" data-action="today-ask-toggle">${esc(tt("home.todayAsk"))}</button>
       ${canIcs ? `<button class="button ghost small" type="button" data-action="today-ics" data-date="${esc(ds)}">${esc(tt("home.todayCalendar"))}</button>` : ""}
-      ${canGarmin ? `<button class="button ghost small" type="button" data-action="export-garmin-workout" data-date="${esc(ds)}" title="${esc(tt("home.garminWorkoutHint"))}">${esc(tt("home.garminWorkout"))}</button>` : ""}
     </div>
     ${movePanel}`;
 }
@@ -817,8 +872,8 @@ function toggleRecoveryPanel() {
   if (btn) btn.setAttribute("aria-expanded", open ? "true" : "false");
 }
 
-function toggleTodayPanel(name) {
-  const card = document.querySelector(".today-card");
+function toggleTodayPanel(name, root) {
+  const card = root || document.querySelector(".today-card");
   if (!card) return;
   card.querySelectorAll("[data-today-panel]").forEach((panel) => {
     const on = panel.dataset.todayPanel === name && panel.hasAttribute("hidden");

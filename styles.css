@@ -1399,14 +1399,26 @@ button.button { border: none; cursor: pointer; font: inherit; font-weight: 600; 
 .review.inline .coach-text { font-size: 14px; }
 
 #day-dialog,
-#log-dialog {
+#log-dialog,
+#watch-dialog {
   width: min(760px, calc(100vw - 32px)); max-height: calc(100vh - 48px);
   padding: 0; border: 1px solid var(--line); border-radius: 18px;
   background: var(--surface); color: var(--text); box-shadow: 0 24px 60px rgba(0, 0, 0, 0.25);
 }
 #log-dialog { width: min(520px, calc(100vw - 32px)); }
+#watch-dialog { width: min(360px, calc(100vw - 32px)); }
 #day-dialog::backdrop,
-#log-dialog::backdrop { background: rgba(20, 20, 22, 0.45); backdrop-filter: blur(2px); }
+#log-dialog::backdrop,
+#watch-dialog::backdrop { background: rgba(20, 20, 22, 0.45); backdrop-filter: blur(2px); }
+.watch-dialog-choices {
+  display: grid;
+  gap: 10px;
+}
+.watch-dialog-choices .button {
+  width: 100%;
+  min-height: 44px;
+  justify-content: center;
+}
 .dialog-body { padding: 22px 24px 24px; }
 .dialog-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; margin-bottom: 14px; }
 .dialog-head h2 { font-size: 21px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
@@ -1534,17 +1546,31 @@ button.button { border: none; cursor: pointer; font: inherit; font-weight: 600; 
 }
 .research-list { margin-top: 0; }
 .hero .research-tags { margin-top: 10px; justify-content: flex-start; }
-.plan-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  margin-top: 16px;
-  padding-top: 14px;
-  border-top: 1px solid var(--line);
+.danger-zone {
+  margin-top: 28px;
+  padding: 16px 18px;
+  border: 1px solid color-mix(in srgb, var(--peak) 40%, transparent);
+  border-radius: var(--radius);
+  background: color-mix(in srgb, var(--peak) 6%, transparent);
 }
-.plan-actions .small-text { margin: 0; max-width: 42ch; }
+.danger-zone h2 {
+  margin: 0;
+  font-size: 15px;
+  color: var(--peak);
+}
+.danger-zone p {
+  margin: 6px 0 14px;
+  max-width: 52ch;
+}
+.danger-zone .button.danger {
+  background: transparent;
+  color: var(--peak);
+  border: 1px solid color-mix(in srgb, var(--peak) 55%, transparent);
+}
+.danger-zone .button.danger:hover {
+  background: color-mix(in srgb, var(--peak) 12%, transparent);
+  opacity: 1;
+}
 .hero.compact { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; }
 
 .chart { width: 100%; height: auto; display: block; }
@@ -1933,6 +1959,13 @@ button.button { border: none; cursor: pointer; font: inherit; font-weight: 600; 
   font-variant-numeric: tabular-nums;
 }
 .pace-head .button { flex-shrink: 0; }
+.pace-export {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  justify-content: flex-end;
+  flex-shrink: 0;
+}
 .pace-chart-wrap { overflow-x: auto; }
 .pace-chart { width: 100%; height: auto; display: block; }
 .pace-chart line { stroke: var(--line); }
@@ -3456,7 +3489,6 @@ body.onboarding .nav-sep { display: none; }
     max-width: 6.5rem;
     font-size: 12px;
   }
-  .plan-actions { flex-direction: column; align-items: flex-start; }
   .countdown {
     text-align: left; display: flex; align-items: baseline; gap: 8px;
     min-height: 44px; padding: 4px 0;
@@ -3524,7 +3556,8 @@ body.onboarding .nav-sep { display: none; }
   .roadmap li { grid-template-columns: 1fr; gap: 2px; }
 
   #day-dialog,
-  #log-dialog {
+  #log-dialog,
+  #watch-dialog {
     width: 100%; max-width: 100%; max-height: 92dvh; margin: auto 0 0;
     border-radius: 18px 18px 0 0; border-bottom: none;
   }

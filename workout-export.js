@@ -1,6 +1,7 @@
-// Structured workout export (Garmin FIT first; Apple later).
+// Structured workout export for Garmin (.fit) and Apple Watch (.workout).
 // Builds interval/rep workouts from the same quality labels sessionProfile understands.
-// Training API push can plug in later once a Garmin Connect Developer Program app exists.
+// Garmin Training API push can plug in later once a Connect Developer Program app exists.
+// Apple uses vendored @bibixx/workoutkit (window.AppleWorkoutKit) for the .workout binary.
 
 (function () {
   const SPORT_RUNNING = 1;
@@ -54,24 +55,24 @@
     return INTENSITY.active;
   }
 
-  function paceLabel(zone) {
-    const band = zoneBand(zone);
-    if (!band || typeof fmtPace !== "function") return "";
-    return `${fmtPace(band.lo)}-${fmtPace(band.hi)}`;
+  // Short step titles — Apple/Garmin already show pace from targets/alerts.
+  function stepDisplayName(zone, role) {
+    if (role === "warmup") return "Warm-up";
+    if (role === "cooldown") return "Cool-down";
+    if (role === "recovery") return "Jog or walk";
+    if (zone === "interval" || zone === "stride") return "Interval";
+    if (zone === "steady") return "Steady";
+    if (zone === "cruise") return "Cruise";
+    if (zone === "mp") return "Marathon pace";
+    if (zone === "settle") return "Settle";
+    return "Work";
   }
 
-  function namedWithPace(name, zone) {
-    const pace = paceLabel(zone);
-    if (!pace) return name;
-    // Keep FIT/watch names short; pace helps when reviewing the workout.
-    const base = String(name || "").slice(0, 14).trim();
-    return `${base} ${pace}`.slice(0, 24);
-  }
-
-  function distStep(name, meters, zone, role) {
-    const target = stepTarget(zone);
+  function distStep(meters, zone, role) {
+    // Recovery is free effort — no pace target. Work/warmup/cooldown keep targets.
+    const target = role === "recovery" ? { targetType: TARGET.open, targetValue: 0 } : stepTarget(zone);
     return {
-      name: role === "work" || role === "recovery" ? namedWithPace(name, zone) : name,
+      name: stepDisplayName(zone, role),
       zone,
       durationType: DURATION.distance,
       durationValue: Math.max(1, Math.round(meters * 100)), // cm
@@ -80,10 +81,10 @@
     };
   }
 
-  function timeStep(name, seconds, zone, role) {
-    const target = stepTarget(zone);
+  function timeStep(seconds, zone, role) {
+    const target = role === "recovery" ? { targetType: TARGET.open, targetValue: 0 } : stepTarget(zone);
     return {
-      name: role === "work" || role === "recovery" ? namedWithPace(name, zone) : name,
+      name: stepDisplayName(zone, role),
       zone,
       durationType: DURATION.time,
       durationValue: Math.max(1, Math.round(seconds * 1000)), // ms
@@ -113,7 +114,7 @@
     if (!exportable) return null;
 
     const name = String(label || "Quality session").replace(/^run\s*~?\s*[\d.]+\s*·\s*/i, "").trim() || "Quality session";
-    const warmup = distStep("Warm-up", 2200, "easy", "warmup");
+    const warmup = distStep(2200, "easy", "warmup");
     let block = null;
     let usedKm = 2.2;
 
@@ -122,8 +123,8 @@
       block = {
         iterations: n,
         steps: [
-          timeStep(`${n} × 10' steady`, 10 * 60, "steady", "work"),
-          timeStep("Easy jog", 3 * 60, "easy", "recovery"),
+          timeStep(10 * 60, "steady", "work"),
+          timeStep(3 * 60, "easy", "recovery"),
         ],
       };
       usedKm += n * (10 / 6.5 + 3 / 7); // rough for cooldown sizing
@@ -132,8 +133,8 @@
       block = {
         iterations: n,
         steps: [
-          timeStep(`${n} × 6' cruise`, 6 * 60, "cruise", "work"),
-          timeStep("Jog", 90, "easy", "recovery"),
+          timeStep(6 * 60, "cruise", "work"),
+          timeStep(90, "easy", "recovery"),
         ],
       };
       usedKm += n * (6 / 6.3 + 1.5 / 7);
@@ -148,8 +149,8 @@
         block = {
           iterations: n,
           steps: [
-            distStep(`${n} × ${meters}m @ interval`, meters, "interval", "work"),
-            timeStep("Jog", jogMin * 60, "easy", "recovery"),
+            distStep(meters, "interval", "work"),
+            timeStep(jogMin * 60, "easy", "recovery"),
           ],
         };
         usedKm += n * (meters / 1000 + jogMin / 7);
@@ -159,8 +160,8 @@
         block = {
           iterations: n,
           steps: [
-            distStep(`${n} × ${repKm} km @ MP`, Math.round(repKm * 1000), "mp", "work"),
-            timeStep("Jog", 2 * 60, "easy", "recovery"),
+            distStep(Math.round(repKm * 1000), "mp", "work"),
+            timeStep(2 * 60, "easy", "recovery"),
           ],
         };
         usedKm += n * (repKm + 2 / 7);
@@ -171,8 +172,8 @@
         block = {
           iterations: n,
           steps: [
-            timeStep(`${n} × ${mins}' @ interval`, mins * 60, "interval", "work"),
-            timeStep("Jog", jogMin * 60, "easy", "recovery"),
+            timeStep(mins * 60, "interval", "work"),
+            timeStep(jogMin * 60, "easy", "recovery"),
           ],
         };
         usedKm += n * (mins / 5.8 + jogMin / 7);
@@ -190,7 +191,7 @@
       km: total || null,
       warmup,
       block,
-      cooldown: distStep("Cool-down", cooldownM, "easy", "cooldown"),
+      cooldown: distStep(cooldownM, "easy", "cooldown"),
     };
   }
 
@@ -203,7 +204,7 @@
     const repeatFrom = steps.length;
     workout.block.steps.forEach((s) => push(s));
     push({
-      name: `Repeat × ${workout.block.iterations}`,
+      name: "Repeat",
       durationType: DURATION.repeatUntilStepsCmplt,
       durationValue: repeatFrom,
       targetType: TARGET.open,
@@ -370,21 +371,40 @@
       .slice(0, 48) || "workout";
   }
 
-  function downloadGarminWorkout(plan) {
-    if (!plan) return { ok: false, reason: "no-plan" };
-    const workout = buildStructuredWorkout(plan.kind, plan.label, plan.km);
-    if (!workout) return { ok: false, reason: "unsupported" };
-    const bytes = encodeGarminWorkoutFit(workout);
+  async function downloadBytes(bytes, filename) {
     const blob = new Blob([bytes], { type: "application/octet-stream" });
+    // iPhone Safari often ignores <a download> and drops the extension; share keeps the name.
+    try {
+      const file = new File([blob], filename, { type: "application/octet-stream" });
+      if (navigator.canShare?.({ files: [file] })) {
+        await navigator.share({ files: [file], title: filename });
+        return { shared: true };
+      }
+    } catch (err) {
+      // User cancelled share sheet — treat as intentional abort.
+      if (err && (err.name === "AbortError" || err.name === "NotAllowedError")) {
+        return { shared: false, cancelled: true };
+      }
+    }
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `${slugName(workout.name)}.fit`;
+    a.download = filename;
     document.body.appendChild(a);
     a.click();
     a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
-    return { ok: true, workout, bytes };
+    return { shared: false };
+  }
+
+  async function downloadGarminWorkout(plan) {
+    if (!plan) return { ok: false, reason: "no-plan" };
+    const workout = buildStructuredWorkout(plan.kind, plan.label, plan.km);
+    if (!workout) return { ok: false, reason: "unsupported" };
+    const bytes = encodeGarminWorkoutFit(workout);
+    const transfer = await downloadBytes(bytes, `${slugName(workout.name)}.fit`);
+    if (transfer?.cancelled) return { ok: false, reason: "cancelled" };
+    return { ok: true, workout, bytes, shared: !!transfer?.shared };
   }
 
   function canExportGarminWorkout(plan) {
@@ -398,9 +418,98 @@
     throw new Error("Garmin Training API not configured yet — use FIT download until developer access is ready.");
   }
 
+  // --- Apple .workout (WorkoutKit) via vendored @bibixx/workoutkit ---
+
+  function appleKit() {
+    return window.AppleWorkoutKit || null;
+  }
+
+  function applePaceAlert(zone) {
+    const kit = appleKit();
+    const band = zoneBand(zone);
+    if (!kit || !band || !(band.lo > 0) || !(band.hi > 0)) return undefined;
+    // Match Apple Workout app exports: average pace as m/s (meters per 1 second).
+    // Range low = slower speed, high = faster speed.
+    const slowerMs = 1000 / Math.max(band.lo, band.hi);
+    const fasterMs = 1000 / Math.min(band.lo, band.hi);
+    const slower = new kit.Speed(new kit.Distance(slowerMs, "meters"), new kit.Duration(1, "seconds"));
+    const faster = new kit.Speed(new kit.Distance(fasterMs, "meters"), new kit.Duration(1, "seconds"));
+    return new kit.SpeedRangeAlert(slower, faster, "average");
+  }
+
+  function appleGoalFromStep(step, kit) {
+    if (step.durationType === DURATION.distance) {
+      const meters = Math.max(1, Math.round((step.durationValue || 0) / 100));
+      return new kit.DistanceGoal(new kit.Distance(meters, "meters"));
+    }
+    if (step.durationType === DURATION.time) {
+      const seconds = Math.max(1, Math.round((step.durationValue || 0) / 1000));
+      return new kit.TimeGoal(new kit.Duration(seconds, "seconds"));
+    }
+    return new kit.OpenGoal();
+  }
+
+  function appleReferenceId() {
+    const raw = (typeof crypto !== "undefined" && crypto.randomUUID)
+      ? crypto.randomUUID()
+      : "00000000-0000-4000-8000-000000000000";
+    // Real Apple .workout exports use uppercase UUIDs.
+    return String(raw).toUpperCase();
+  }
+
+  function encodeAppleWorkoutFile(workout) {
+    const kit = appleKit();
+    if (!kit?.WorkoutPlan || !kit.encode) {
+      throw new Error("Apple workout library not loaded");
+    }
+    const plan = new kit.WorkoutPlan({ referenceId: appleReferenceId() });
+    const custom = plan.asCustom({
+      activity: "running",
+      location: "outdoor",
+      displayName: workout.name,
+    });
+    custom.warmup = new kit.Step(
+      appleGoalFromStep(workout.warmup, kit),
+      workout.warmup.name || "Warm-up",
+      applePaceAlert(workout.warmup.zone || "easy")
+    );
+    const block = custom.addBlock(workout.block.iterations);
+    workout.block.steps.forEach((step) => {
+      const role = step.intensity === INTENSITY.recovery || step.zone === "easy" ? "recovery" : "work";
+      // Work gets pace alert; recovery is open ("Jog or walk") with no pace.
+      const alert = role === "work" ? applePaceAlert(step.zone) : undefined;
+      block.addStep(role, appleGoalFromStep(step, kit), step.name || undefined, alert);
+    });
+    custom.cooldown = new kit.Step(
+      appleGoalFromStep(workout.cooldown, kit),
+      workout.cooldown.name || "Cool-down",
+      applePaceAlert(workout.cooldown.zone || "easy")
+    );
+    return kit.encode(plan);
+  }
+
+  async function downloadAppleWorkout(plan) {
+    if (!plan) return { ok: false, reason: "no-plan" };
+    if (!appleKit()?.encode) return { ok: false, reason: "no-library" };
+    const workout = buildStructuredWorkout(plan.kind, plan.label, plan.km);
+    if (!workout) return { ok: false, reason: "unsupported" };
+    const bytes = encodeAppleWorkoutFile(workout);
+    const transfer = await downloadBytes(bytes, `${slugName(workout.name)}.workout`);
+    if (transfer?.cancelled) return { ok: false, reason: "cancelled" };
+    return { ok: true, workout, bytes, shared: !!transfer?.shared };
+  }
+
+  function canExportAppleWorkout(plan) {
+    if (!plan || !appleKit()?.encode) return false;
+    return !!buildStructuredWorkout(plan.kind, plan.label, plan.km);
+  }
+
   window.buildStructuredWorkout = buildStructuredWorkout;
   window.encodeGarminWorkoutFit = encodeGarminWorkoutFit;
   window.downloadGarminWorkout = downloadGarminWorkout;
   window.canExportGarminWorkout = canExportGarminWorkout;
   window.pushGarminWorkoutViaTrainingApi = pushGarminWorkoutViaTrainingApi;
+  window.encodeAppleWorkoutFile = encodeAppleWorkoutFile;
+  window.downloadAppleWorkout = downloadAppleWorkout;
+  window.canExportAppleWorkout = canExportAppleWorkout;
 })();

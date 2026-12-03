@@ -2145,9 +2145,12 @@ function paceGraph(plan) {
     return `<span><i class="z-${z}"></i>${zone.label} · ${zone.range}</span>`;
   }).join("");
 
-  const canGarmin = typeof canExportGarminWorkout === "function" && canExportGarminWorkout(plan);
-  const garminBtn = canGarmin
-    ? `<button class="button ghost small" type="button" data-action="export-garmin-workout" data-kind="${esc(plan.kind || "")}" data-label="${esc(plan.label || "")}" data-km="${esc(plan.km ?? "")}" title="${esc(tt("home.garminWorkoutHint"))}">${esc(tt("home.garminWorkout"))}</button>`
+  const exportAttrs = `data-kind="${esc(plan.kind || "")}" data-label="${esc(plan.label || "")}" data-km="${esc(plan.km ?? "")}"`;
+  const watch = typeof todayWatchPanelHtml === "function"
+    ? todayWatchPanelHtml(plan, "", exportAttrs)
+    : { canWatch: false, button: "" };
+  const exportBtns = watch.canWatch
+    ? `<div class="pace-export">${watch.button}</div>`
     : "";
 
   return `
@@ -2158,7 +2161,7 @@ function paceGraph(plan) {
           <p class="muted">${esc(tt("pace.overviewLead"))}</p>
           ${estimate ? `<p class="pace-estimate">${esc(tt("pace.estimate", { summary: estimate }))}</p>` : ""}
         </div>
-        ${garminBtn}
+        ${exportBtns}
       </div>
       <div class="pace-chart-wrap">
         <svg class="pace-chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(profile.title)}">
@@ -4515,20 +4518,12 @@ function renderPlan(acts, now) {
       </details>`;
   }).join("");
 
-  const planLead = window.CURRENT_PLAN?.sport === "run"
-    ? tt("plan.leadRun")
-    : window.CURRENT_PLAN?.sport === "triathlon"
-      ? tt("plan.leadTri")
-      : tt("plan.leadOther");
   return `
     <section class="hero compact">
       <div>
         <div class="eyebrow">${tt("plan.weeksRange", { weeks: WEEKS.length, start: short(START), end: fmt(RACE, { day: "numeric", month: "short", year: "numeric" }) })}</div>
         <h1>${tt("plan.fullTitle", { event: esc(eventLabel()) })}</h1>
-        <p class="muted">${planLead}</p>
-        ${window.CURRENT_PLAN?.notes ? `<p class="plan-notes">${esc(window.CURRENT_PLAN.notes)}</p>` : ""}
       </div>
-      <button class="button ghost small" type="button" data-action="remove-plan">${tt("plan.remove")}</button>
     </section>
 
     ${renderVolumeCard(acts, now)}
@@ -4554,6 +4549,12 @@ function renderPlan(acts, now) {
       </section>` : ""}
     </div>
     ${planResearchFootnote()}
+
+    <section class="danger-zone" aria-labelledby="plan-danger-heading">
+      <h2 id="plan-danger-heading">${tt("plan.dangerZone")}</h2>
+      <p class="muted small-text">${tt("plan.removeLead")}</p>
+      <button class="button small danger" type="button" data-action="remove-plan">${tt("plan.remove")}</button>
+    </section>
   `;
 }
 
@@ -7102,16 +7103,22 @@ document.addEventListener("click", async (e) => {
     return;
   }
   if (btn.dataset.action === "today-move-toggle") {
-    if (typeof toggleTodayPanel === "function") toggleTodayPanel("move");
+    if (typeof toggleTodayPanel === "function") toggleTodayPanel("move", btn.closest(".today-card"));
     return;
   }
-  if (btn.dataset.action === "today-ask-toggle") {
-    const ds = ymd(today());
-    const plan = planFor(ds);
-    const prefill = plan
-      ? `Today (${plan.label}): `
-      : `Today (${ds}): `;
-    openCoachChat({ prefill });
+  if (btn.dataset.action === "open-watch-workout") {
+    if (typeof openWatchWorkoutDialog === "function") {
+      openWatchWorkoutDialog({
+        date: btn.dataset.date,
+        kind: btn.dataset.kind,
+        label: btn.dataset.label,
+        km: btn.dataset.km,
+      });
+    }
+    return;
+  }
+  if (btn.dataset.action === "close-watch-dialog") {
+    if (typeof closeWatchWorkoutDialog === "function") closeWatchWorkoutDialog();
     return;
   }
   if (btn.dataset.action === "coach-chat-toggle") {
@@ -7161,17 +7168,28 @@ document.addEventListener("click", async (e) => {
     }
     return;
   }
-  if (btn.dataset.action === "export-garmin-workout") {
-    try {
-      const plan = btn.dataset.kind || btn.dataset.label
-        ? { kind: btn.dataset.kind, label: btn.dataset.label, km: btn.dataset.km ? Number(btn.dataset.km) : null }
-        : planFor(btn.dataset.date || ymd(today()));
-      const result = typeof downloadGarminWorkout === "function" ? downloadGarminWorkout(plan) : { ok: false };
-      if (!result?.ok) throw new Error(tt("home.garminWorkoutFail"));
-      toast(tt("home.garminWorkoutDone"));
-    } catch (err) {
-      toast(err.message || tt("home.garminWorkoutFail"), true);
-    }
+  if (btn.dataset.action === "export-garmin-workout" || btn.dataset.action === "export-apple-workout") {
+    const apple = btn.dataset.action === "export-apple-workout";
+    const fromWatchDialog = !!btn.closest("#watch-dialog");
+    (async () => {
+      btn.disabled = true;
+      try {
+        const plan = btn.dataset.kind || btn.dataset.label
+          ? { kind: btn.dataset.kind, label: btn.dataset.label, km: btn.dataset.km ? Number(btn.dataset.km) : null }
+          : planFor(btn.dataset.date || ymd(today()));
+        const result = apple
+          ? (typeof downloadAppleWorkout === "function" ? await downloadAppleWorkout(plan) : { ok: false })
+          : (typeof downloadGarminWorkout === "function" ? await downloadGarminWorkout(plan) : { ok: false });
+        if (result?.reason === "cancelled") return;
+        if (!result?.ok) throw new Error(tt(apple ? "home.appleWorkoutFail" : "home.garminWorkoutFail"));
+        if (fromWatchDialog && typeof closeWatchWorkoutDialog === "function") closeWatchWorkoutDialog();
+        toast(tt("home.watchWorkoutDone"));
+      } catch (err) {
+        toast(err.message || tt(apple ? "home.appleWorkoutFail" : "home.garminWorkoutFail"), true);
+      } finally {
+        btn.disabled = false;
+      }
+    })();
     return;
   }
   if (btn.dataset.action === "delete-change") {
