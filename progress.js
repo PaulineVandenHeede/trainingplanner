@@ -227,7 +227,7 @@ function planProgressStats(acts, now) {
       if (km) plannedKm += km;
       const dayActs = acts.filter((a) => a.date === ds);
       const plan = { week, i, kind, label: fmtPlanLabel(label), km };
-      if (planDayDone(plan, dayActs)) done += 1;
+      if (planDayDone(plan, dayActs, acts)) done += 1;
       loggedKm += dayActs.filter((a) => a.cat === "run").reduce((s, a) => s + (a.dist || 0), 0);
     });
   });

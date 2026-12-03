@@ -27,9 +27,13 @@ const AGENDA_EVENT_SPORTS = () => (window.EVENT_SPORTS || ["run", "swim", "bike"
 const LEG_SPORTS = () => AGENDA_EVENT_SPORTS().filter((s) => !window.isMultiDisciplineSport?.(s));
 
 // Activity ↔ planned session matching (sport + distance + soft time-of-day).
+// Completions within ±MATCH_FLEX_DAYS still count; one activity claims at most one plan day.
 const MATCH_SPORT_SCORE = 40;
 const MATCH_DIST_MAX = 50;
 const MATCH_TIME_MAX = 12;
+const MATCH_FLEX_DAYS = 2;
+const MATCH_OFFSET_PENALTY = 10;
+const MATCH_SPACING_HARD_KINDS = new Set(["quality", "long", "event", "race", "brick"]);
 
 function plannedSportCats(kind) {
   return KIND_MATCH[kind] || [];
@@ -117,111 +121,353 @@ function scoreActivityAgainstPlan(act, plan) {
   };
 }
 
-function matchPlanDay(plan, dayActs) {
-  const acts = Array.isArray(dayActs) ? dayActs : [];
-  const wanted = plan ? plannedSportCats(plan.kind) : [];
-  if (!plan || !wanted.length) {
+function planDayDate(plan) {
+  if (!plan?.week || plan.i == null) return null;
+  return ymd(addDays(weekStart(plan.week.wk), plan.i));
+}
+
+function emptyPlanMatch(acts = [], trainable = false) {
+  return {
+    trainable,
+    done: false,
+    partial: false,
+    matched: null,
+    match: null,
+    unmatched: (acts || []).slice(),
+    byDatetime: {},
+    offsetDays: 0,
+    spacing: null,
+  };
+}
+
+function withOffsetConfidence(confidence, offsetDays) {
+  if (!offsetDays || confidence !== "high") return confidence;
+  return Math.abs(offsetDays) >= 2 ? "medium" : confidence;
+}
+
+function matchOffsetLabel(offsetDays) {
+  if (!offsetDays) return "";
+  const n = Math.abs(offsetDays);
+  if (offsetDays < 0) {
+    return n === 1 ? tt("day.matchDayEarly", { n }) : tt("day.matchDaysEarly", { n });
+  }
+  return n === 1 ? tt("day.matchDayLate", { n }) : tt("day.matchDaysLate", { n });
+}
+
+/** Soft spacing check when an early/late completion crowds another hard planned session. */
+function matchSpacingNote(plan, actDate, offsetDays) {
+  if (!plan || !actDate || !offsetDays) return null;
+  if (!MATCH_SPACING_HARD_KINDS.has(plan.kind)) return null;
+
+  const planDs = planDayDate(plan);
+  if (!planDs || typeof planFor !== "function") return null;
+
+  const hardNeighbors = (centerDs, maxGap) => {
+    const out = [];
+    const center = parseDate(centerDs);
+    for (let delta = -maxGap; delta <= maxGap; delta++) {
+      if (!delta) continue;
+      const ds = ymd(addDays(center, delta));
+      const other = planFor(ds);
+      if (!other || (other.week?.wk === plan.week?.wk && other.i === plan.i)) continue;
+      if (!MATCH_SPACING_HARD_KINDS.has(other.kind)) continue;
+      out.push({ ds, plan: other, gap: Math.abs(delta) });
+    }
+    return out;
+  };
+
+  const actual = hardNeighbors(actDate, 2).sort((a, b) => a.gap - b.gap);
+  if (!actual.length) return null;
+  const near = actual[0];
+  const plannedGap = Math.abs(daysBetween(parseDate(planDs), parseDate(near.ds)));
+  // Only speak up when the shift made spacing tighter than the plan intended.
+  if (!(near.gap < plannedGap)) return null;
+
+  const nearLabel = near.plan.label || KIND_LABEL(near.plan.kind);
+  const nearDay = fmt(parseDate(near.ds), { weekday: "short", day: "numeric", month: "short" });
+  if (near.gap <= 1) {
     return {
-      trainable: false,
-      done: false,
-      matched: null,
-      match: null,
-      unmatched: acts.slice(),
-      byDatetime: {},
+      level: "warn",
+      neighborDate: near.ds,
+      neighborKind: near.plan.kind,
+      text: tt("day.matchTooClose", { session: nearLabel, day: nearDay }),
     };
   }
+  return {
+    level: "note",
+    neighborDate: near.ds,
+    neighborKind: near.plan.kind,
+    text: tt("day.matchCloser", { session: nearLabel, day: nearDay }),
+  };
+}
 
-  // E-bike commute days are often several short legs — match on total distance.
+function finalizeMatchMeta(plan, match, matchedAct) {
+  if (!match || !matchedAct) return { match: null, offsetDays: 0, spacing: null };
+  const planDs = planDayDate(plan);
+  const offsetDays = planDs ? daysBetween(parseDate(planDs), parseDate(matchedAct.date)) : 0;
+  const confidence = withOffsetConfidence(match.confidence, offsetDays);
+  const next = { ...match, confidence, offsetDays };
+  const spacing = matchSpacingNote(plan, matchedAct.date, offsetDays);
+  if (spacing) next.spacing = spacing;
+  return { match: next, offsetDays, spacing };
+}
+
+function matchActsOnSameDay(plan, dayActs) {
+  const acts = Array.isArray(dayActs) ? dayActs : [];
   if (plan.kind === "ebike") {
     const legs = acts.filter((a) => a.cat === "ebike");
-    if (!legs.length) {
-      return {
-        trainable: true,
-        done: false,
-        matched: null,
-        match: null,
-        unmatched: acts.slice(),
-        byDatetime: {},
-      };
-    }
+    if (!legs.length) return null;
     const totalDist = legs.reduce((sum, a) => sum + (Number(a.dist) || 0), 0);
     const synthetic = { ...legs[0], dist: totalDist };
     const m = scoreActivityAgainstPlan(synthetic, plan);
-    const byDatetime = {};
-    for (const a of legs) byDatetime[a.datetime] = { ...m, leg: "ebike", totalDist };
+    if (!m) return null;
     return {
-      trainable: true,
-      done: !!m,
+      kind: "ebike",
+      score: m.score,
       matched: legs[0],
-      match: m ? { ...m, legs: legs.length, totalDist } : null,
-      unmatched: acts.filter((a) => a.cat !== "ebike"),
-      byDatetime,
+      legs,
+      match: { ...m, legs: legs.length, totalDist },
+      datetimes: legs.map((a) => a.datetime),
     };
   }
 
-  // Bricks need both bike and run legs when possible.
   if (plan.kind === "brick") {
     const byCat = { bike: null, run: null };
-    const byDatetime = {};
     for (const cat of ["bike", "run"]) {
       const scored = acts
         .filter((a) => a.cat === cat)
         .map((a) => ({ a, m: scoreActivityAgainstPlan(a, { ...plan, kind: cat === "bike" ? "bike" : "run" }) }))
         .filter((row) => row.m)
         .sort((x, y) => y.m.score - x.m.score);
-      if (scored[0]) {
-        byCat[cat] = scored[0];
-        byDatetime[scored[0].a.datetime] = { ...scored[0].m, leg: cat };
-      }
+      if (scored[0]) byCat[cat] = scored[0];
     }
     const parts = [byCat.bike, byCat.run].filter(Boolean);
+    if (!parts.length) return null;
     const done = parts.length >= 2;
-    const partial = parts.length === 1;
     const primary = byCat.bike || byCat.run;
-    const unmatched = acts.filter((a) => !byDatetime[a.datetime]);
     const confidence = done
       ? (parts.every((p) => p.m.confidence === "high") ? "high" : "medium")
-      : (partial ? "low" : null);
+      : "low";
+    const score = parts.reduce((s, p) => s + p.m.score, 0) / parts.length;
     return {
-      trainable: true,
+      kind: "brick",
+      score,
+      matched: primary.a,
+      legs: parts.map((p) => p.a),
+      match: {
+        ...primary.m,
+        confidence,
+        brickLegs: parts.length,
+      },
       done,
-      partial,
-      matched: primary?.a || null,
-      match: primary
-        ? { ...primary.m, confidence: confidence || primary.m.confidence, brickLegs: parts.length }
-        : null,
-      unmatched,
-      byDatetime,
+      partial: parts.length === 1,
+      datetimes: parts.map((p) => p.a.datetime),
     };
   }
 
   const scored = acts
     .map((a) => ({ a, m: scoreActivityAgainstPlan(a, plan) }))
-    .filter((row) => row.m);
-  scored.sort((x, y) => {
-    if (y.m.score !== x.m.score) return y.m.score - x.m.score;
-    return String(x.a.datetime).localeCompare(String(y.a.datetime));
-  });
-
-  const best = scored[0] || null;
-  const matched = best?.a || null;
-  const match = best?.m || null;
-  const byDatetime = {};
-  if (matched) byDatetime[matched.datetime] = match;
-  const unmatched = acts.filter((a) => a.datetime !== matched?.datetime);
-
+    .filter((row) => row.m)
+    .sort((x, y) => {
+      if (y.m.score !== x.m.score) return y.m.score - x.m.score;
+      return String(x.a.datetime).localeCompare(String(y.a.datetime));
+    });
+  const best = scored[0];
+  if (!best) return null;
   return {
-    trainable: true,
-    done: !!matched,
-    matched,
-    match,
-    unmatched,
-    byDatetime,
+    kind: "single",
+    score: best.m.score,
+    matched: best.a,
+    match: best.m,
+    datetimes: [best.a.datetime],
   };
 }
 
-function planDayDone(plan, dayActs) {
-  return matchPlanDay(plan, dayActs).done;
+function collectTrainablePlanDays() {
+  if (typeof hasPlan !== "function" || !hasPlan() || !Array.isArray(WEEKS)) return [];
+  const out = [];
+  for (const week of WEEKS) {
+    (week.days || []).forEach((day, i) => {
+      const [kind, label, km] = day || [];
+      if (!plannedSportCats(kind).length) return;
+      const plan = {
+        week,
+        i,
+        kind,
+        label: typeof fmtPlanLabel === "function" ? fmtPlanLabel(label) : label,
+        km,
+      };
+      const ds = planDayDate(plan);
+      if (ds) out.push({ plan, ds });
+    });
+  }
+  return out;
+}
+
+function buildPlanMatchIndex(allActs) {
+  const acts = Array.isArray(allActs) ? allActs : [];
+  const byDate = new Map();
+  for (const a of acts) {
+    if (!a?.date) continue;
+    if (!byDate.has(a.date)) byDate.set(a.date, []);
+    byDate.get(a.date).push(a);
+  }
+
+  const planDays = collectTrainablePlanDays();
+  const candidates = [];
+
+  for (const { plan, ds } of planDays) {
+    const planDate = parseDate(ds);
+    // Group multi-leg sports by the actual calendar day they were done.
+    for (let delta = -MATCH_FLEX_DAYS; delta <= MATCH_FLEX_DAYS; delta++) {
+      const actDs = ymd(addDays(planDate, delta));
+      const dayActs = byDate.get(actDs) || [];
+      if (!dayActs.length) continue;
+      const hit = matchActsOnSameDay(plan, dayActs);
+      if (!hit) continue;
+      if (plan.kind === "brick" && !hit.done && !hit.partial) continue;
+      const adjusted = hit.score - Math.abs(delta) * MATCH_OFFSET_PENALTY;
+      // Prefer complete bricks over partial when assigning.
+      const completeness = plan.kind === "brick" ? (hit.done ? 2 : 1) : 2;
+      candidates.push({
+        plan,
+        planDs: ds,
+        offsetDays: delta,
+        adjusted,
+        completeness,
+        hit,
+      });
+    }
+  }
+
+  candidates.sort((a, b) => {
+    if (b.completeness !== a.completeness) return b.completeness - a.completeness;
+    if (b.adjusted !== a.adjusted) return b.adjusted - a.adjusted;
+    if (Math.abs(a.offsetDays) !== Math.abs(b.offsetDays)) {
+      return Math.abs(a.offsetDays) - Math.abs(b.offsetDays);
+    }
+    return String(a.hit.matched?.datetime || "").localeCompare(String(b.hit.matched?.datetime || ""));
+  });
+
+  const usedActs = new Set();
+  const usedPlans = new Set();
+  const byPlanDate = Object.create(null);
+  const byDatetime = Object.create(null);
+
+  for (const cand of candidates) {
+    if (usedPlans.has(cand.planDs)) continue;
+    if (cand.hit.datetimes.some((dt) => usedActs.has(dt))) continue;
+
+    const meta = finalizeMatchMeta(cand.plan, cand.hit.match, cand.hit.matched);
+    const byDt = {};
+    if (cand.hit.kind === "ebike") {
+      for (const leg of cand.hit.legs) {
+        byDt[leg.datetime] = { ...meta.match, leg: "ebike", totalDist: cand.hit.match.totalDist };
+      }
+    } else if (cand.hit.kind === "brick") {
+      for (const leg of cand.hit.legs) {
+        const legCat = leg.cat === "bike" ? "bike" : "run";
+        byDt[leg.datetime] = { ...meta.match, leg: legCat };
+      }
+    } else {
+      byDt[cand.hit.matched.datetime] = meta.match;
+    }
+
+    const result = {
+      trainable: true,
+      done: cand.hit.kind === "brick" ? !!cand.hit.done : true,
+      partial: cand.hit.kind === "brick" ? !!cand.hit.partial : false,
+      matched: cand.hit.matched,
+      match: meta.match,
+      unmatched: [],
+      byDatetime: byDt,
+      offsetDays: meta.offsetDays,
+      spacing: meta.spacing,
+      planDate: cand.planDs,
+    };
+
+    byPlanDate[cand.planDs] = result;
+    usedPlans.add(cand.planDs);
+    for (const dt of cand.hit.datetimes) {
+      usedActs.add(dt);
+      byDatetime[dt] = {
+        planDate: cand.planDs,
+        plan: cand.plan,
+        match: byDt[dt],
+        offsetDays: meta.offsetDays,
+        spacing: meta.spacing,
+      };
+    }
+  }
+
+  return { byPlanDate, byDatetime };
+}
+
+let _planMatchIndex = null;
+let _planMatchIndexKey = "";
+
+function planMatchIndexKey(acts) {
+  const list = Array.isArray(acts) ? acts : [];
+  const head = list[0]?.datetime || "";
+  const mid = list.length > 2 ? list[Math.floor(list.length / 2)]?.datetime || "" : "";
+  const tail = list.length ? list[list.length - 1]?.datetime || "" : "";
+  const weeks = typeof WEEKS !== "undefined" && Array.isArray(WEEKS) ? WEEKS : [];
+  const start = typeof START !== "undefined" && START ? ymd(START) : "";
+  const fingerprint = weeks.map((w) => (w.days || []).map((d) => `${d?.[0] || ""}:${d?.[2] || ""}`).join(",")).join("|");
+  return `${list.length}:${head}:${mid}:${tail}:${weeks.length}:${start}:${fingerprint}`;
+}
+
+function invalidatePlanMatchIndex() {
+  _planMatchIndex = null;
+  _planMatchIndexKey = "";
+}
+
+function getPlanMatchIndex(acts) {
+  const pool = Array.isArray(acts) && acts.length
+    ? acts
+    : (typeof ACTS !== "undefined" && Array.isArray(ACTS) ? ACTS : []);
+  const key = planMatchIndexKey(pool);
+  if (_planMatchIndex && _planMatchIndexKey === key) return _planMatchIndex;
+  _planMatchIndex = buildPlanMatchIndex(pool);
+  _planMatchIndexKey = key;
+  return _planMatchIndex;
+}
+
+function activityPlanClaim(act, acts) {
+  if (!act?.datetime) return null;
+  return getPlanMatchIndex(acts).byDatetime[act.datetime] || null;
+}
+
+function matchPlanDay(plan, dayActs, allActs) {
+  const localActs = Array.isArray(dayActs) ? dayActs : [];
+  const wanted = plan ? plannedSportCats(plan.kind) : [];
+  if (!plan || !wanted.length) return emptyPlanMatch(localActs, false);
+
+  const planDs = planDayDate(plan);
+  const pool = Array.isArray(allActs) && allActs.length
+    ? allActs
+    : (typeof ACTS !== "undefined" && Array.isArray(ACTS) && ACTS.length ? ACTS : localActs);
+  const index = getPlanMatchIndex(pool);
+  const assigned = planDs ? index.byPlanDate[planDs] : null;
+
+  if (!assigned) {
+    return {
+      ...emptyPlanMatch(localActs, true),
+      unmatched: localActs.slice(),
+    };
+  }
+
+  // Local acts not part of this plan day's match (may still be claimed by another day).
+  const unmatchedLocal = localActs.filter((a) => !assigned.byDatetime[a.datetime]);
+
+  return {
+    ...assigned,
+    unmatched: unmatchedLocal,
+  };
+}
+
+function planDayDone(plan, dayActs, allActs) {
+  return matchPlanDay(plan, dayActs, allActs).done;
 }
 
 function matchConfidenceLabel(confidence) {
@@ -229,6 +475,15 @@ function matchConfidenceLabel(confidence) {
   if (confidence === "medium") return tt("day.matchMedium");
   if (confidence === "low") return tt("day.matchLow");
   return tt("day.matched");
+}
+
+function matchSummaryExtras(dayMatch) {
+  const bits = [];
+  const offset = dayMatch?.match?.offsetDays || dayMatch?.offsetDays || 0;
+  if (offset) bits.push(matchOffsetLabel(offset));
+  if (dayMatch?.spacing?.text) bits.push(dayMatch.spacing.text);
+  else if (dayMatch?.match?.spacing?.text) bits.push(dayMatch.match.spacing.text);
+  return bits.filter(Boolean);
 }
 
 const pad = (n) => String(n).padStart(2, "0");
@@ -784,7 +1039,7 @@ function logSessionFields(sport, { distance = "", duration = "", hr = "", date =
 function logSessionForm(ds, plan, dayActs) {
   if (parseDate(ds) > today()) return "";
   const sport = plannedLogSport(plan);
-  const dayMatch = matchPlanDay(plan, dayActs);
+  const dayMatch = matchPlanDay(plan, dayActs, typeof ACTS !== "undefined" ? ACTS : dayActs);
   const matched = dayMatch.done;
   const trainable = dayMatch.trainable;
   const prefill = plan && sport !== "swim" && Number(plan.km) > 0 ? plan.km : "";

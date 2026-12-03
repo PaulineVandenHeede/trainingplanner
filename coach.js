@@ -751,7 +751,18 @@ function recentRuns(acts, act, days = 42) {
   return acts.filter((a) => a.cat === "run" && a.datetime < act.datetime && a.date >= from);
 }
 
-function runFeedback(act, plan, acts) {
+function flexMatchFeedback(act, plan, opts = {}) {
+  const out = [];
+  const claim = opts.claim || (typeof activityPlanClaim === "function" ? activityPlanClaim(act) : null);
+  const dayMatch = opts.dayMatch || null;
+  const offset = dayMatch?.offsetDays || claim?.offsetDays || dayMatch?.match?.offsetDays || 0;
+  if (offset && typeof matchOffsetLabel === "function") out.push(`${matchOffsetLabel(offset)}.`);
+  const spacing = dayMatch?.spacing || dayMatch?.match?.spacing || claim?.spacing || null;
+  if (spacing?.text) out.push(spacing.text);
+  return out;
+}
+
+function runFeedback(act, plan, acts, opts = {}) {
   const out = [];
   const pace = toSec(act.pace);
   const hr = num(act.hr);
@@ -760,6 +771,8 @@ function runFeedback(act, plan, acts) {
   const isEasy = plan
     ? ["run", "long", "event"].includes(plan.kind) && !/@ ?mp|quality|steady|cruise/i.test(plan.label)
     : !/tempo|interval|race|threshold|quality/i.test(act.title || "");
+
+  out.push(...flexMatchFeedback(act, plan, opts));
 
   if (!plan && window.CURRENT_PLAN) out.push("This run falls outside the plan window.");
   else if (!plan) out.push(`${act.dist} km run.`);
@@ -804,8 +817,9 @@ function runFeedback(act, plan, acts) {
   return out.join(" ");
 }
 
-function swimFeedback(act, plan, acts) {
+function swimFeedback(act, plan, acts, opts = {}) {
   const out = [];
+  out.push(...flexMatchFeedback(act, plan, opts));
   const moving = minutes(act.raw["Moving Time"]) ?? minutes(act.time);
   const swolf = num(act.raw["Avg. Swolf"]);
   const planned = plan && /(\d+)(?:–(\d+))?'/.exec(plan.label);
@@ -829,8 +843,9 @@ function swimFeedback(act, plan, acts) {
   return out.join(" ");
 }
 
-function bikeFeedback(act, plan, acts) {
+function bikeFeedback(act, plan, acts, opts = {}) {
   const out = [];
+  out.push(...flexMatchFeedback(act, plan, opts));
   const te = num(act.raw["Aerobic TE"]);
   const mins = minutes(act.raw["Moving Time"]) ?? minutes(act.time);
   const bits = [`${act.dist} km`];
@@ -867,11 +882,13 @@ function bikeFeedback(act, plan, acts) {
   return out.join(" ");
 }
 
-function activityFeedback(act, plan, acts) {
-  if (act.cat === "run") return runFeedback(act, plan, acts);
-  if (act.cat === "swim") return swimFeedback(act, plan, acts);
-  if (act.cat === "bike") return bikeFeedback(act, plan, acts);
-  return `Walk of ${act.dist} km. Counts as active recovery.`;
+function activityFeedback(act, plan, acts, opts = {}) {
+  if (act.cat === "run") return runFeedback(act, plan, acts, opts);
+  if (act.cat === "swim") return swimFeedback(act, plan, acts, opts);
+  if (act.cat === "bike") return bikeFeedback(act, plan, acts, opts);
+  const flex = flexMatchFeedback(act, plan, opts);
+  const base = `Walk of ${act.dist} km. Counts as active recovery.`;
+  return flex.length ? `${flex.join(" ")} ${base}` : base;
 }
 
 function loggedWeekFeedback(acts, now) {
@@ -908,8 +925,9 @@ function weekFeedback(week, acts, now) {
     if (!wanted || !wanted.length || BUSY[ds]) return;
     planned++;
     const dayActs = weekActs.filter((a) => a.date === ds);
+    const plan = { week, i, kind, label: typeof fmtPlanLabel === "function" ? fmtPlanLabel(label) : label, km };
     if (typeof planDayDone === "function") {
-      if (planDayDone({ week, i, kind, label: typeof fmtPlanLabel === "function" ? fmtPlanLabel(label) : label, km }, dayActs)) done++;
+      if (planDayDone(plan, dayActs, acts)) done++;
     } else if (wanted.some((c) => dayActs.some((a) => a.cat === c))) {
       done++;
     }
@@ -921,9 +939,16 @@ function weekFeedback(week, acts, now) {
   const longIdx = week.days.findIndex(([k]) => ["long", "event", "race"].includes(k));
   if (longIdx !== -1 && longIdx < daysIn) {
     const ds = ymd(addDays(s, longIdx));
-    const longRun = weekActs.filter((a) => a.cat === "run" && a.date === ds).sort((a, b) => b.dist - a.dist)[0];
-    if (longRun) out.push(`Long run: ${longRun.dist} km at ${longRun.pace}/km, HR ${longRun.hr}.`);
-    else out.push("The long run isn't logged. It's the week's priority, so if possible move it rather than skip it.");
+    const [kind, label, longKm] = week.days[longIdx];
+    const longPlan = { week, i: longIdx, kind, label: typeof fmtPlanLabel === "function" ? fmtPlanLabel(label) : label, km: longKm };
+    const longMatch = typeof matchPlanDay === "function" ? matchPlanDay(longPlan, weekActs.filter((a) => a.date === ds), acts) : null;
+    const longRun = longMatch?.matched
+      || weekActs.filter((a) => a.cat === "run" && a.date === ds).sort((a, b) => b.dist - a.dist)[0];
+    if (longRun) {
+      const shift = longMatch?.offsetDays ? ` (${typeof matchOffsetLabel === "function" ? matchOffsetLabel(longMatch.offsetDays) : "shifted"})` : "";
+      out.push(`Long run${shift}: ${longRun.dist} km at ${longRun.pace}/km, HR ${longRun.hr}.`);
+      if (longMatch?.spacing?.text) out.push(longMatch.spacing.text);
+    } else out.push("The long run isn't logged. It's the week's priority, so if possible move it rather than skip it.");
   }
 
   const easyRuns = weekActs.filter((a) => {
@@ -2047,7 +2072,7 @@ function assessWeekSessions(week, acts, now) {
       km,
     };
     const dayActs = (acts || []).filter((a) => a.date === ds);
-    const done = trainable && !busy && typeof planDayDone === "function" && planDayDone(plan, dayActs);
+    const done = trainable && !busy && typeof planDayDone === "function" && planDayDone(plan, dayActs, acts);
     return {
       i,
       ds,

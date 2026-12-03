@@ -210,7 +210,7 @@
           label: typeof fmtPlanLabel === "function" ? fmtPlanLabel(label) : label,
           km,
         };
-        if (planDayDone(plan, dayActs)) done += 1;
+        if (planDayDone(plan, dayActs, acts)) done += 1;
       });
     });
     const adherencePct = planned ? Math.round((done / planned) * 100) : 0;

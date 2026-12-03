@@ -58,6 +58,7 @@ function applyPlanRow(row) {
   window.WEEKS = row.weeks || [];
   window.PACES = row.paces || [];
   window.ROADMAP_703 = row.roadmap || [];
+  if (typeof invalidatePlanMatchIndex === "function") invalidatePlanMatchIndex();
   if (typeof window.syncPlanDates === "function") window.syncPlanDates();
 }
 
@@ -72,6 +73,7 @@ function clearPlanRow() {
   window.WEEKS = [];
   window.PACES = [];
   window.ROADMAP_703 = [];
+  if (typeof invalidatePlanMatchIndex === "function") invalidatePlanMatchIndex();
 }
 window.clearPlanRow = clearPlanRow;
 
