@@ -846,14 +846,17 @@
       </div>
       ${monthEventsHtml(m.events)}
       ${sportBars(m.sports)}
-      ${
-        share
-          ? ""
-          : `<button type="button" class="button accent" data-action="share-recap" data-share="month">${escLocal(
-              t("recap.monthShare", { month: m.short })
-            )}</button>`
-      }
     `;
+  }
+
+  function recapShareBar({ shareKey, label }) {
+    if (!shareKey) return "";
+    return `
+      <div class="recap-share-bar">
+        <button type="button" class="button accent share-slide-btn" data-action="share-recap" data-share="${escLocal(
+          shareKey
+        )}">${escLocal(label)}</button>
+      </div>`;
   }
 
   function bigClass(text) {
@@ -1026,11 +1029,6 @@
             <span>${escLocal(athlete.event)}</span>
           </div>
         </div>
-        <div class="slide-share-slot">
-          <button type="button" class="button accent share-slide-btn" data-action="share-recap" data-share="wrapped:finale">${escLocal(
-            t("recap.shareYear")
-          )}</button>
-        </div>
       </div>`;
   }
 
@@ -1043,14 +1041,6 @@
          <div class="slide-meta-name">${escLocal(athlete.name)}</div>`
       : "";
     const count = `<div class="slide-count">${index + 1}/${total}</div>`;
-    const canShare = !!slide.shareKey;
-    const shareBtn = canShare
-      ? `<div class="slide-share-slot">
-          <button type="button" class="button accent share-slide-btn" data-action="share-recap" data-share="wrapped:${escLocal(
-            slide.shareKey
-          )}">${escLocal(t("recap.shareThis"))}</button>
-        </div>`
-      : "";
 
     if (slide.customFinale) {
       return `
@@ -1081,7 +1071,6 @@
         }
         ${slide.unit ? `<div class="unit">${escLocal(slide.unit)}</div>` : ""}
         ${slide.extraAfter ? slide.extra || "" : ""}
-        ${shareBtn}
         ${count}
       </div>`;
   }
@@ -1112,6 +1101,120 @@
   }
 
   /* ——— Overlay ——— */
+  function bindSheetDrag(el) {
+    const panel = el.querySelector(".recap-overlay-panel");
+    if (!panel || panel.dataset.dragBound === "1") return;
+    panel.dataset.dragBound = "1";
+
+    let active = false;
+    let dragging = false;
+    let startX = 0;
+    let startY = 0;
+    let dy = 0;
+    let lastY = 0;
+    let lastT = 0;
+    let velocity = 0;
+    let pointerId = null;
+
+    function backdropEl() {
+      return el.querySelector(".recap-overlay-backdrop");
+    }
+
+    function resetDragStyles() {
+      el.classList.remove("recap-overlay--dragging");
+      panel.style.transform = "";
+      const backdrop = backdropEl();
+      if (backdrop) backdrop.style.opacity = "";
+    }
+
+    function onPointerDown(e) {
+      if (e.pointerType === "mouse" && e.button !== 0) return;
+      if (state.mode !== "wrapped" && state.mode !== "month") return;
+      if (el.classList.contains("recap-overlay--exit")) return;
+      if (e.target.closest(".recap-share-bar, .share-slide-btn, a, input, textarea, select")) return;
+      if (typeof window.cancelPullToRefresh === "function") window.cancelPullToRefresh();
+      active = true;
+      dragging = false;
+      dy = 0;
+      velocity = 0;
+      startX = e.clientX;
+      startY = e.clientY;
+      lastY = e.clientY;
+      lastT = e.timeStamp || Date.now();
+      pointerId = e.pointerId;
+      try {
+        panel.setPointerCapture(e.pointerId);
+      } catch (_) {
+        /* ignore */
+      }
+    }
+
+    function onPointerMove(e) {
+      if (!active || (pointerId != null && e.pointerId !== pointerId)) return;
+      const x = e.clientX - startX;
+      const y = e.clientY - startY;
+      const now = e.timeStamp || Date.now();
+      const dt = Math.max(1, now - lastT);
+      velocity = (e.clientY - lastY) / dt;
+      lastY = e.clientY;
+      lastT = now;
+      if (!dragging) {
+        if (Math.abs(x) < 10 && Math.abs(y) < 10) return;
+        if (Math.abs(x) >= Math.abs(y) || y < 0) {
+          active = false;
+          dragging = false;
+          try {
+            panel.releasePointerCapture(e.pointerId);
+          } catch (_) {
+            /* ignore */
+          }
+          return;
+        }
+        dragging = true;
+        el.classList.add("recap-overlay--dragging");
+      }
+      dy = Math.max(0, y);
+      panel.style.transform = `translate3d(0, ${dy}px, 0)`;
+      const backdrop = backdropEl();
+      if (backdrop) backdrop.style.opacity = String(Math.max(0.15, 1 - dy / 320));
+      e.preventDefault();
+    }
+
+    function onPointerUp(e) {
+      if (!active && !dragging) return;
+      if (pointerId != null && e.pointerId !== pointerId) return;
+      const shouldClose = dragging && (dy > 110 || (velocity > 0.7 && dy > 40));
+      const wasDragging = dragging;
+      const dismissFrom = dy;
+      active = false;
+      dragging = false;
+      pointerId = null;
+      if (shouldClose) {
+        el.classList.remove("recap-overlay--dragging");
+        panel.style.transform = `translate3d(0, ${dismissFrom}px, 0)`;
+        const backdrop = backdropEl();
+        if (backdrop) backdrop.style.opacity = String(Math.max(0.15, 1 - dismissFrom / 320));
+        closeRecap();
+        requestAnimationFrame(() => {
+          panel.style.transform = "";
+          if (backdrop) backdrop.style.opacity = "";
+        });
+        return;
+      }
+      resetDragStyles();
+      if (wasDragging) {
+        /* keep sheet open; suppress accidental nav tap */
+        e.preventDefault?.();
+        e.stopPropagation?.();
+      }
+    }
+
+    panel.addEventListener("pointerdown", onPointerDown);
+    panel.addEventListener("pointermove", onPointerMove);
+    panel.addEventListener("pointerup", onPointerUp);
+    panel.addEventListener("pointercancel", onPointerUp);
+  }
+
   function ensureOverlay() {
     let el = document.getElementById("recap-overlay");
     if (el) return el;
@@ -1130,27 +1233,105 @@
         <div class="recap-overlay-body" id="recap-overlay-body"></div>
       </div>`;
     document.body.appendChild(el);
+    bindSheetDrag(el);
     return el;
   }
 
-  function closeRecap() {
+  let closeAnimTimer = 0;
+
+  function prefersReducedMotion() {
+    return typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+  }
+
+  function syncOverlayMode(el) {
+    if (!el) return;
+    el.classList.toggle("recap-overlay--wrapped", state.mode === "wrapped");
+    el.classList.toggle("recap-overlay--month", state.mode === "month");
+  }
+
+  function clearOverlayAnim(el) {
+    if (!el) return;
+    el.classList.remove(
+      "recap-overlay--enter",
+      "recap-overlay--open",
+      "recap-overlay--exit"
+    );
+  }
+
+  function finishCloseRecap() {
     const el = document.getElementById("recap-overlay");
-    if (el) el.hidden = true;
+    if (closeAnimTimer) {
+      clearTimeout(closeAnimTimer);
+      closeAnimTimer = 0;
+    }
+    if (el) {
+      el.hidden = true;
+      clearOverlayAnim(el);
+      el.classList.remove("recap-overlay--wrapped", "recap-overlay--month");
+    }
     document.body.classList.remove("recap-open");
     state.mode = null;
     state.slides = [];
     state.slide = 0;
   }
 
+  function playOverlayEnter(el) {
+    if (!el) return;
+    if (prefersReducedMotion()) {
+      el.classList.add("recap-overlay--open");
+      return;
+    }
+    el.classList.add("recap-overlay--enter");
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        if (!document.body.classList.contains("recap-open")) return;
+        el.classList.add("recap-overlay--open");
+        el.classList.remove("recap-overlay--enter");
+      });
+    });
+  }
+
+  function closeRecap() {
+    const el = document.getElementById("recap-overlay");
+    if (!el || el.hidden) return;
+    if (el.classList.contains("recap-overlay--exit")) return;
+
+    const animateOut =
+      (state.mode === "wrapped" || state.mode === "month") && !prefersReducedMotion();
+
+    if (!animateOut) {
+      finishCloseRecap();
+      return;
+    }
+
+    el.classList.remove("recap-overlay--enter", "recap-overlay--open");
+    el.classList.add("recap-overlay--exit");
+    const panel = el.querySelector(".recap-overlay-panel");
+    const onEnd = (e) => {
+      if (e.target !== panel) return;
+      panel.removeEventListener("transitionend", onEnd);
+      finishCloseRecap();
+    };
+    if (panel) panel.addEventListener("transitionend", onEnd);
+    closeAnimTimer = setTimeout(finishCloseRecap, 420);
+  }
+
   function paintOverlay() {
+    const el = document.getElementById("recap-overlay");
     const body = document.getElementById("recap-overlay-body");
     if (!body) return;
+    syncOverlayMode(el);
     if (state.mode === "month" && state.month) {
+      const m = state.month;
       body.innerHTML = `
         <div class="recap-month-stage">
           <article class="share-card month-recap-card tone-combo ws-poster">
-            ${monthlyRecapBody(state.month, { share: false })}
+            ${monthlyRecapBody(m, { share: false })}
           </article>
+          ${recapShareBar({
+            shareKey: "month",
+            label: t("recap.monthShare", { month: m.short }),
+          })}
         </div>`;
       return;
     }
@@ -1159,9 +1340,14 @@
       const index = Math.max(0, Math.min(state.slide, slides.length - 1));
       state.slide = index;
       const slide = slides[index];
+      const shareLabel =
+        slide.shareKey === "finale" || slide.customFinale
+          ? t("recap.shareYear")
+          : t("recap.shareThis");
       body.innerHTML = `
         <div class="recap-wrapped-stage">
-          <div class="story-phone" id="wrappedPhone">
+          <div class="story-phone story-fullscreen" id="wrappedPhone">
+            <div class="recap-sheet-handle" aria-hidden="true"></div>
             <div class="story-progress">
               ${slides
                 .map((_, i) => `<i class="${i < index ? "done" : i === index ? "on" : ""}"></i>`)
@@ -1173,6 +1359,14 @@
               <button type="button" data-action="wrapped-nav" data-dir="next" aria-label="Next"></button>
             </div>
           </div>
+          ${
+            slide.shareKey
+              ? recapShareBar({
+                  shareKey: `wrapped:${slide.shareKey}`,
+                  label: shareLabel,
+                })
+              : ""
+          }
         </div>`;
     }
   }
@@ -1184,13 +1378,20 @@
       if (typeof toast === "function") toast("Not enough sessions last month yet.", true);
       return;
     }
+    if (closeAnimTimer) {
+      clearTimeout(closeAnimTimer);
+      closeAnimTimer = 0;
+    }
     state.mode = "month";
     state.month = month;
     state.athlete = { name: athleteName(), event: raceLabel() };
     const el = ensureOverlay();
+    clearOverlayAnim(el);
+    paintOverlay();
     el.hidden = false;
     document.body.classList.add("recap-open");
-    paintOverlay();
+    if (typeof window.cancelPullToRefresh === "function") window.cancelPullToRefresh();
+    playOverlayEnter(el);
   }
 
   function openWrapped() {
@@ -1200,6 +1401,10 @@
       if (typeof toast === "function") toast("Not enough sessions this year yet.", true);
       return;
     }
+    if (closeAnimTimer) {
+      clearTimeout(closeAnimTimer);
+      closeAnimTimer = 0;
+    }
     const athlete = { name: athleteName(), event: raceLabel() };
     state.mode = "wrapped";
     state.year = year;
@@ -1207,9 +1412,12 @@
     state.slides = wrappedSlides(year, athlete);
     state.slide = 0;
     const el = ensureOverlay();
+    clearOverlayAnim(el);
+    paintOverlay();
     el.hidden = false;
     document.body.classList.add("recap-open");
-    paintOverlay();
+    if (typeof window.cancelPullToRefresh === "function") window.cancelPullToRefresh();
+    playOverlayEnter(el);
   }
 
   function wrappedNav(dir) {

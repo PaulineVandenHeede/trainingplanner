@@ -3026,6 +3026,7 @@ function ptrEnabled() {
   if (route === "setup" || route === "create-plan") return false;
   if (document.body.classList.contains("onboarding")) return false;
   if (document.body.classList.contains("coach-chat-sheet-open")) return false;
+  if (document.body.classList.contains("recap-open")) return false;
   if (document.querySelector("dialog[open]")) return false;
   return true;
 }
@@ -3070,6 +3071,13 @@ function resetPtrIndicator() {
   const svg = el.querySelector("svg");
   if (svg) svg.style.transform = "";
 }
+
+function cancelPullToRefresh() {
+  if (ptrDrag?.refreshing) return;
+  ptrDrag = null;
+  resetPtrIndicator();
+}
+window.cancelPullToRefresh = cancelPullToRefresh;
 
 async function finishPtrRefresh() {
   setPtrProgress(PTR_THRESHOLD, true);
@@ -6752,7 +6760,7 @@ document.addEventListener("touchstart", (e) => {
   if (e.touches.length !== 1) return;
   if (window.scrollY > 1) return;
   const t = e.target;
-  if (t?.closest?.("input, textarea, select, [contenteditable=true], .coach-chat-sheet, .account-menu-panel, .nav-more-panel")) return;
+  if (t?.closest?.("input, textarea, select, [contenteditable=true], .coach-chat-sheet, .account-menu-panel, .nav-more-panel, #recap-overlay")) return;
   const touch = e.touches[0];
   ptrDrag = {
     id: touch.identifier,

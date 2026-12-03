@@ -4352,7 +4352,11 @@ body:not(.coach-chat-rail-open) .coach-chat-fab:not([hidden]) { display: inline-
   margin-top: 8px;
 }
 
-body.recap-open { overflow: hidden; }
+body.recap-open {
+  overflow: hidden;
+  overscroll-behavior: none;
+  touch-action: none;
+}
 .recap-overlay {
   position: fixed;
   inset: 0;
@@ -4361,6 +4365,8 @@ body.recap-open { overflow: hidden; }
   align-items: center;
   justify-content: center;
   padding: max(16px, env(safe-area-inset-top)) 16px max(16px, env(safe-area-inset-bottom));
+  overscroll-behavior: none;
+  touch-action: none;
 }
 .recap-overlay[hidden] { display: none !important; }
 .recap-overlay-backdrop {
@@ -4369,6 +4375,8 @@ body.recap-open { overflow: hidden; }
   border: 0;
   background: color-mix(in srgb, #000 55%, transparent);
   cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.42s ease;
 }
 .recap-overlay-panel {
   position: relative;
@@ -4389,17 +4397,172 @@ body.recap-open { overflow: hidden; }
 }
 .recap-month-stage {
   display: flex;
-  justify-content: center;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 12px;
   padding-top: 12px;
+  width: min(360px, 100%);
+  margin: 0 auto;
+}
+
+/* Month recap: slide up from bottom */
+.recap-overlay--month .recap-overlay-panel {
+  transform: translate3d(0, 110%, 0);
+  transition: transform 0.52s cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform;
+}
+.recap-overlay--month.recap-overlay--open .recap-overlay-backdrop {
+  opacity: 1;
+}
+.recap-overlay--month.recap-overlay--open .recap-overlay-panel {
+  transform: translate3d(0, 0, 0);
+}
+.recap-overlay--month.recap-overlay--enter .recap-overlay-panel {
+  transform: translate3d(0, 110%, 0);
+  transition: none;
+}
+.recap-overlay--month.recap-overlay--enter .recap-overlay-backdrop {
+  opacity: 0;
+  transition: none;
+}
+.recap-overlay--month.recap-overlay--exit .recap-overlay-backdrop {
+  opacity: 0;
+  transition-duration: 0.3s;
+  transition-timing-function: ease-in;
+}
+.recap-overlay--month.recap-overlay--exit .recap-overlay-panel {
+  transform: translate3d(0, 110%, 0);
+  transition-duration: 0.34s;
+  transition-timing-function: cubic-bezier(0.4, 0, 1, 1);
+}
+@media (prefers-reduced-motion: reduce) {
+  .recap-overlay--month .recap-overlay-backdrop,
+  .recap-overlay--month .recap-overlay-panel {
+    transition: none !important;
+  }
+  .recap-overlay--month .recap-overlay-panel {
+    transform: none;
+  }
+  .recap-overlay--month .recap-overlay-backdrop {
+    opacity: 1;
+  }
+}
+
+/* Wrapped: same sheet height as monthly recap, drag down to dismiss */
+.recap-overlay--wrapped .recap-overlay-panel {
+  width: min(360px, 100%);
+  max-height: min(92dvh, 900px);
+  overflow: hidden;
+  transform: translate3d(0, 110%, 0);
+  transition: transform 0.52s cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform;
+  touch-action: none;
+}
+.recap-overlay--wrapped.recap-overlay--open .recap-overlay-backdrop {
+  opacity: 1;
+}
+.recap-overlay--wrapped.recap-overlay--open .recap-overlay-panel {
+  transform: translate3d(0, 0, 0);
+}
+.recap-overlay--wrapped.recap-overlay--enter .recap-overlay-panel {
+  transform: translate3d(0, 110%, 0);
+  transition: none;
+}
+.recap-overlay--wrapped.recap-overlay--enter .recap-overlay-backdrop {
+  opacity: 0;
+  transition: none;
+}
+.recap-overlay--wrapped.recap-overlay--exit .recap-overlay-backdrop {
+  opacity: 0;
+  transition-duration: 0.3s;
+  transition-timing-function: ease-in;
+}
+.recap-overlay--wrapped.recap-overlay--exit .recap-overlay-panel {
+  transform: translate3d(0, 110%, 0);
+  transition-duration: 0.34s;
+  transition-timing-function: cubic-bezier(0.4, 0, 1, 1);
+}
+.recap-overlay--wrapped .recap-overlay-close,
+.recap-overlay--month .recap-overlay-close {
+  display: none;
+}
+.recap-overlay--dragging .recap-overlay-panel,
+.recap-overlay--dragging .recap-overlay-backdrop {
+  transition: none !important;
+}
+.recap-overlay--month .recap-overlay-panel {
+  touch-action: none;
 }
 .recap-wrapped-stage {
   display: flex;
+  flex-direction: column;
+  align-items: stretch;
   justify-content: center;
-  padding-top: 8px;
+  gap: 12px;
+  padding-top: 0;
+  width: 100%;
+}
+.recap-share-bar {
+  display: flex;
+  justify-content: center;
+  width: 100%;
+  flex: 0 0 auto;
+}
+.recap-share-bar .share-slide-btn,
+.recap-share-bar .button.accent {
+  width: 100%;
+  min-width: 0;
+  margin: 0;
+}
+.recap-sheet-handle {
+  position: absolute;
+  top: 8px;
+  left: 50%;
+  z-index: 4;
+  width: 36px;
+  height: 4px;
+  margin-left: -18px;
+  border-radius: 99px;
+  background: color-mix(in srgb, #fff 42%, transparent);
+  pointer-events: none;
+}
+.story-phone.story-fullscreen,
+.recap-overlay--wrapped .story-phone {
+  width: 100%;
+  max-width: none;
+  height: auto;
+  max-height: calc(min(92dvh, 900px) - 64px);
+  aspect-ratio: 9 / 16;
+  border-radius: 20px;
+  border: 0;
+  box-shadow: 0 18px 40px color-mix(in srgb, #000 35%, transparent);
+  background: #111;
+  flex: 0 1 auto;
+}
+.recap-overlay--wrapped .story-progress {
+  top: 18px;
+  left: 14px;
+  right: 14px;
+}
+.recap-overlay--wrapped .slide,
+.recap-overlay--wrapped .slide-finale-host {
+  padding: 46px 22px 22px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .recap-overlay--wrapped .recap-overlay-backdrop,
+  .recap-overlay--wrapped .recap-overlay-panel {
+    transition: none !important;
+  }
+  .recap-overlay--wrapped .recap-overlay-panel {
+    transform: none;
+  }
+  .recap-overlay--wrapped .recap-overlay-backdrop {
+    opacity: 1;
+  }
 }
 
 .share-card.month-recap-card {
-  width: min(360px, 100%);
+  width: 100%;
   background: linear-gradient(160deg, #1d1d1f 0%, #2a221f 50%, #3a241c 100%);
   color: #f5f2ec;
   border: 0;
@@ -4708,19 +4871,6 @@ body.recap-open { overflow: hidden; }
   font-size: 11px;
   opacity: 0.55;
 }
-.slide-share-slot {
-  margin-top: auto;
-  padding-top: 16px;
-  display: flex;
-  justify-content: center;
-  position: relative;
-  z-index: 4;
-}
-.share-slide-btn {
-  width: auto;
-  min-width: 70%;
-  margin-top: 0;
-}
 .slide-nav-hit {
   position: absolute;
   inset: 0;
@@ -4913,7 +5063,7 @@ body.recap-open { overflow: hidden; }
   opacity: 0.7;
 }
 .layout-hero .finale-bottom {
-  margin-top: 36px;
+  margin-top: auto;
   padding-top: 0;
 }
 .layout-hero .finale-goal {
@@ -4925,10 +5075,6 @@ body.recap-open { overflow: hidden; }
   font-weight: 600;
 }
 .layout-hero .goal-emoji { font-size: 22px; line-height: 1; }
-.layout-hero .slide-share-slot {
-  margin-top: auto;
-  padding-top: 18px;
-}
 .slide-finale-host {
   position: absolute;
   inset: 0;
@@ -4997,12 +5143,6 @@ body.recap-open { overflow: hidden; }
   top: 0;
   pointer-events: none;
   opacity: 1;
-}
-
-.month-recap-card .button.accent,
-.share-card .button.accent {
-  margin-top: 28px;
-  width: 100%;
 }
 
 /* Admin dashboard */
