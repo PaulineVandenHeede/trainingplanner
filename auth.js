@@ -383,13 +383,18 @@ async function loadProfile(userId) {
   const fallbackLang = typeof window.I18N?.normalizeLang === "function"
     ? window.I18N.normalizeLang(window.I18N.language || "en")
     : "en";
+  let storedStrength = "";
+  try {
+    const raw = localStorage.getItem(`strength-mode:${userId || "anon"}`);
+    if (raw === "bodyweight" || raw === "gym" || raw === "home") storedStrength = raw;
+  } catch { /* ignore */ }
   if (!userId) {
-    window.CURRENT_PROFILE = { username: "", units: fallbackUnits, language: fallbackLang };
+    window.CURRENT_PROFILE = { username: "", units: fallbackUnits, language: fallbackLang, strength_mode: storedStrength };
     return window.CURRENT_PROFILE;
   }
   const { data, error } = await sb.from("profiles").select("username,units,language").eq("user_id", userId).maybeSingle();
   if (error) {
-    window.CURRENT_PROFILE = { username: "", units: fallbackUnits, language: fallbackLang };
+    window.CURRENT_PROFILE = { username: "", units: fallbackUnits, language: fallbackLang, strength_mode: storedStrength };
   } else {
     const units = data?.units === "imperial" || data?.units === "metric"
       ? data.units
@@ -397,7 +402,7 @@ async function loadProfile(userId) {
     const language = typeof window.I18N?.normalizeLang === "function"
       ? window.I18N.normalizeLang(data?.language || fallbackLang)
       : fallbackLang;
-    window.CURRENT_PROFILE = { username: data?.username || "", units, language };
+    window.CURRENT_PROFILE = { username: data?.username || "", units, language, strength_mode: storedStrength };
     if (typeof window.setLanguage === "function") {
       window.setLanguage(language, { persist: true, silent: true });
       if (typeof window.applyDomI18n === "function") window.applyDomI18n();

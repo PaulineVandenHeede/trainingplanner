@@ -7,13 +7,14 @@ const GEAR_KINDS = {
   kettlebell: { title: "Kettlebells", add: "a kettlebell", hint: "e.g. 16 kg", picker: "Kettlebell", empty: "kettlebell", addLink: "a kettlebell", unit: null, group: "strength", hasWeight: true },
   dumbbells: { title: "Dumbbells", add: "dumbbells", hint: "e.g. pair weight", picker: "Dumbbells", empty: "dumbbells", addLink: "dumbbells", unit: null, group: "strength", hasWeight: true },
   barbell: { title: "Barbells", add: "a barbell", hint: "e.g. working weight", picker: "Barbell", empty: "barbell", addLink: "a barbell", unit: null, group: "strength", hasWeight: true },
-  bands: { title: "Bands", add: "bands", hint: "e.g. loop + long bands", picker: "Bands", empty: "bands", addLink: "bands", unit: null, group: "strength" },
+  bands: { title: "Bands", add: "bands", hint: "e.g. loop + long bands", picker: "Bands", empty: "bands", addLink: "bands", unit: null, group: "strength", hasWeight: true },
   pullup: { title: "Pull-up bars", add: "a pull-up bar", hint: "e.g. doorway pull-up bar", picker: "Pull-up bar", empty: "pull-up bar", addLink: "a pull-up bar", unit: null, group: "strength" },
   gym: { title: "Gym access", add: "gym access", hint: "e.g. Basic-Fit membership", picker: "Gym access", empty: "gym access", addLink: "gym access", unit: null, group: "strength" },
 };
 
 const ENDURANCE_GEAR_TYPES = Object.keys(GEAR_KINDS).filter((id) => GEAR_KINDS[id].group === "endurance");
 const STRENGTH_GEAR_TYPES = Object.keys(GEAR_KINDS).filter((id) => GEAR_KINDS[id].group === "strength");
+const HOME_STRENGTH_GEAR_TYPES = STRENGTH_GEAR_TYPES.filter((id) => id !== "gym");
 
 // Typical useful lifespan by shoe category (km). Midpoints of common manufacturer /
  // coach ranges: daily trainers ~500–800, tempo ~400–600, race/super ~200–400,
@@ -31,15 +32,41 @@ function activeStrengthGear(items = GEAR.items) {
   return (items || []).filter((g) => !g.retired && GEAR_KINDS[g.type]?.group === "strength");
 }
 
+function strengthModeStorageKey() {
+  return `strength-mode:${CURRENT_USER_ID || "anon"}`;
+}
+
+function normalizeStrengthMode(value) {
+  return value === "bodyweight" || value === "gym" || value === "home" ? value : "";
+}
+
+function readStoredStrengthMode() {
+  const fromProfile = normalizeStrengthMode(window.CURRENT_PROFILE?.strength_mode);
+  if (fromProfile) return fromProfile;
+  try {
+    return normalizeStrengthMode(localStorage.getItem(strengthModeStorageKey()));
+  } catch {
+    return "";
+  }
+}
+
+async function saveStrengthMode(mode) {
+  const next = normalizeStrengthMode(mode);
+  if (!next) return "";
+  window.CURRENT_PROFILE = { ...(window.CURRENT_PROFILE || {}), strength_mode: next };
+  try { localStorage.setItem(strengthModeStorageKey(), next); } catch { /* ignore */ }
+  const form = typeof document !== "undefined" ? document.querySelector(".setup-form") : null;
+  if (form) form.dataset.strengthMode = next;
+  return next;
+}
+
 function strengthAccessLevel(items = GEAR.items) {
   const form = typeof document !== "undefined" ? document.querySelector(".setup-form") : null;
-  const mode = form?.dataset.strengthMode || "";
+  const mode = normalizeStrengthMode(form?.dataset.strengthMode) || readStoredStrengthMode();
+  if (mode) return mode;
   const active = activeStrengthGear(items);
   const home = active.filter((g) => g.type !== "gym");
-  // Explicit setup choice wins — even before gear inventory is updated.
-  if (mode === "bodyweight") return "bodyweight";
-  if (mode === "gym") return "gym";
-  if (mode === "home") return home.length ? "home" : "bodyweight";
+  // Legacy fallback for users who only have gear inventory, no saved mode yet.
   if (active.some((g) => g.type === "gym")) return "gym";
   if (home.length) return "home";
   return "bodyweight";
@@ -52,25 +79,28 @@ function strengthAccessLabel(level = strengthAccessLevel()) {
 }
 
 function strengthGearAdvice() {
-  const level = strengthAccessLevel();
+  if (strengthAccessLevel() !== "home") return "";
   const active = activeStrengthGear().filter((g) => g.type !== "gym");
-  if (level === "gym") return "Strength sessions use your gym membership.";
-  if (level === "home") {
-    const names = active.map((g) => g.name).slice(0, 3).join(", ");
-    const more = active.length > 3 ? ` +${active.length - 3} more` : "";
-    return names ? `Uses your gear: ${names}${more}.` : "Add home gym gear to load sessions.";
-  }
-  return "";
+  if (!active.length) return "";
+  const names = active.map((g) => g.name).slice(0, 3).join(", ");
+  const more = active.length > 3 ? ` +${active.length - 3} more` : "";
+  return `Uses your gear: ${names}${more}.`;
 }
 
 function gearHasWeight(type) {
   return !!GEAR_KINDS[type]?.hasWeight;
 }
 
+function addableGearTypes() {
+  return Object.keys(GEAR_KINDS).filter((id) => id !== "gym");
+}
+
 window.activeStrengthGear = activeStrengthGear;
 window.strengthAccessLevel = strengthAccessLevel;
 window.strengthAccessLabel = strengthAccessLabel;
 window.strengthGearAdvice = strengthGearAdvice;
+window.saveStrengthMode = saveStrengthMode;
+window.readStoredStrengthMode = readStoredStrengthMode;
 
 async function loadGear() {
   if (!CURRENT_USER_ID) return { items: [], assignments: {} };
@@ -199,9 +229,8 @@ function gearDistance(item, acts = ACTS) {
 function gearUsageLabel(item) {
   const kind = GEAR_KINDS[item.type];
   if (kind?.group === "strength") {
-    const weight = item.weightKg ? fmtWeightWithUnit(item.weightKg) : "";
-    if (item.type === "gym") return "Full gym access for strength sessions";
-    return weight ? `${weight} · available for strength sessions` : "Available for strength sessions";
+    if (item.type === "gym") return "Full gym access";
+    return item.weightKg ? fmtWeightWithUnit(item.weightKg) : (kind.picker || "");
   }
   const dist = gearDistance(item);
   const count = ACTS.filter((a) => GEAR.assignments[a.datetime] === item.id).length;
@@ -241,16 +270,21 @@ function gearPicker(a) {
 }
 
 function gearRow(item) {
+  const note = String(item.note || "").trim();
+  const showNote = note && !/^home strength$/i.test(note);
+  const usage = gearUsageLabel(item);
+  const meta = [showNote ? note : "", usage].filter(Boolean).join(" · ");
   return `
     <li>
       <div class="gear-main">
         <strong>${esc(item.name)}</strong>
-        <span class="muted">${item.note ? `${esc(item.note)} · ` : ""}${gearUsageLabel(item)}</span>
+        ${meta ? `<span class="muted">${esc(meta)}</span>` : ""}
         ${shoeWearBar(item)}
       </div>
       <div class="gear-actions">
         <button class="button ghost small" type="button" data-action="edit-gear" data-id="${esc(item.id)}">Edit</button>
         <button class="button ghost small" type="button" data-action="toggle-retire" data-id="${esc(item.id)}">${item.retired ? "Unretire" : "Retire"}</button>
+        <button class="button ghost small" type="button" data-action="delete-gear" data-id="${esc(item.id)}">Remove</button>
       </div>
     </li>`;
 }
@@ -268,6 +302,35 @@ function gearGroup(type) {
         ${active.map(gearRow).join("")}
       </ul>
     </section>`;
+}
+
+function homeGymEquipmentMeta(item) {
+  const parts = [];
+  const kind = GEAR_KINDS[item.type];
+  if (kind?.picker) parts.push(kind.picker);
+  if (item.weightKg) parts.push(fmtWeightWithUnit(item.weightKg));
+  const note = String(item.note || "").trim();
+  if (note && !/^home strength$/i.test(note)) parts.push(note);
+  return parts.join(" · ");
+}
+
+function homeGymEquipmentRows() {
+  const active = GEAR.items.filter((g) => HOME_STRENGTH_GEAR_TYPES.includes(g.type) && !g.retired);
+  if (!active.length) return "";
+  return active.map((item) => {
+    const meta = homeGymEquipmentMeta(item);
+    return `
+    <li>
+      <div class="gear-main">
+        <strong>${esc(item.name)}</strong>
+        ${meta ? `<span class="muted">${esc(meta)}</span>` : ""}
+      </div>
+      <div class="gear-actions">
+        <button class="button ghost small" type="button" data-action="edit-gear" data-id="${esc(item.id)}">Edit</button>
+        <button class="button ghost small" type="button" data-action="delete-gear" data-id="${esc(item.id)}">Remove</button>
+      </div>
+    </li>`;
+  }).join("");
 }
 
 function retiredGearSection() {
@@ -294,6 +357,22 @@ function retiredGearSection() {
     </section>`;
 }
 
+function defaultGearName(type, weightKg = null) {
+  const label = GEAR_KINDS[type]?.picker || type;
+  const weight = weightKg ? fmtWeightWithUnit(weightKg) : "";
+  return weight ? `${label} (${weight})` : label;
+}
+
+function gearTypeOptionsHtml(selected = "shoes") {
+  const endurance = ENDURANCE_GEAR_TYPES
+    .map((id) => `<option value="${id}" ${id === selected ? "selected" : ""}>${GEAR_KINDS[id].picker}</option>`)
+    .join("");
+  const strength = HOME_STRENGTH_GEAR_TYPES
+    .map((id) => `<option value="${id}" ${id === selected ? "selected" : ""}>${GEAR_KINDS[id].picker}</option>`)
+    .join("");
+  return `<optgroup label="Endurance">${endurance}</optgroup><optgroup label="Home gym">${strength}</optgroup>`;
+}
+
 function syncGearNamePlaceholder(form) {
   const kind = GEAR_KINDS[form?.type?.value];
   const input = form?.querySelector("input[name=name]");
@@ -305,7 +384,10 @@ function syncGearNamePlaceholder(form) {
     }
   }
   const weightLabel = form?.querySelector("[data-weight-label]");
-  if (weightLabel) weightLabel.textContent = `Weight (${weightUnit()})`;
+  if (weightLabel) {
+    const label = form?.type?.value === "bands" ? "Resistance" : "Weight";
+    weightLabel.innerHTML = `${label} (${weightUnit()}) <span class="muted">(optional)</span>`;
+  }
   const maxLabel = form?.querySelector("[data-max-km-label]");
   if (maxLabel) maxLabel.textContent = `Lifespan target (${distUnit()})`;
 }
@@ -317,8 +399,21 @@ function syncGearWeightVisibility(form) {
   const show = gearHasWeight(form.type?.value);
   if (wrap) wrap.hidden = !show;
   if (input) {
-    input.required = !!show;
+    input.required = false;
     if (!show) input.value = "";
+  }
+}
+
+function syncGearNameVisibility(form) {
+  if (!form) return;
+  const type = form.type?.value;
+  const kind = GEAR_KINDS[type];
+  const wrap = form.querySelector(".gear-name-field");
+  const strength = kind?.group === "strength";
+  if (wrap) wrap.hidden = !!strength;
+  if (form.name) {
+    form.name.required = !strength;
+    if (strength && !form.dataset.id) form.name.value = "";
   }
 }
 
@@ -344,9 +439,18 @@ function applyShoeKindDefault(form) {
   if (form.max_km) form.max_km.value = displayDistValue(shoeMaxKmDefault(kind), 0);
 }
 
+function syncGearDialogFields(form) {
+  if (!form) return;
+  syncGearNamePlaceholder(form);
+  syncGearNameVisibility(form);
+  syncGearWeightVisibility(form);
+  syncShoeFieldsVisibility(form);
+}
+
 function syncGearFormMode(form, item = null) {
   if (!form) return;
-  const title = form.closest(".gear-add")?.querySelector(".gear-form-title");
+  const title = form.closest(".dialog-body")?.querySelector("h2")
+    || form.closest(".gear-add")?.querySelector(".gear-form-title");
   const type = form.type;
   const submit = form.querySelector("button[type=submit]");
   if (item) {
@@ -364,13 +468,11 @@ function syncGearFormMode(form, item = null) {
     if (title) title.textContent = "Add gear";
     if (type) type.disabled = false;
     form.reset();
-    if (submit) submit.textContent = "Save";
+    if (submit) submit.textContent = "Add";
   }
   const errorEl = form.querySelector(".form-error");
   if (errorEl) errorEl.textContent = "";
-  syncGearNamePlaceholder(form);
-  syncGearWeightVisibility(form);
-  syncShoeFieldsVisibility(form);
+  syncGearDialogFields(form);
   if (item && form.weight) form.weight.value = item.weightKg ? fmtWeight(item.weightKg) : "";
   if (item && item.type === "shoes") {
     if (form.shoe_kind) form.shoe_kind.value = item.shoeKind || "daily";
@@ -384,102 +486,46 @@ function syncGearFormMode(form, item = null) {
   }
 }
 
-function openGearForm(item = null, presetType = null) {
-  const wrap = document.querySelector(".gear-add");
-  const form = wrap?.querySelector(".gear-form");
-  if (!wrap || !form) return;
-  syncGearFormMode(form, item);
-  if (!item && presetType && GEAR_KINDS[presetType] && form.type) {
-    form.type.value = presetType;
-    syncGearNamePlaceholder(form);
-    syncGearWeightVisibility(form);
-    syncShoeFieldsVisibility(form);
-    if (presetType === "shoes") applyShoeKindDefault(form);
+function openGearDialog(opts = {}) {
+  const dialog = document.getElementById("day-dialog");
+  if (!dialog) return;
+  const item = opts.item || null;
+  let selected = item?.type;
+  if (!selected || !GEAR_KINDS[selected]) {
+    selected = addableGearTypes().includes(opts.type) ? opts.type : (opts.scope === "home" ? "kettlebell" : "shoes");
   }
-  wrap.hidden = false;
-  form.querySelector("input[name=name]")?.focus();
-  wrap.scrollIntoView({ block: "nearest" });
-}
-
-async function quickAddStrengthGear(type, opts = {}) {
-  if (!GEAR_KINDS[type] || GEAR_KINDS[type].group !== "strength") return;
-  const defaults = {
-    gym: { name: "Gym membership", note: "Full equipment access" },
-    kettlebell: { name: "Kettlebell", note: "Home strength" },
-    dumbbells: { name: "Dumbbells", note: "Home strength" },
-    barbell: { name: "Barbell", note: "Home strength" },
-    bands: { name: "Resistance bands", note: "Home strength" },
-    pullup: { name: "Pull-up bar", note: "Home strength" },
-  };
-  const existing = GEAR.items.find((g) => g.type === type && !g.retired);
-  if (existing && (type === "gym" || opts.insert)) {
-    toast(`${existing.name} is already in your kit.`);
-    return;
-  }
-  const insertNow = opts.insert === true || type === "gym" || !document.querySelector(".gear-add");
-  if (insertNow) {
-    const preset = defaults[type] || { name: GEAR_KINDS[type].picker, note: "" };
-    await apiRequest("POST", "/api/gear", {
-      type,
-      name: preset.name,
-      note: preset.note,
-    });
-    GEAR = await loadGear();
-    if (!opts.skipRender) render(true);
-    if (!opts.silent) {
-      toast(type === "gym"
-        ? "Gym membership added — strength sessions can use full gym equipment."
-        : `${preset.name} added for strength sessions.`);
-    }
-    return;
-  }
-  openGearForm(null, type);
-  const form = document.querySelector(".gear-form");
-  if (form && defaults[type] && !form.name.value) {
-    form.name.value = defaults[type].name;
-    if (form.note && !form.note.value) form.note.value = defaults[type].note;
-  }
-}
-window.quickAddStrengthGear = quickAddStrengthGear;
-
-function closeGearForm() {
-  const wrap = document.querySelector(".gear-add");
-  const form = wrap?.querySelector(".gear-form");
-  if (!wrap || !form) return;
-  wrap.hidden = true;
-  syncGearFormMode(form, null);
-}
-
-function gearAddForm() {
-  const endurance = ENDURANCE_GEAR_TYPES
-    .map((id) => `<option value="${id}">${GEAR_KINDS[id].picker}</option>`)
-    .join("");
-  const strength = STRENGTH_GEAR_TYPES
-    .map((id) => `<option value="${id}">${GEAR_KINDS[id].picker}</option>`)
-    .join("");
+  if (selected === "gym" && !item) selected = "kettlebell";
   const shoeKinds = Object.entries(SHOE_KINDS)
     .map(([id, meta]) => `<option value="${id}">${meta.label}</option>`)
     .join("");
-  return `
-    <section class="card gear-add" hidden>
-      <h2 class="gear-form-title">Add gear</h2>
-      <form class="gear-form">
+  const editing = !!item;
+  const typeOptions = selected === "gym"
+    ? `<option value="gym" selected>Gym access</option>${gearTypeOptionsHtml("shoes")}`
+    : gearTypeOptionsHtml(selected);
+  dialog.innerHTML = `
+    <div class="dialog-body">
+      <header class="dialog-head">
+        <div>
+          <div class="eyebrow">Gear</div>
+          <h2>${editing ? "Edit gear" : "Add gear"}</h2>
+        </div>
+        <button class="icon-button" type="button" data-action="close-dialog" aria-label="Close">✕</button>
+      </header>
+      ${editing ? `<p class="muted">Update this item in your kit.</p>` : ""}
+      <form class="gear-form gear-dialog-form">
         <label>Type
-          <select name="type">
-            <optgroup label="Endurance">${endurance}</optgroup>
-            <optgroup label="Strength">${strength}</optgroup>
-          </select>
+          <select name="type" ${editing ? "disabled" : ""}>${typeOptions}</select>
         </label>
-        <label class="grow">Name<input type="text" name="name" required maxlength="80" placeholder="${GEAR_KINDS.shoes.hint}" /></label>
+        <label class="gear-name-field">Name
+          <input type="text" name="name" maxlength="80" placeholder="${GEAR_KINDS.shoes.hint}" />
+        </label>
         <label class="gear-weight-field" hidden>
-          <span data-weight-label>Weight (${weightUnit()})</span>
+          <span data-weight-label>Weight (${weightUnit()}) <span class="muted">(optional)</span></span>
           <input type="number" name="weight" min="0.5" step="0.5" placeholder="${isImperial() ? "35" : "16"}" />
         </label>
-        <div class="gear-shoe-fields full" hidden>
+        <div class="gear-shoe-fields" hidden>
           <label>Shoe type
-            <select name="shoe_kind">
-              ${shoeKinds}
-            </select>
+            <select name="shoe_kind">${shoeKinds}</select>
           </label>
           <label>
             <span data-max-km-label>Lifespan target (${distUnit()})</span>
@@ -491,58 +537,79 @@ function gearAddForm() {
             <span>Notify me when this pair is near or past its lifespan</span>
           </label>
         </div>
-        <label class="full">Note <span class="muted">(optional)</span><input type="text" name="note" maxlength="140" placeholder="e.g. daily trainer, race pair" /></label>
+        <label class="full">Note <span class="muted">(optional)</span>
+          <input type="text" name="note" maxlength="140" placeholder="e.g. daily trainer, adjustable" />
+        </label>
         <div class="form-actions">
           <span class="form-error"></span>
-          <button class="button ghost" type="button" data-action="toggle-gear-form">Cancel</button>
-          <button class="button" type="submit">Save</button>
+          <button class="button ghost" type="button" data-action="close-dialog">${editing ? "Cancel" : "Done"}</button>
+          <button class="button" type="submit">${editing ? "Save changes" : "Add"}</button>
         </div>
       </form>
-    </section>`;
+    </div>`;
+  const form = dialog.querySelector(".gear-form");
+  syncGearFormMode(form, item);
+  if (!item && form?.type) {
+    form.type.value = selected;
+    syncGearDialogFields(form);
+    if (selected === "shoes") applyShoeKindDefault(form);
+  }
+  if (!dialog.open) dialog.showModal();
+  const focusSel = GEAR_KINDS[selected]?.group === "strength"
+    ? (gearHasWeight(selected) ? "input[name=weight]" : "select[name=type]")
+    : "input[name=name]";
+  form?.querySelector(focusSel)?.focus();
 }
+window.openGearDialog = openGearDialog;
+window.openGearForm = (item = null, presetType = null) => openGearDialog({ item, type: presetType });
+window.openHomeGymEquipmentDialog = (opts = {}) => openGearDialog({ ...opts, scope: "home", type: opts.type || "kettlebell" });
+window.defaultHomeGearName = defaultGearName;
+window.defaultGearName = defaultGearName;
+window.syncGearDialogFields = syncGearDialogFields;
 
-function strengthGearQuickAdd() {
+function strengthModeSection() {
   const level = strengthAccessLevel();
-  const chips = [
+  const options = [
+    ["bodyweight", "Bodyweight"],
+    ["home", "Home gym"],
     ["gym", "Gym membership"],
-    ["kettlebell", "Kettlebell"],
-    ["dumbbells", "Dumbbells"],
-    ["bands", "Bands"],
-    ["pullup", "Pull-up bar"],
-    ["barbell", "Barbell"],
-  ].map(([type, label]) => {
-    const owned = GEAR.items.some((g) => g.type === type && !g.retired);
-    return `<button class="choice-btn${owned ? " is-on" : ""}" type="button" data-action="quick-gear" data-type="${type}" ${owned && type === "gym" ? "disabled" : ""}>${owned && type === "gym" ? "Gym added" : `+ ${label}`}</button>`;
-  }).join("");
+  ].map(([mode, label]) => (
+    `<option value="${mode}" ${level === mode ? "selected" : ""}>${label}</option>`
+  )).join("");
+  const advice = strengthGearAdvice();
+  const homeRows = level === "home" ? homeGymEquipmentRows() : "";
+  const homeBlock = level === "home"
+    ? (homeRows
+      ? `<ul class="gear-list">${homeRows}</ul>`
+      : `<p class="muted small-text">No home equipment yet. Use Add gear to log kit.</p>`)
+    : "";
   return `
     <section class="card gear-strength">
       <div class="eyebrow">${tt("gear.strengthEyebrow")}</div>
-      <h2>${tt("gear.strengthTitle")}</h2>
-      <p class="muted">${tt("gear.strengthLead")}</p>
-      <p class="gear-access-pill"><span class="eyebrow">${tt("gear.current")}</span> ${esc(strengthAccessLabel(level))}</p>
-      <p class="setup-hint">${esc(strengthGearAdvice())}</p>
-      <div class="choice-row gear-quick">${chips}</div>
+      <label class="strength-mode-label">
+        <span class="visually-hidden">Strength setup</span>
+        <select class="strength-mode-select" name="strength_mode" data-action="set-strength-mode" aria-label="Strength setup">${options}</select>
+      </label>
+      ${advice ? `<p class="setup-hint">${esc(advice)}</p>` : ""}
+      ${homeBlock}
     </section>`;
 }
 
 function renderGear() {
   const endurance = ENDURANCE_GEAR_TYPES.map(gearGroup).join("");
-  const strength = STRENGTH_GEAR_TYPES.map(gearGroup).join("");
-  const hasActive = GEAR.items.some((g) => !g.retired);
+  const hasHome = GEAR.items.some((g) => HOME_STRENGTH_GEAR_TYPES.includes(g.type) && !g.retired);
+  const hasActive = GEAR.items.some((g) => !g.retired && g.type !== "gym");
   return `
     <section class="hero compact">
       <div>
         <div class="eyebrow">${tt("gear.inventory")}</div>
         <h1>${tt("gear.title")}</h1>
-        <p class="muted">${tt("gear.lead")}</p>
       </div>
-      <button class="button" type="button" data-action="toggle-gear-form">${tt("gear.add")}</button>
+      <button class="button" type="button" data-action="add-gear">${tt("gear.add")}</button>
     </section>
-    ${gearAddForm()}
     ${shoeWearBanner()}
-    ${strengthGearQuickAdd()}
-    ${strength}
-    ${endurance || (!hasActive ? `<section class="card"><p class="muted">${tt("gear.noEndurance")}</p></section>` : "")}
+    ${strengthModeSection()}
+    ${endurance || (!hasActive && !hasHome ? `<section class="card"><p class="muted">${tt("gear.noEndurance")}</p></section>` : "")}
     ${retiredGearSection()}`;
 }
 

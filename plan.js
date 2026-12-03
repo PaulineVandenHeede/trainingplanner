@@ -159,7 +159,7 @@ function prepareSetupShell({ path = "/setup", hideNav = true } = {}) {
   }
   const header = document.getElementById("app-header");
   if (header) header.hidden = false;
-  document.querySelectorAll(".topbar [data-route], .import-btn, .sync-btn").forEach((el) => {
+  document.querySelectorAll(".topbar [data-route], .sync-btn").forEach((el) => {
     el.hidden = hideNav;
   });
   const app = document.getElementById("app");
@@ -2106,6 +2106,13 @@ function updateTrainingAdvice() {
 function currentStrengthMode(form) {
   const mode = form?.dataset?.strengthMode || "";
   if (mode === "bodyweight" || mode === "gym" || mode === "home") return mode;
+  if (typeof window.readStoredStrengthMode === "function") {
+    const stored = window.readStoredStrengthMode();
+    if (stored) {
+      if (form) form.dataset.strengthMode = stored;
+      return stored;
+    }
+  }
   return typeof window.strengthAccessLevel === "function" ? window.strengthAccessLevel() : "bodyweight";
 }
 
@@ -2129,68 +2136,28 @@ function paintStrengthGearBox(form) {
     <button class="choice-btn${selected === "bodyweight" ? " active" : ""}" type="button" data-action="setup-strength-mode" data-mode="bodyweight">Bodyweight</button>
     <button class="choice-btn${selected === "gym" ? " active" : ""}" type="button" data-action="setup-strength-mode" data-mode="gym">Gym membership</button>
     <button class="choice-btn${selected === "home" ? " active" : ""}" type="button" data-action="setup-strength-mode" data-mode="home">Home gym</button>
-    ${selected === "home" ? `<button class="choice-btn" type="button" data-action="setup-manage-strength-gear">Manage gear</button>` : ""}`;
+    ${selected === "home" ? `<a class="choice-btn" href="/gear">Open gear</a>` : ""}`;
 }
 
-/** Switch bodyweight / gym / home gym. Preference updates immediately; gear add is best-effort. */
+/** Switch bodyweight / gym / home gym. Preference only — inventory is optional for home gym. */
 function pickStrengthMode(form, mode) {
   if (!form || !["bodyweight", "gym", "home"].includes(mode)) return;
   form.dataset.strengthMode = mode;
   paintStrengthGearBox(form);
   saveSetupDraft(form);
-  if (mode === "home") {
-    openSetupStrengthGearDialog();
-    return;
-  }
-  if (mode === "gym" && typeof window.quickAddStrengthGear === "function") {
-    window.quickAddStrengthGear("gym", { insert: true, skipRender: true, silent: true }).then(() => {
-      paintStrengthGearBox(form);
-    }).catch(() => {
-      // Preference already saved — gear inventory can be updated later.
-    });
+  if (typeof window.saveStrengthMode === "function") {
+    window.saveStrengthMode(mode).catch(() => {});
   }
 }
 
 function openSetupStrengthGearDialog() {
-  const dialog = document.getElementById("day-dialog");
-  if (!dialog) return;
-  const active = typeof window.activeStrengthGear === "function"
-    ? window.activeStrengthGear().filter((g) => g.type !== "gym")
-    : [];
-  const kinds = ["kettlebell", "dumbbells", "bands", "pullup", "barbell"];
-  const labels = {
-    kettlebell: "Kettlebell",
-    dumbbells: "Dumbbells",
-    bands: "Bands",
-    pullup: "Pull-up bar",
-    barbell: "Barbell",
-  };
-  const owned = new Set(active.map((g) => g.type));
-  const list = active.length
-    ? `<ul class="gear-list">${active.map((g) => `<li><strong>${escAttr(g.name)}</strong><span class="muted">${escAttr(g.note || labels[g.type] || g.type)}</span></li>`).join("")}</ul>`
-    : `<p class="muted">No home gym gear yet. Add what you train with.</p>`;
-  const chips = kinds.map((type) => {
-    const has = owned.has(type);
-    return `<button class="choice-btn${has ? " is-on" : ""}" type="button" data-action="setup-quick-gear" data-type="${type}">${has ? "✓ " : "+ "}${labels[type]}</button>`;
-  }).join("");
-  dialog.innerHTML = `
-    <div class="dialog-body">
-      <header class="dialog-head">
-        <div>
-          <div class="eyebrow">Strength</div>
-          <h2>Home gym gear</h2>
-        </div>
-        <button class="icon-button" type="button" data-action="close-dialog" aria-label="Close">✕</button>
-      </header>
-      <p class="muted">Home gym sessions use the strength gear in your inventory.</p>
-      ${list}
-      <div class="choice-row gear-quick" style="margin-top:12px">${chips}</div>
-      <div class="form-actions" style="margin-top:16px">
-        <a class="button ghost" href="/gear">Open full gear page</a>
-        <button class="button" type="button" data-action="close-dialog">Done</button>
-      </div>
-    </div>`;
-  if (!dialog.open) dialog.showModal();
+  if (typeof window.openGearDialog === "function") {
+    window.openGearDialog({ scope: "home", type: "kettlebell" });
+    return;
+  }
+  if (typeof window.openHomeGymEquipmentDialog === "function") {
+    window.openHomeGymEquipmentDialog();
+  }
 }
 
 function paintTimeTargets(form) {
@@ -2425,8 +2392,6 @@ function showAppChrome() {
     ) el.hidden = false;
     else el.hidden = !hasPlan;
   });
-  const importBtn = document.querySelector(".import-btn");
-  if (importBtn) importBtn.hidden = false;
   const syncBtn = document.querySelector(".sync-btn");
   if (syncBtn) syncBtn.hidden = false;
 }
@@ -3483,24 +3448,6 @@ document.addEventListener("click", (e) => {
     e.preventDefault();
     e.stopPropagation();
     openSetupStrengthGearDialog();
-    return;
-  }
-  const setupGearBtn = e.target.closest("[data-action=setup-quick-gear]");
-  if (setupGearBtn) {
-    e.preventDefault();
-    const type = setupGearBtn.getAttribute("data-type");
-    if (typeof window.quickAddStrengthGear !== "function") return;
-    const setupForm = form || document.querySelector(".setup-form");
-    if (setupForm) setupForm.dataset.strengthMode = "home";
-    setupGearBtn.disabled = true;
-    window.quickAddStrengthGear(type, { insert: true, skipRender: true }).then(() => {
-      paintStrengthGearBox(setupForm);
-      if (document.getElementById("day-dialog")?.open) openSetupStrengthGearDialog();
-    }).catch((err) => {
-      if (typeof window.toast === "function") window.toast(err.message || "Could not add gear.", true);
-    }).finally(() => {
-      setupGearBtn.disabled = false;
-    });
     return;
   }
   const addDisc = e.target.closest("[data-add-discipline]");

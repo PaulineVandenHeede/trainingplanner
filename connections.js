@@ -792,6 +792,5 @@ function renderConnections() {
       </div>
     </section>
     ${renderGarminConnectionCard()}
-    ${renderStravaConnectionCard()}
-    <p class="footnote">${tt("conn.csvFootnote")}</p>`;
+    ${renderStravaConnectionCard()}`;
 }

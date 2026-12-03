@@ -684,27 +684,6 @@ const weekStart = (wk) => addDays(START, (wk - 1) * 7);
 const weekOf = (date) => Math.floor(daysBetween(START, date) / 7) + 1;
 const phaseOf = (wk) => PHASES.find((p) => wk >= p.from && wk <= p.to) || PHASES[0] || { name: "", focus: "" };
 
-// ---------- Activities CSV ----------
-
-function parseCSV(text) {
-  const rows = [];
-  let row = [], field = "", quoted = false;
-  for (let i = 0; i < text.length; i++) {
-    const c = text[i];
-    if (quoted) {
-      if (c === '"') {
-        if (text[i + 1] === '"') { field += '"'; i++; } else quoted = false;
-      } else field += c;
-    } else if (c === '"') quoted = true;
-    else if (c === ",") { row.push(field); field = ""; }
-    else if (c === "\n") { row.push(field); rows.push(row); row = []; field = ""; }
-    else if (c !== "\r") field += c;
-  }
-  if (field || row.length) { row.push(field); rows.push(row); }
-  const [header, ...body] = rows;
-  return body.filter((r) => r.length > 1).map((r) => Object.fromEntries(header.map((h, i) => [h, r[i]])));
-}
-
 function categorize(type) {
   const t = String(type || "").toLowerCase();
   if (t.includes("run")) return "run";
@@ -764,36 +743,6 @@ function mapDbActivity(row) {
   if (!raw.Date) raw.Date = formatStarted(row.started_at);
   if (!raw["Activity Type"]) raw["Activity Type"] = row.activity_type;
   return mapCsvRows([raw])[0] || null;
-}
-
-function csvToDbRow(r, userId) {
-  const type = String(r["Activity Type"] || "").trim();
-  const started = String(r.Date || "").trim();
-  if (!type || !started) return null;
-  const dist = parseFloat(String(r.Distance || "").replace(/,/g, ""));
-  const avgHr = parseInt(String(r["Avg HR"] || "").replace(/,/g, ""), 10);
-  const maxHr = parseInt(String(r["Max HR"] || "").replace(/,/g, ""), 10);
-  return {
-    user_id: userId,
-    activity_type: type,
-    started_at: started,
-    title: r.Title && r.Title !== "--" ? r.Title : null,
-    distance: Number.isFinite(dist) ? dist : null,
-    duration: r.Time && r.Time !== "--" ? r.Time : null,
-    avg_hr: Number.isFinite(avgHr) ? avgHr : null,
-    max_hr: Number.isFinite(maxHr) ? maxHr : null,
-    avg_pace: r["Avg Pace"] && r["Avg Pace"] !== "--" ? r["Avg Pace"] : null,
-    raw: {
-      "Activity Type": type,
-      Date: started,
-      Title: r.Title && r.Title !== "--" ? r.Title : "",
-      Distance: r.Distance || "",
-      Time: r.Time || "",
-      "Avg HR": r["Avg HR"] || "",
-      "Max HR": r["Max HR"] || "",
-      "Avg Pace": r["Avg Pace"] || "",
-    },
-  };
 }
 
 function skipActsKey() {
@@ -5752,41 +5701,6 @@ function toast(message, isError = false) {
   el._t = setTimeout(() => (el.className = ""), 4500);
 }
 
-async function importCSV(file) {
-  const onSetup = currentRoute() === "setup" || !!document.querySelector(".setup-form");
-  try {
-    if (!CURRENT_USER_ID) throw new Error("Sign in required");
-    const incoming = parseCSV(await file.text());
-    const rows = incoming.map((r) => csvToDbRow(r, CURRENT_USER_ID)).filter(Boolean);
-    if (!rows.length) throw new Error("This doesn't look like a Garmin Connect Activities export (missing 'Activity Type' or 'Date' columns).");
-    const known = new Set(ACTS.map((a) => a.datetime));
-    const added = rows.filter((r) => !known.has(r.started_at)).length;
-    const updated = rows.length - added;
-    const { error } = await sb.from("activities").upsert(rows, { onConflict: "user_id,activity_type,started_at" });
-    if (error) throw error;
-    ACTS = await loadActivities();
-    window._setupActs = ACTS;
-    try { if (typeof window.refreshFitnessPaces === "function") await window.refreshFitnessPaces(ACTS); } catch {}
-    try { CHANGES = await loadChanges(); } catch {}
-    try { if (hasPlan()) await queueWeekAdaptations(today()); } catch {}
-    if (onSetup) {
-      const setupForm = document.querySelector(".setup-form");
-      if (setupForm && typeof window.fillWeeklyFromSynced === "function") {
-        window.fillWeeklyFromSynced(setupForm, { force: true });
-      }
-      if (typeof window.paintSetupConnect === "function" && document.getElementById("setup-connect-body")) {
-        window.paintSetupConnect();
-      }
-    } else {
-      render(true);
-    }
-    const latest = ACTS.map((a) => a.date).sort().at(-1);
-    toast(added ? `Imported ${added} new activit${added === 1 ? "y" : "ies"} (${updated} already known).${latest ? ` Latest: ${short(parseDate(latest))}.` : ""}` : `No new activities: all ${updated} were already imported.`);
-  } catch (err) {
-    toast(err.message || "Could not import that CSV.", true);
-  }
-}
-
 async function refreshState(reopen) {
   [BUSY, CHANGES, GEAR] = await Promise.all([loadBusy(), loadChanges(), loadGear()]);
   render(true);
@@ -6542,9 +6456,9 @@ async function cloudRequest(method, url, body) {
       if (!type) throw new Error("Pick a gear type");
       if (!name) throw new Error("Name is required");
       let weightKg = null;
-      if (gearHasWeight(type)) {
-        weightKg = body.weightKg != null ? Number(body.weightKg) : null;
-        if (!(weightKg > 0)) throw new Error(`Enter a weight in ${weightUnit()}.`);
+      if (gearHasWeight(type) && body.weightKg != null && body.weightKg !== "") {
+        weightKg = Number(body.weightKg);
+        if (!(weightKg > 0)) throw new Error(`Enter a valid weight in ${weightUnit()}, or leave it blank.`);
       }
       let shoeKind = null;
       let maxKm = null;
@@ -6579,9 +6493,13 @@ async function cloudRequest(method, url, body) {
       if (body.note != null) patch.note = String(body.note).trim().slice(0, 140);
       if (body.weightKg !== undefined) {
         if (existing && gearHasWeight(existing.type)) {
-          const weightKg = body.weightKg == null || body.weightKg === "" ? null : Number(body.weightKg);
-          if (!(weightKg > 0)) throw new Error(`Enter a weight in ${weightUnit()}.`);
-          patch.weight_kg = weightKg;
+          if (body.weightKg == null || body.weightKg === "") {
+            patch.weight_kg = null;
+          } else {
+            const weightKg = Number(body.weightKg);
+            if (!(weightKg > 0)) throw new Error(`Enter a valid weight in ${weightUnit()}, or leave it blank.`);
+            patch.weight_kg = weightKg;
+          }
         }
       }
       if (existing?.type === "shoes") {
@@ -6600,6 +6518,14 @@ async function cloudRequest(method, url, body) {
       if (error) throw error;
       if (!data) throw new Error("Gear not found");
       return mapGearRow(data);
+    }
+    if (method === "DELETE" && id) {
+      const { error: assignErr } = await sb.from("activity_gear").delete().eq("user_id", uid).eq("gear_id", id);
+      if (assignErr) throw assignErr;
+      const { data, error } = await sb.from("gear").delete().eq("user_id", uid).eq("id", id).select("id").maybeSingle();
+      if (error) throw error;
+      if (!data) throw new Error("Gear not found");
+      return { ok: true };
     }
   }
   if (url.match(/^\/api\/activity-gear$/)) {
@@ -7041,12 +6967,6 @@ document.addEventListener("click", async (e) => {
       return;
     }
     openDay(btn.dataset.date);
-    return;
-  }
-  if (btn.dataset.action === "import") {
-    closeAccountMenu();
-    closeNavMoreMenu();
-    document.getElementById("csv-input")?.click();
     return;
   }
   if (btn.dataset.action === "nav-sync") {
@@ -7634,24 +7554,15 @@ document.addEventListener("click", async (e) => {
     }
     return;
   }
-  if (btn.dataset.action === "toggle-gear-form") {
-    const wrap = document.querySelector(".gear-add");
-    if (!wrap) return;
-    if (wrap.hidden) openGearForm();
-    else closeGearForm();
-  }
-  if (btn.dataset.action === "quick-gear") {
-    try {
-      await quickAddStrengthGear(btn.dataset.type);
-    } catch (err) {
-      toast(err.message || "Could not add gear.", true);
-    }
+  if (btn.dataset.action === "add-gear" || btn.dataset.action === "toggle-gear-form") {
+    if (typeof openGearDialog === "function") openGearDialog();
     return;
   }
   if (btn.dataset.action === "edit-gear") {
     const item = GEAR.items.find((g) => g.id === btn.dataset.id);
     if (!item) return;
-    openGearForm(item);
+    if (typeof openGearDialog === "function") openGearDialog({ item });
+    else openGearForm(item);
   }
   if (btn.dataset.action === "toggle-retire") {
     const item = GEAR.items.find((g) => g.id === btn.dataset.id);
@@ -7663,6 +7574,19 @@ document.addEventListener("click", async (e) => {
       toast(item.retired ? `${item.name} is active again.` : `${item.name} retired.`);
     } catch (err) {
       toast(err.message, true);
+    }
+  }
+  if (btn.dataset.action === "delete-gear") {
+    const item = GEAR.items.find((g) => g.id === btn.dataset.id);
+    if (!item) return;
+    if (!confirm(`Remove ${item.name} from your kit?`)) return;
+    try {
+      await apiRequest("DELETE", `/api/gear/${encodeURIComponent(item.id)}`);
+      GEAR = await loadGear();
+      render(true);
+      toast(`${item.name} removed.`);
+    } catch (err) {
+      toast(err.message || "Could not remove gear.", true);
     }
   }
   if (btn.dataset.action === "delete-activity") {
@@ -7924,20 +7848,37 @@ document.addEventListener("submit", async (e) => {
   if (gearForm) {
     e.preventDefault();
     const errorEl = gearForm.querySelector(".form-error");
-    errorEl.textContent = "";
+    if (errorEl) errorEl.textContent = "";
     const id = gearForm.dataset.id;
-    const name = gearForm.name.value;
-    const note = gearForm.note?.value || "";
+    const note = gearForm.note?.value?.trim() || "";
     const type = gearForm.type?.value;
     const existing = id ? GEAR.items.find((g) => g.id === id) : null;
     const effectiveType = existing?.type || type;
+    if (!GEAR_KINDS[effectiveType] || (!id && effectiveType === "gym")) {
+      if (errorEl) errorEl.textContent = "Choose a gear type.";
+      return;
+    }
     let weightKg = null;
-    if (gearHasWeight(effectiveType)) {
-      weightKg = parseWeightInput(gearForm.weight?.value);
+    if (gearHasWeight(effectiveType) && String(gearForm.weight?.value || "").trim()) {
+      weightKg = parseWeightInput(gearForm.weight.value);
       if (!(weightKg > 0)) {
-        errorEl.textContent = `Enter a weight in ${weightUnit()}.`;
+        if (errorEl) errorEl.textContent = `Enter a valid weight in ${weightUnit()}, or leave it blank.`;
         return;
       }
+    }
+    const strength = GEAR_KINDS[effectiveType]?.group === "strength" && effectiveType !== "gym";
+    let name = gearForm.name?.value?.trim() || "";
+    if (strength && !id) {
+      name = typeof defaultGearName === "function"
+        ? defaultGearName(effectiveType, weightKg)
+        : (typeof defaultHomeGearName === "function" ? defaultHomeGearName(effectiveType, weightKg) : GEAR_KINDS[effectiveType].picker);
+    } else if (strength && id && !name) {
+      name = typeof defaultGearName === "function"
+        ? defaultGearName(effectiveType, weightKg)
+        : GEAR_KINDS[effectiveType].picker;
+    } else if (!name) {
+      if (errorEl) errorEl.textContent = "Name is required.";
+      return;
     }
     let shoeKind;
     let maxKm;
@@ -7946,28 +7887,32 @@ document.addEventListener("submit", async (e) => {
       shoeKind = SHOE_KINDS[gearForm.shoe_kind?.value] ? gearForm.shoe_kind.value : "daily";
       maxKm = parseDistInput(gearForm.max_km?.value);
       if (!(maxKm > 0)) {
-        errorEl.textContent = `Enter a lifespan target in ${distUnit()}.`;
+        if (errorEl) errorEl.textContent = `Enter a lifespan target in ${distUnit()}.`;
         return;
       }
       notifyWear = !!gearForm.notify_wear?.checked;
     }
     const submit = gearForm.querySelector("button[type=submit]");
     if (submit) submit.disabled = true;
+    const inDialog = !!gearForm.closest("#day-dialog");
     try {
       const payload = { name, note, weightKg, shoeKind, maxKm, notifyWear };
       if (id) {
         await apiRequest("POST", `/api/gear/${encodeURIComponent(id)}`, payload);
         GEAR = await loadGear();
         render(true);
+        if (inDialog) document.getElementById("day-dialog")?.close();
         toast("Gear updated.");
       } else {
-        await apiRequest("POST", "/api/gear", { type, ...payload });
+        await apiRequest("POST", "/api/gear", { type: effectiveType, ...payload });
         GEAR = await loadGear();
         render(true);
-        toast("Gear added.");
+        if (inDialog) document.getElementById("day-dialog")?.close();
+        toast(`${name} added.`);
       }
     } catch (err) {
-      errorEl.textContent = err.message;
+      if (errorEl) errorEl.textContent = err.message || "Could not save gear.";
+      else toast(err.message || "Could not save gear.", true);
     } finally {
       if (submit) submit.disabled = false;
     }
@@ -8188,6 +8133,19 @@ document.addEventListener("change", async (e) => {
     return;
   }
 
+  const strengthMode = e.target.closest("[data-action=set-strength-mode]");
+  if (strengthMode) {
+    const mode = strengthMode.value || strengthMode.dataset.mode;
+    if (!mode || typeof saveStrengthMode !== "function") return;
+    try {
+      await saveStrengthMode(mode);
+      render(true);
+    } catch (err) {
+      toast(err.message || "Could not save strength mode.", true);
+    }
+    return;
+  }
+
   const legRest = e.target.closest("[data-action=leg-rest]");
   if (legRest) {
     const form = legRest.closest(".event-form, .setup-form");
@@ -8298,9 +8256,12 @@ document.addEventListener("change", async (e) => {
   }
   const gearType = e.target.closest(".gear-form [name=type]");
   if (gearType) {
-    syncGearNamePlaceholder(gearType.form);
-    syncGearWeightVisibility(gearType.form);
-    syncShoeFieldsVisibility(gearType.form);
+    if (typeof syncGearDialogFields === "function") syncGearDialogFields(gearType.form);
+    else {
+      syncGearNamePlaceholder(gearType.form);
+      syncGearWeightVisibility(gearType.form);
+      syncShoeFieldsVisibility(gearType.form);
+    }
     if (gearType.value === "shoes") applyShoeKindDefault(gearType.form);
     return;
   }
@@ -8414,12 +8375,6 @@ window.addEventListener("popstate", () => {
   }
   render();
 });
-document.getElementById("csv-input").addEventListener("change", (e) => {
-  const file = e.target.files[0];
-  if (file) importCSV(file);
-  e.target.value = "";
-});
-
 let APP_READY = false;
 let APP_BOOTING = null;
 let APP_BOOT_GEN = 0;
