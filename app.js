@@ -39,6 +39,36 @@ function plannedSportCats(kind) {
   return KIND_MATCH[kind] || [];
 }
 
+/** Disciplines that count toward the current plan's goal event. */
+function planGoalSports(plan = window.CURRENT_PLAN) {
+  const sport = String(plan?.sport || "run").toLowerCase();
+  if (sport === "triathlon") return ["run", "bike", "swim"];
+  if (sport === "duathlon") return ["run", "bike"];
+  if (sport === "aquathlon") return ["run", "swim"];
+  if (sport === "bike") return ["bike"];
+  if (sport === "swim") return ["swim"];
+  if (sport === "walk") return ["walk", "run"];
+  if (sport === "ski") return ["ski"];
+  return ["run"];
+}
+
+/** True when a planned session matters for the goal event (missed / key tracking). */
+function sessionMattersForEvent(kind, label = "", plan = window.CURRENT_PLAN) {
+  const cats = plannedSportCats(kind);
+  if (!cats.length) return false;
+  const wanted = planGoalSports(plan);
+  if (kind === "brick") return wanted.includes("bike") && wanted.includes("run");
+  // Filler days shouldn't ding a race plan unless that sport is the goal.
+  if (kind === "walk" || kind === "ebike" || kind === "walkswim") {
+    if (kind === "walkswim") return wanted.includes("swim");
+    if (kind === "ebike") return wanted.includes("bike");
+    return wanted.includes("walk");
+  }
+  return cats.some((c) => wanted.includes(c));
+}
+window.planGoalSports = planGoalSports;
+window.sessionMattersForEvent = sessionMattersForEvent;
+
 function parsePlannedDistance(plan) {
   if (!plan) return null;
   const cat = plannedLogSport(plan);
@@ -1792,6 +1822,7 @@ function eventDetailBlock(ev, ds) {
       ${notes}
       ${guideBlock(guide)}
       <div class="event-day-actions">
+        <button class="button ghost small" type="button" data-action="event-ics" data-id="${esc(ev.id)}">${tt("events.calendar")}</button>
         <button class="button ghost small" type="button" data-action="edit-event" data-id="${esc(ev.id)}">Edit on Events</button>
         <button class="button ghost small" type="button" data-action="delete-event" data-id="${esc(ev.id)}">${ownsEvent(ev) ? "Remove" : "Remove from agenda"}</button>
       </div>
@@ -2912,6 +2943,62 @@ function upcomingEventsList(now, acts = ACTS) {
   return EVENTS.filter((e) => !eventIsPast(e, now, acts));
 }
 
+function icsEscape(text) {
+  return String(text || "")
+    .replace(/\\/g, "\\\\")
+    .replace(/\n/g, "\\n")
+    .replace(/,/g, "\\,")
+    .replace(/;/g, "\\;");
+}
+
+function downloadEventIcs(ev) {
+  const start = eventDay(ev);
+  if (!start) throw new Error(tt("events.calendarFail"));
+  const endInclusive = typeof window.eventEndYmd === "function" ? window.eventEndYmd(ev) : start;
+  const startDay = start.replace(/-/g, "");
+  const endDay = ymd(addDays(parseDate(endInclusive), 1)).replace(/-/g, "");
+  const stamp = new Date().toISOString().replace(/[-:]/g, "").replace(/\.\d{3}/, "");
+  const title = ev.name || "Event";
+  const multi = endInclusive && endInclusive !== start;
+  const dist = multi && typeof window.eventRangeSummary === "function"
+    ? window.eventRangeSummary(ev)
+    : (typeof fmtDistWithUnit === "function" ? fmtDistWithUnit(ev.km) : "");
+  const desc = [
+    dist,
+    ev.kind && ev.kind !== "race" ? ev.kind : "",
+    ev.event_note || "",
+    ev.note || "",
+    "Training Pal",
+  ].filter(Boolean).join("\n");
+  const uid = `event-${String(ev.id || startDay).replace(/[^a-zA-Z0-9_-]/g, "")}@training-pal`;
+  const ics = [
+    "BEGIN:VCALENDAR",
+    "VERSION:2.0",
+    "PRODID:-//Training Pal//EN",
+    "CALSCALE:GREGORIAN",
+    "METHOD:PUBLISH",
+    "BEGIN:VEVENT",
+    `UID:${uid}`,
+    `DTSTAMP:${stamp}`,
+    `DTSTART;VALUE=DATE:${startDay}`,
+    `DTEND;VALUE=DATE:${endDay}`,
+    `SUMMARY:${icsEscape(title)}`,
+    ev.location ? `LOCATION:${icsEscape(ev.location)}` : "",
+    `DESCRIPTION:${icsEscape(desc)}`,
+    "END:VEVENT",
+    "END:VCALENDAR",
+  ].filter(Boolean).join("\r\n");
+  const blob = new Blob([ics], { type: "text/calendar;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `training-pal-event-${start}.ics`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 function eventListItem(e, now, { past = false } = {}) {
   const ds = eventDay(e);
   const d = parseDate(ds);
@@ -2943,13 +3030,14 @@ function eventListItem(e, now, { past = false } = {}) {
       </span>
       <span class="day-open" aria-hidden="true">›</span>
     </button>`;
-  const actionBtns = (cls, dangerExtra = "") => `
+  const actionBtns = (cls, extras = {}) => `
+    <button class="${cls}${extras.cal || ""}" type="button" data-action="event-ics" data-id="${esc(e.id)}">${tt("events.calendar")}</button>
     <button class="${cls}" type="button" data-action="edit-event" data-id="${esc(e.id)}">${tt("events.edit")}</button>
-    <button class="${cls}${dangerExtra}" type="button" data-action="delete-event" data-id="${esc(e.id)}">${tt("events.remove")}</button>`;
+    <button class="${cls}${extras.danger || ""}" type="button" data-action="delete-event" data-id="${esc(e.id)}">${tt("events.remove")}</button>`;
   return `<li class="event-item ${e.race ? "race" : ""}${past ? " past" : ""}${multi ? " multi-day" : ""}">
     <div class="ev-row">
       <div class="ev-actions-reveal">
-        ${actionBtns("ev-swipe-btn", " is-danger")}
+        ${actionBtns("ev-swipe-btn", { cal: " is-cal", danger: " is-danger" })}
       </div>
       <div class="ev-front">
         ${openBtn}
@@ -2966,7 +3054,7 @@ function followUpEvent() {
   return EVENTS.find((e) => String(e.id) === String(eventFollowUpId)) || null;
 }
 
-const EV_SWIPE_W = 148;
+const EV_SWIPE_W = 222;
 let evSwipeDrag = null;
 
 const PTR_THRESHOLD = 72;
@@ -4091,10 +4179,13 @@ function catalogListItem(g) {
   const opts = g.options.filter((o) => o.km != null || o.distance_label).length
     ? g.options
     : g.options.slice(0, 1);
-  const pills = opts.map((o) => `
-    <button type="button" class="catalog-pill" data-action="catalog-add" data-catalog-id="${esc(o.id)}" title="${esc(tt("events.addDistance"))}">
-      ${esc(catalogDistLabel(o))}
-    </button>`).join("");
+  const pills = opts.map((o) => {
+    const onAgenda = agendaHasCatalogEvent(o);
+    return `
+    <button type="button" class="catalog-pill${onAgenda ? " is-added" : ""}" data-action="catalog-add" data-catalog-id="${esc(o.id)}" title="${esc(onAgenda ? tt("events.alreadyOnAgenda") : tt("events.addDistance"))}"${onAgenda ? " disabled" : ""}>
+      ${esc(onAgenda ? tt("events.onAgenda") : catalogDistLabel(o))}
+    </button>`;
+  }).join("");
   const sport = g.sport || "run";
   return `
     <li class="catalog-item sport-${esc(sport)}${g.tbd ? " is-tbd" : ""}">
@@ -4162,31 +4253,58 @@ function eventsCalendarCard() {
     </section>`;
 }
 
-function openAgendaFromCatalog(ev) {
-  if (!ev) return;
-  eventsPageTab = "agenda";
-  eventFollowUpId = null;
-  eventEditingId = null;
-  const fields = agendaFieldsFromEvent({
-    ...ev,
-    source_id: "",
+function agendaHasCatalogEvent(ev) {
+  if (!ev) return false;
+  const date = String(ev.date || "").slice(0, 10);
+  const name = String(ev.name || "").trim().toLowerCase();
+  if (!date || !name) return false;
+  const km = Number(ev.km);
+  const end = String(ev.end_date || "").slice(0, 10);
+  return EVENTS.some((e) => {
+    if (String(e.date || "").slice(0, 10) !== date) return false;
+    if (String(e.name || "").trim().toLowerCase() !== name) return false;
+    const eEnd = String(e.end_date || "").slice(0, 10);
+    if ((end || "") !== (eEnd || "")) return false;
+    if (Number.isFinite(km) && km > 0 && Number(e.km) > 0 && Math.abs(Number(e.km) - km) > 0.05) {
+      return false;
+    }
+    return true;
+  });
+}
+
+async function addCatalogEventToAgenda(ev) {
+  if (!ev) return null;
+  if (!CURRENT_USER_ID) throw new Error(tt("events.addFail"));
+  if (agendaHasCatalogEvent(ev)) {
+    toast(tt("events.alreadyOnAgenda"));
+    return null;
+  }
+  const start = String(ev.date || "").slice(0, 10);
+  if (!start || !ev.name) throw new Error(tt("events.addFail"));
+  const end = String(ev.end_date || ev.date || "").slice(0, 10);
+  const multi = !!(start && end && end > start);
+  const body = {
+    date: start,
+    end_date: multi ? end : start,
+    name: ev.name,
+    location: ev.location || "",
+    sport: ev.sport || "run",
+    kind: multi ? "stage" : "race",
+    km: Number(ev.km) > 0 ? Number(ev.km) : 0.1,
+    swim_m: ev.swim_m || null,
+    bike_km: ev.bike_km || null,
     is_public: false,
-    effort: "easy",
-    kind: "race",
-  });
-  eventFormDraft = {
-    open: true,
-    locked: false,
-    ownEvent: true,
-    editId: null,
-    fields,
+    event_note: ev.note || "",
+    source_id: null,
+    legs: [],
   };
-  if (currentRoute() !== "events") go("/events");
-  else render(true);
-  queueMicrotask(() => {
-    document.getElementById("events")?.scrollIntoView({ block: "start" });
-    document.querySelector(".event-form [name=date]")?.focus();
-  });
+  const saved = await apiRequest("POST", "/api/events", body);
+  await refreshEvents();
+  toast(tt("events.addedToAgenda", { name: ev.name }));
+  if (saved && eventOverlapsPlan(saved)) {
+    autoNotifyCoachOfEventChange(saved).catch(() => {});
+  }
+  return saved;
 }
 
 function renderPastEvents(now) {
@@ -4504,7 +4622,6 @@ function renderPlan(acts, now) {
           ${weekKmSummary(w, acts, now)}
           <span class="focus">${w.focus}</span>
           ${evs.map((ev) => `<span class="ev-badge ${ev.race ? "race" : ""}">★ ${esc(ev.name)}</span>`).join("")}
-          ${w.wk === curWk ? `<span class="you">${tt("plan.youAreHere")}</span>` : ""}
         </summary>
         <div class="week-body">
           ${hasSportTarget(w, "swim") || hasSportTarget(w, "bike") ? `
@@ -5262,9 +5379,23 @@ async function sendCoachChat(text, opts = {}) {
 /** When true, flush pending event changes into chat after the current coach job. */
 let PENDING_EVENT_COACH_NOTIFY = false;
 
+/** True when an agenda event overlaps the current plan window. */
+function eventOverlapsPlan(ev) {
+  if (!hasPlan() || !ev?.date) return false;
+  const planStart = String(PLAN_START || (START && ymd(START)) || "").slice(0, 10);
+  if (!planStart) return false;
+  const planEnd = (Array.isArray(WEEKS) && WEEKS.length && START)
+    ? ymd(addDays(START, WEEKS.length * 7 - 1))
+    : String(MARATHON_DATE || (RACE && ymd(RACE)) || planStart).slice(0, 10);
+  const start = String(ev.date).slice(0, 10);
+  const end = typeof window.eventEndYmd === "function" ? window.eventEndYmd(ev) : start;
+  return !!start && start <= planEnd && end >= planStart;
+}
+
 /** Agenda event add/remove → coach chat immediately (no plan-badge / manual Send). */
 async function autoNotifyCoachOfEventChange(ev, { removed = false } = {}) {
   if (!ev || !hasPlan() || !CURRENT_USER_ID) return;
+  if (!eventOverlapsPlan(ev)) return;
   const range = ev.end_date && ev.end_date !== ev.date ? `${ev.date}–${ev.end_date}` : ev.date;
   const dist = Number(ev.km) > 0 ? `, ${ev.km} km` : "";
   const kindBit = ev.kind && ev.kind !== "race" ? ` (${ev.kind})` : "";
@@ -6158,6 +6289,7 @@ function render(force = false) {
     else if (!progressReportIsCurrent()) requestProgressReport();
   }
   syncCoachChatUi();
+  if (typeof syncProgressWritingAnimation === "function") syncProgressWritingAnimation();
 }
 
 async function cloudRequest(method, url, body) {
@@ -6242,8 +6374,8 @@ async function cloudRequest(method, url, body) {
         ({ data, error } = await sb.from("events").insert(row).select("*").single());
       }
       if (error) throw error;
-      // Without a plan there is nothing for the coach to rewrite — skip the change queue.
-      if (hasPlan()) {
+      // Only queue coach work when the event sits inside the current plan window.
+      if (hasPlan() && eventOverlapsPlan(data || row)) {
         await sb.from("changes").insert({ user_id: uid, id: newId(), type: "event", summary: `New event: ${row.name}, ${row.km} km on ${row.date}`, details: row, status: "pending" });
       }
       return data;
@@ -6254,7 +6386,7 @@ async function cloudRequest(method, url, body) {
       if (!existing) throw new Error("Event not found");
       const { error } = await sb.from("events").delete().eq("user_id", uid).eq("id", id);
       if (error) throw error;
-      if (hasPlan()) {
+      if (hasPlan() && eventOverlapsPlan(existing)) {
         await sb.from("changes").insert({
           user_id: uid,
           id: newId(),
@@ -6646,7 +6778,7 @@ document.addEventListener("pointerdown", (e) => {
   if (e.pointerType === "mouse" && e.button !== 0) return;
   const front = e.target.closest?.(".ev-front");
   if (!front) return;
-  if (e.target.closest?.("[data-action=edit-event], [data-action=delete-event]")) return;
+  if (e.target.closest?.("[data-action=edit-event], [data-action=delete-event], [data-action=event-ics]")) return;
   const li = front.closest(".event-item");
   if (!li) return;
   closeAllEventSwipes(li);
@@ -7364,7 +7496,16 @@ document.addEventListener("click", async (e) => {
     const id = btn.dataset.catalogId;
     const ev = (window.EVENT_CATALOG || []).find((row) => String(row.id) === String(id));
     if (!ev) return;
-    openAgendaFromCatalog(ev);
+    btn.disabled = true;
+    (async () => {
+      try {
+        await addCatalogEventToAgenda(ev);
+      } catch (err) {
+        toast(err.message || tt("events.addFail"), true);
+      } finally {
+        if (btn.isConnected && !agendaHasCatalogEvent(ev)) btn.disabled = false;
+      }
+    })();
     return;
   }
   if (btn.dataset.action === "toggle-form") {
@@ -7538,6 +7679,17 @@ document.addEventListener("click", async (e) => {
       toast("Session removed.");
     } catch (err) {
       toast(err.message || "Could not remove that session.", true);
+    }
+    return;
+  }
+  if (btn.dataset.action === "event-ics") {
+    const ev = EVENTS.find((x) => String(x.id) === String(btn.dataset.id));
+    if (!ev) return;
+    try {
+      downloadEventIcs(ev);
+      toast(tt("events.calendarDone"));
+    } catch (err) {
+      toast(err.message || tt("events.calendarFail"), true);
     }
     return;
   }

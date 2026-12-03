@@ -81,7 +81,12 @@ function dayRow(week, i, acts, now) {
     const extras = typeof matchSummaryExtras === "function" ? matchSummaryExtras(dayMatch) : [];
     const title = [`${tt("day.done")} · ${matchConfidenceLabel(conf)}`, ...extras].filter(Boolean).join(" · ");
     status = `<span class="status done conf-${conf}" title="${esc(title)}">✓</span>`;
-  } else if (isPast && wanted.length && !busy) {
+  } else if (
+    isPast
+    && wanted.length
+    && !busy
+    && (typeof sessionMattersForEvent !== "function" || sessionMattersForEvent(kind, rawLabel))
+  ) {
     status = `<span class="status missed" title="${esc(tt("day.notLogged"))}">–</span>`;
   }
   const hint = shownActs.length ? tt("day.viewActivity") : isPast ? tt("day.viewSession") : tt("day.howTo");
@@ -1051,7 +1056,6 @@ function renderHome(acts, now) {
           <strong>${daysToRace}</strong><span>${tt("home.daysTo", { event: eventLabel() })}</span>
         </button>
       </div>
-      ${window.CURRENT_PLAN?.notes ? `<p class="plan-notes">${esc(window.CURRENT_PLAN.notes)}</p>` : ""}
     </section>
 
     ${homeZoneToggle(zone)}

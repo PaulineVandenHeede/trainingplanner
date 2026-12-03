@@ -6,6 +6,25 @@ const CORS = {
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
 };
 
+/** Same allowlist spine as the admin edge function. */
+const HARD_ADMIN_IDS = new Set([
+  "d2ca7333-0d4f-4afe-92af-41d40e6158ac",
+]);
+
+function adminIds(): Set<string> {
+  const out = new Set(HARD_ADMIN_IDS);
+  const extra = Deno.env.get("ADMIN_USER_IDS") || "";
+  for (const part of extra.split(",")) {
+    const id = part.trim().toLowerCase();
+    if (/^[0-9a-f-]{36}$/.test(id)) out.add(id);
+  }
+  return out;
+}
+
+function isAdmin(userId: string) {
+  return adminIds().has(String(userId || "").toLowerCase());
+}
+
 function json(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), {
     status,
@@ -219,6 +238,27 @@ async function loadAthleteLanguage(userClient: ReturnType<typeof createClient>, 
   return normalizeLang(data?.language);
 }
 
+/** Keep progress reports short enough to skim (up to two short paragraphs). */
+function compactProgressReport(text: string, maxChars = 900) {
+  const cleaned = String(text || "")
+    .replace(/\r\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .replace(/[ \t]+/g, " ")
+    .trim();
+  if (!cleaned) return "";
+  const paras = cleaned.split(/\n\n+/).map((p) => p.trim()).filter(Boolean).slice(0, 2);
+  let out = paras.join("\n\n");
+  if (out.length <= maxChars) return out;
+  const slice = out.slice(0, maxChars);
+  const sentenceEnd = Math.max(slice.lastIndexOf(". "), slice.lastIndexOf("! "), slice.lastIndexOf("? "));
+  if (sentenceEnd >= Math.floor(maxChars * 0.45)) {
+    return slice.slice(0, sentenceEnd + 1).trim();
+  }
+  const wordEnd = slice.lastIndexOf(" ");
+  const cut = wordEnd > 40 ? slice.slice(0, wordEnd) : slice;
+  return `${cut.trim().replace(/[,:;–—-]+$/, "")}…`;
+}
+
 /** Athlete-facing coach copy must follow the profile language preference. */
 function languageRules(lang: "en" | "nl") {
   if (lang === "nl") {
@@ -353,15 +393,44 @@ Deno.serve(async (req) => {
   const user = userData?.user;
   if (userErr || !user) return json({ error: "Sign in required" }, 401);
 
-  let body: { action?: string; jobId?: string; stage?: string; snapshot?: Record<string, unknown> } = {};
+  let body: {
+    action?: string;
+    jobId?: string;
+    stage?: string;
+    snapshot?: Record<string, unknown>;
+    force?: boolean;
+    userId?: string;
+  } = {};
   try {
     body = await req.json();
   } catch {
     body = {};
   }
 
-  if (body.action === "status") return handleStatus(userClient, user.id, body.jobId || "");
-  if (body.action === "progress") return handleProgress(userClient, user.id, body.snapshot || null);
+  if (body.action === "status") {
+    const targetId = String(body.userId || "").trim().toLowerCase();
+    if (targetId && targetId !== user.id.toLowerCase()) {
+      if (!isAdmin(user.id)) return json({ error: "Forbidden" }, 403);
+      if (!/^[0-9a-f-]{36}$/.test(targetId)) return json({ error: "Valid userId required." }, 400);
+      const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "";
+      if (!serviceKey) return json({ error: "Server misconfigured" }, 500);
+      return handleStatus(createClient(supabaseUrl, serviceKey), targetId, body.jobId || "");
+    }
+    return handleStatus(userClient, user.id, body.jobId || "");
+  }
+  if (body.action === "progress") {
+    const targetId = String(body.userId || "").trim().toLowerCase();
+    const force = !!body.force || (!!targetId && targetId !== user.id.toLowerCase());
+    if (targetId && targetId !== user.id.toLowerCase()) {
+      if (!isAdmin(user.id)) return json({ error: "Forbidden" }, 403);
+      if (!/^[0-9a-f-]{36}$/.test(targetId)) return json({ error: "Valid userId required." }, 400);
+      const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "";
+      if (!serviceKey) return json({ error: "Server misconfigured" }, 500);
+      const adminClient = createClient(supabaseUrl, serviceKey);
+      return handleProgress(adminClient, targetId, body.snapshot || null, true);
+    }
+    return handleProgress(userClient, user.id, body.snapshot || null, force);
+  }
   if (body.action === "feedback") return handleFeedback(userClient, user.id, body.snapshot || null);
   if (body.action === "chat") return handleChat(userClient, user.id);
   return handleStart(userClient, user.id, body.stage || null);
@@ -796,7 +865,12 @@ async function handleChat(userClient: ReturnType<typeof createClient>, userId: s
   return json({ jobId: job.id, status: job.status, agentId, kind: "chat" });
 }
 
-async function handleProgress(userClient: ReturnType<typeof createClient>, userId: string, snapshot: Record<string, unknown> | null) {
+async function handleProgress(
+  userClient: ReturnType<typeof createClient>,
+  userId: string,
+  snapshot: Record<string, unknown> | null,
+  force = false,
+) {
   const fingerprint = snapshot && typeof snapshot.fingerprint === "string" ? snapshot.fingerprint : "";
 
   const { data: open } = await userClient
@@ -809,7 +883,8 @@ async function handleProgress(userClient: ReturnType<typeof createClient>, userI
     .limit(1);
   if (open?.[0]) return json({ jobId: open[0].id, status: open[0].status, existing: true, kind: "progress" });
 
-  if (fingerprint) {
+  // Skip the fingerprint short-circuit when force=true (admin/testing rewrite).
+  if (!force && fingerprint) {
     const { data: last } = await userClient
       .from("coach_jobs")
       .select("id, summary, result")
@@ -880,14 +955,21 @@ async function handleProgress(userClient: ReturnType<typeof createClient>, userI
     "Training metrics:",
     JSON.stringify(compactMetrics(recovery.metrics)),
     "",
-    "Write 2–4 short paragraphs for this sport: how the block is going, whether volume and key sessions (all disciplines if triathlon) are on track, recovery/load fit, current vs projected race outcome if present, and what matters in the next 1–2 weeks.",
-    "If recovery suggests the plan is getting too heavy, say so clearly and recommend easing paces / ambition while keeping race day reachable — do not propose abandoning the race.",
+    "Write a compact progress note — short enough to skim, warm enough to keep training.",
+    "Hard limit: about 2 short paragraphs, ≤ 900 characters total in report.",
+    "Focus on the PLAN as a whole — not a play-by-play of the current week. Use phase, adherence so far, and race trajectory.",
+    "Paragraph 1: honest read on how the block is going overall (volume / key sessions across the plan so far; all disciplines if triathlon). Credit real work and name the phase only if it helps the story.",
+    "Paragraph 2: what matters for the rest of the plan toward race day (1–2 plan-level priorities), plus a brief positive push. Mention this week only if it changes the plan story.",
+    "Separate the two paragraphs with a blank line.",
+    "Do not restate week numbers, day counts, or logged totals already visible on the page. Skip filler, hedging, recovery essays, and week-by-week recaps.",
+    "If recovery suggests the load is too heavy, fold one brief warning into paragraph 2 (ease ambition, keep race day reachable) — still end constructively. Do not propose abandoning the race.",
     "Tone: direct, specific, encouraging. No headings, no bullets, no markdown.",
     "",
     "JSON shape:",
-    '{"summary":"one sentence","alert":null,"report":"paragraphs separated by blank lines","week":null}',
+    '{"summary":"one short sentence","alert":null,"report":"two short paragraphs separated by a blank line, max 900 characters","week":null}',
     "- week: current week number from the snapshot, or null.",
     "- alert: null, or one short athlete-facing warning when load looks too heavy.",
+    "- report must stay ≤ 900 characters and at most two paragraphs.",
   ].filter(Boolean).join("\n");
 
   const created = await fetch("https://api.cursor.com/v1/agents", {
@@ -1169,7 +1251,7 @@ async function handleStatus(userClient: ReturnType<typeof createClient>, userId:
   }
 
   if (job.stage === "progress-report") {
-    const report = String(patch.report || patch.summary || "").trim();
+    const report = compactProgressReport(String(patch.report || patch.summary || "").trim());
     const alert = typeof patch.alert === "string" && patch.alert.trim() ? patch.alert.trim() : null;
     const prev = job.result && typeof job.result === "object" ? job.result as Record<string, unknown> : {};
     const result = { ...prev, ...patch, report, alert };

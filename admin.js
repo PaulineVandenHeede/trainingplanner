@@ -57,6 +57,8 @@ let ADMIN_STATE = {
   audit: null,
   busy: false,
   syncBusyUserId: null,
+  progressBusy: false,
+  progressBusyUserId: null,
   message: "",
   error: "",
 };
@@ -112,10 +114,12 @@ function adminSpark(days) {
   return `<div class="admin-spark" aria-hidden="true">${bars}</div>`;
 }
 
-function adminSyncButtons(userId, { strava = false, garmin = false } = {}) {
-  if (!strava && !garmin) return "";
-  const busy = !!ADMIN_STATE.syncBusyUserId;
-  const thisBusy = ADMIN_STATE.syncBusyUserId === userId;
+function adminSyncButtons(userId, { strava = false, garmin = false, progress = true, hasPlan = true } = {}) {
+  const syncBusy = !!ADMIN_STATE.syncBusyUserId;
+  const progressBusy = !!ADMIN_STATE.progressBusyUserId;
+  const busy = syncBusy || progressBusy;
+  const thisSyncBusy = ADMIN_STATE.syncBusyUserId === userId;
+  const thisProgressBusy = ADMIN_STATE.progressBusyUserId === userId;
   const parts = [];
   if (strava) {
     parts.push(`
@@ -124,7 +128,7 @@ function adminSyncButtons(userId, { strava = false, garmin = false } = {}) {
         data-user-id="${adminEsc(userId)}"
         data-full="1"
         ${busy ? "disabled" : ""}>
-        ${thisBusy ? "Syncing…" : "Strava full sync"}
+        ${thisSyncBusy ? "Syncing…" : "Strava full sync"}
       </button>`);
   }
   if (garmin) {
@@ -134,9 +138,19 @@ function adminSyncButtons(userId, { strava = false, garmin = false } = {}) {
         data-user-id="${adminEsc(userId)}"
         data-full="1"
         ${busy ? "disabled" : ""}>
-        ${thisBusy ? "Syncing…" : "Garmin full sync"}
+        ${thisSyncBusy ? "Syncing…" : "Garmin full sync"}
       </button>`);
   }
+  if (progress && hasPlan) {
+    parts.push(`
+      <button class="button ghost" type="button"
+        data-action="admin-force-progress"
+        data-user-id="${adminEsc(userId)}"
+        ${busy ? "disabled" : ""}>
+        ${thisProgressBusy ? "Writing…" : "Force progress report"}
+      </button>`);
+  }
+  if (!parts.length) return "";
   return `<div class="admin-sync-actions">${parts.join("")}</div>`;
 }
 
@@ -218,6 +232,8 @@ function adminUsersTable(users) {
                   ${adminSyncButtons(u.userId, {
                     strava: !!u.stravaConnected,
                     garmin: !!u.garminConnected,
+                    progress: true,
+                    hasPlan: !!u.hasPlan,
                   })}
                 </td>
               </tr>`;
@@ -316,6 +332,7 @@ function renderAdmin() {
 
     <section class="admin-panel">
       <h2>Users</h2>
+      <p class="muted" style="margin:0 0 12px">Each user with a plan has <strong>Force progress report</strong> — always rewrites, ignoring the fingerprint cache.</p>
       ${adminUsersTable(ADMIN_STATE.users?.users)}
     </section>
 
@@ -503,5 +520,68 @@ document.addEventListener("click", (e) => {
     if (!userId) return;
     if (!confirm(`Run a full Garmin sync for this user?\n\n${userId}\n\nImports history and backfills pace splits. Respects Garmin rate limits.`)) return;
     runAdminGarminFullSync(userId);
+    return;
+  }
+
+  const progressBtn = e.target.closest("[data-action=admin-force-progress]");
+  if (progressBtn) {
+    e.preventDefault();
+    if (!isAdminUser() || ADMIN_STATE.progressBusyUserId || ADMIN_STATE.syncBusyUserId) return;
+    const userId = progressBtn.dataset.userId || CURRENT_USER_ID;
+    if (!userId) return;
+    if (!confirm(`Force a fresh progress report for this user?\n\n${userId}`)) return;
+    runAdminForceProgress(userId);
   }
 });
+
+async function runAdminForceProgress(userId) {
+  if (!isAdminUser()) throw new Error("Forbidden");
+  if (!userId) throw new Error("Missing user id");
+  if (typeof invokeCoach !== "function") throw new Error("Coach helper is not loaded.");
+  ADMIN_STATE.progressBusyUserId = userId;
+  ADMIN_STATE.progressBusy = true;
+  ADMIN_STATE.message = `Forcing progress report for ${userId.slice(0, 8)}…`;
+  ADMIN_STATE.error = "";
+  if (currentRoute() === "admin") render(true);
+
+  try {
+    const data = await invokeCoach({ action: "progress", force: true, userId, snapshot: null });
+    if (data.status === "applied" && (data.report || data.summary)) {
+      ADMIN_STATE.message = `Progress report ready for ${userId.slice(0, 8)}.`;
+      if (userId === CURRENT_USER_ID && typeof storeProgressReport === "function") {
+        storeProgressReport({ ...data, fingerprint: data.fingerprint || null }, "ai");
+      }
+      return;
+    }
+    if (data.jobId) {
+      ADMIN_STATE.message = `Progress job queued for ${userId.slice(0, 8)}…`;
+      await pollAdminProgressJob(data.jobId, userId);
+      return;
+    }
+    ADMIN_STATE.message = `Progress request sent for ${userId.slice(0, 8)}.`;
+  } catch (err) {
+    ADMIN_STATE.error = err.message || "Forced progress report failed.";
+    ADMIN_STATE.message = "";
+  } finally {
+    ADMIN_STATE.progressBusyUserId = null;
+    ADMIN_STATE.progressBusy = false;
+    if (currentRoute() === "admin") render(true);
+  }
+}
+
+async function pollAdminProgressJob(jobId, userId, attempt = 0) {
+  if (attempt > 45) throw new Error("Progress report timed out.");
+  const data = await invokeCoach({ action: "status", jobId, userId });
+  if (data.status === "applied") {
+    ADMIN_STATE.message = `Progress report ready for ${String(userId).slice(0, 8)}.`;
+    if (userId === CURRENT_USER_ID && typeof storeProgressReport === "function") {
+      storeProgressReport(data, "ai");
+    }
+    return;
+  }
+  if (data.status === "error") throw new Error(data.error || "Progress report failed.");
+  ADMIN_STATE.message = `Writing progress report for ${String(userId).slice(0, 8)}…`;
+  if (currentRoute() === "admin") render(true);
+  await new Promise((r) => setTimeout(r, 4000));
+  return pollAdminProgressJob(jobId, userId, attempt + 1);
+}

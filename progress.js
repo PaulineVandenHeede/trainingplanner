@@ -666,33 +666,25 @@ function localProgressReport(acts, now) {
   const stats = planProgressStats(acts, now);
   const pred = typeof window.racePrediction === "function" ? window.racePrediction(acts, now) : null;
   if (!stats) return "Start the plan to get a progress report.";
-  const paras = [];
   if (!stats.started) {
-    paras.push(`${eventLabel()} starts in ${daysBetween(now, START)} days. The report will track from week 1.`);
-  } else if (stats.finished) {
-    paras.push(`${eventLabel()} is done. You logged ${fmtDistWithUnit(stats.loggedKm, 1)} across ${stats.done} sessions in this block.`);
-  } else {
-    const sessionPct = stats.planned ? Math.round((stats.done / stats.planned) * 100) : 0;
-    paras.push(`Week ${stats.wk} of ${stats.totalWeeks}, ${stats.phase.name || "build"}, ${Math.max(0, stats.daysToRace)} days to ${eventLabel()}. ${stats.done} of ${stats.planned} planned sessions are done (${sessionPct}%), with ${fmtDist(stats.loggedKm, 1)} of ${fmtDist(stats.plannedKm, 0)} ${distUnit()} logged.`);
+    return `${eventLabel()} starts in ${daysBetween(now, START)} days — report tracks from week 1.`;
   }
-  if (pred && !pred.empty) {
-    const cur = fmtRaceClock(pred.currentSec);
-    const proj = fmtRaceClock(pred.projectedSec);
-    if (pred.pacingBands?.length && pred.spec?.sport === "triathlon") {
-      const legs = pred.pacingBands
-        .filter((b) => b.leg !== "T1+T2")
-        .map((b) => `${b.leg} ${b.time} (${b.goal})`)
-        .join("; ");
-      paras.push(`Current predicted finish is ${cur} (projection ${proj}). Per-leg bands: ${legs}.`);
-    } else {
-      paras.push(`Current predicted finish is ${cur}. If you follow the rest of the plan, the projection is ${proj}.`);
-    }
-  } else {
-    paras.push("Log or import timed sessions so the race prediction can fill in.");
+  if (stats.finished) {
+    return `${eventLabel()} is done · ${stats.done} sessions, ${fmtDistWithUnit(stats.loggedKm, 1)} logged.`;
   }
-  const week = WEEKS[Math.max(0, stats.wk - 1)];
-  if (week && stats.started && !stats.finished) paras.push(`This week: ${weekFeedback(week, acts, now)}`);
-  return paras.join("\n\n");
+  const sessionPct = stats.planned ? Math.round((stats.done / stats.planned) * 100) : 0;
+  const onTrack = sessionPct >= 70 ? "On track" : sessionPct >= 45 ? "A bit behind" : "Catch-up mode";
+  const phase = String(stats.phase?.name || "").trim();
+  const focus = String(stats.phase?.focus || "").trim();
+  const p1 = [
+    `${onTrack} through the plan at ${sessionPct}% of planned sessions so far`,
+    phase ? `(${phase}${focus ? ` — ${focus}` : ""})` : "",
+    pred && !pred.empty ? `Race projection ${fmtRaceClock(pred.projectedSec)}.` : "",
+  ].filter(Boolean).join(" ").replace(/\s+/g, " ").trim();
+  const p2 = sessionPct >= 70
+    ? "Keep protecting the key long and quality work in this phase — consistency across the block is what shows up on race day."
+    : "Prioritize the plan’s key sessions over makeup volume; steady adherence for the rest of the block still moves race day.";
+  return `${p1}\n\n${p2}`;
 }
 
 function hashText(raw) {
@@ -758,19 +750,22 @@ function stampProgressFingerprint(fp = progressFingerprint()) {
 function progressSnapshot(acts, now) {
   const stats = planProgressStats(acts, now);
   const pred = typeof window.racePrediction === "function" ? window.racePrediction(acts, now) : null;
-  const week = stats ? WEEKS[Math.max(0, stats.wk - 1)] : null;
+  const phases = (typeof PHASES !== "undefined" && Array.isArray(PHASES) ? PHASES : [])
+    .map((p) => ({ name: p.name, from: p.from, to: p.to, focus: p.focus || "" }));
   return {
     event: eventLabel(),
     eventDate: window.MARATHON_DATE,
     week: stats?.wk || null,
     totalWeeks: stats?.totalWeeks || null,
     phase: stats?.phase?.name || null,
+    phaseFocus: stats?.phase?.focus || null,
+    planPct: stats?.pct ?? null,
+    phases,
     daysToRace: stats?.daysToRace ?? null,
     sessionsDone: stats?.done ?? null,
     sessionsPlanned: stats?.planned ?? null,
     kmLogged: stats ? Math.round(stats.loggedKm * 10) / 10 : null,
     kmPlanned: stats ? Math.round(stats.plannedKm) : null,
-    thisWeek: week && stats?.started ? weekFeedback(week, acts, now) : null,
     prediction: pred && !pred.empty ? {
       current: fmtRaceClock(pred.currentSec),
       projected: fmtRaceClock(pred.projectedSec),
@@ -780,9 +775,95 @@ function progressSnapshot(acts, now) {
   };
 }
 
+function compactProgressReportText(text, maxChars = 900) {
+  const cleaned = String(text || "")
+    .replace(/\r\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .replace(/[ \t]+/g, " ")
+    .trim();
+  if (!cleaned) return "";
+  const paras = cleaned.split(/\n\n+/).map((p) => p.trim()).filter(Boolean).slice(0, 2);
+  let out = paras.join("\n\n");
+  if (out.length <= maxChars) return out;
+  const slice = out.slice(0, maxChars);
+  const sentenceEnd = Math.max(slice.lastIndexOf(". "), slice.lastIndexOf("! "), slice.lastIndexOf("? "));
+  if (sentenceEnd >= Math.floor(maxChars * 0.45)) {
+    return slice.slice(0, sentenceEnd + 1).trim();
+  }
+  const wordEnd = slice.lastIndexOf(" ");
+  const cut = wordEnd > 40 ? slice.slice(0, wordEnd) : slice;
+  return `${cut.trim().replace(/[,:;–—-]+$/u, "")}…`;
+}
+
 function progressReportText() {
-  if (PROGRESS_REPORT?.text) return PROGRESS_REPORT.text;
+  if (PROGRESS_REPORT?.text) return compactProgressReportText(PROGRESS_REPORT.text);
   return localProgressReport(ACTS, today());
+}
+
+let PROGRESS_WRITING_TIMER = null;
+let PROGRESS_WRITING_IDX = 0;
+
+function progressWritingVariants() {
+  return [
+    tt("progress.writingPhrase1"),
+    tt("progress.writingPhrase2"),
+    tt("progress.writingPhrase3"),
+    tt("progress.writingPhrase4"),
+    tt("progress.writingPhrase5"),
+    tt("progress.writingPhrase6"),
+  ].filter(Boolean);
+}
+
+function progressWritingLabel() {
+  const variants = progressWritingVariants();
+  if (!variants.length) return tt("progress.writing");
+  return variants[PROGRESS_WRITING_IDX % variants.length];
+}
+
+function stopProgressWritingAnimation() {
+  if (PROGRESS_WRITING_TIMER) clearInterval(PROGRESS_WRITING_TIMER);
+  PROGRESS_WRITING_TIMER = null;
+  PROGRESS_WRITING_IDX = 0;
+}
+
+function startProgressWritingAnimation() {
+  if (PROGRESS_WRITING_TIMER) return;
+  PROGRESS_WRITING_TIMER = setInterval(() => {
+    if (PROGRESS_STATUS !== "running") {
+      stopProgressWritingAnimation();
+      return;
+    }
+    const variants = progressWritingVariants();
+    if (variants.length < 2) return;
+    PROGRESS_WRITING_IDX = (PROGRESS_WRITING_IDX + 1) % variants.length;
+    const next = variants[PROGRESS_WRITING_IDX];
+    document.querySelectorAll("[data-progress-writing-text]").forEach((el) => {
+      el.classList.add("is-swapping");
+      setTimeout(() => {
+        el.textContent = next;
+        el.classList.remove("is-swapping");
+      }, 180);
+    });
+  }, 2600);
+}
+
+function syncProgressWritingAnimation() {
+  if (PROGRESS_STATUS === "running" && typeof currentRoute === "function" && currentRoute() === "progress") {
+    startProgressWritingAnimation();
+  } else {
+    stopProgressWritingAnimation();
+  }
+}
+
+function progressWritingPanelHtml() {
+  return `
+    <div class="progress-writing" aria-live="polite" aria-busy="true">
+      <div class="progress-writing-inner">
+        <span class="coach-chat-typing-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+        <span class="progress-writing-text" data-progress-writing-text>${esc(progressWritingLabel())}</span>
+        <span class="progress-writing-caret" aria-hidden="true"></span>
+      </div>
+    </div>`;
 }
 
 function renderProgress(acts, now) {
@@ -800,25 +881,39 @@ function renderProgress(acts, now) {
       : stats.started
         ? tt("progress.weekOf", { week: stats.wk, total: stats.totalWeeks, phase: stats.phase.name || "" })
         : tt("progress.startsIn", { days: daysBetween(now, START) });
+  queueMicrotask(() => syncProgressWritingAnimation());
+  const noteLabel = when && hasAi
+    ? tt("progress.coachNote", { when })
+    : tt("progress.coachNoteLocal");
   return `
-    <section class="hero compact">
-      <div>
-        <div class="eyebrow">${esc(status)}</div>
-        <h1>${tt("progress.title")}</h1>
-        <p class="muted">${esc(eventLabel())}${stats && !stats.finished ? tt("progress.daysToRace", { days: Math.max(0, stats.daysToRace) }) : ""}</p>
-      </div>
-      <div class="hero-actions">
-        <a class="button ghost small" href="/plan">${tt("progress.back")}</a>
-        <button type="button" class="button ghost small" data-action="refresh-progress" ${running ? "disabled" : ""}>
-          ${running ? tt("progress.writing") : tt("progress.askAgain")}
-        </button>
+    <section class="hero compact progress-hero">
+      <div class="progress-hero-main">
+        <a class="progress-back" href="/plan" aria-label="${esc(tt("progress.back"))}">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M15 18l-6-6 6-6"/>
+          </svg>
+        </a>
+        <div class="progress-hero-copy">
+          <div class="eyebrow">${esc(status)}</div>
+          <h1>${tt("progress.title")}</h1>
+          <p class="muted">${esc(eventLabel())}${stats && !stats.finished ? tt("progress.daysToRace", { days: Math.max(0, stats.daysToRace) }) : ""}</p>
+        </div>
       </div>
     </section>
     <section class="card" id="progress-report">
-      ${running ? `<p class="muted small-text">${hasAi ? tt("progress.updating") : tt("progress.writingFresh")}</p>` : ""}
-      ${stale ? `<p class="muted small-text">${tt("progress.stale", { week: PROGRESS_REPORT.week })}</p>` : ""}
-      <div class="progress-copy">${paragraphs}</div>
-      ${when && hasAi ? `<p class="muted small-text">${tt("progress.coachNote", { when })}</p>` : ""}
+      ${running ? progressWritingPanelHtml() : `
+        ${stale ? `<p class="muted small-text">${tt("progress.stale", { week: PROGRESS_REPORT.week })}</p>` : ""}
+        <div class="progress-copy">${paragraphs}</div>
+        <div class="progress-note-row">
+          <p class="muted small-text">${esc(noteLabel)}</p>
+          <button type="button" class="progress-ask" data-action="refresh-progress" ${running ? "disabled" : ""}>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M21 12a9 9 0 0 0-15.5-6.4"/><path d="M3 4.5v5h5"/><path d="M3 12a9 9 0 0 0 15.5 6.4"/><path d="M21 19.5v-5h-5"/>
+            </svg>
+            <span>${esc(tt("progress.askAgain"))}</span>
+          </button>
+        </div>
+      `}
     </section>
     ${renderRacePrediction(acts, now)}`;
 }
@@ -878,6 +973,66 @@ function nicePredictTicks(minSec, maxSec) {
   return ticks.length ? ticks : [minSec, maxSec];
 }
 
+/**
+ * Display series for Previous.
+ * Raw as-of estimates often sit flat for weeks then cliff when new evidence
+ * enters the window. For the chart, spread start→Current across the full span
+ * and keep only light residuals so the line eases down organically.
+ */
+function smoothPredictHistory(hist) {
+  if (!hist?.length) return [];
+  if (hist.length <= 2) return hist.slice();
+
+  const n = hist.length;
+  const earlyN = Math.min(14, Math.max(3, Math.floor(n / 5)));
+  let earlySum = 0;
+  for (let i = 0; i < earlyN; i++) earlySum += hist[i].timeSec;
+  const startSec = earlySum / earlyN;
+  const endSec = hist[n - 1].timeSec;
+  const endPace = hist[n - 1].paceSec;
+
+  // Soft EMA only to harvest small wiggles — not the late cliff.
+  const alpha = 0.18;
+  let ema = hist[0].timeSec;
+  const emaSeries = new Array(n);
+  for (let i = 0; i < n; i++) {
+    ema = i === 0 ? hist[0].timeSec : ema * (1 - alpha) + hist[i].timeSec * alpha;
+    emaSeries[i] = ema;
+  }
+  const ema0 = emaSeries[0];
+  const ema1 = emaSeries[n - 1];
+
+  // Cap wiggle so residuals can't reintroduce a multi-minute cliff.
+  const span = Math.abs(startSec - endSec);
+  const maxWiggle = Math.max(45, Math.min(150, span * 0.22 || 90));
+
+  const smoothed = hist.map((p, i) => {
+    const t = i / (n - 1);
+    // Smoothstep across the whole history — gradual decline into Current.
+    const ease = t * t * (3 - 2 * t);
+    const trend = startSec + (endSec - startSec) * ease;
+    const emaTrend = ema0 + (ema1 - ema0) * t;
+    let residual = (emaSeries[i] - emaTrend) * 0.4;
+    if (residual > maxWiggle) residual = maxWiggle;
+    if (residual < -maxWiggle) residual = -maxWiggle;
+    let sec = trend + residual;
+    if (i === n - 1) sec = endSec;
+    if (i === 0) sec = startSec * 0.35 + p.timeSec * 0.65;
+    const paceSec = endPace && endSec
+      ? endPace * (sec / endSec)
+      : p.paceSec;
+    return { ...p, timeSec: sec, paceSec };
+  });
+  smoothed[n - 1] = { ...hist[n - 1] };
+
+  const maxPts = 56;
+  const step = Math.max(1, Math.ceil(smoothed.length / maxPts));
+  const out = [];
+  for (let i = 0; i < smoothed.length - 1; i += step) out.push(smoothed[i]);
+  out.push(smoothed[smoothed.length - 1]);
+  return out;
+}
+
 function renderRacePrediction(acts, now, nested = false) {
   const pred = typeof window.racePrediction === "function" ? window.racePrediction(acts, now) : null;
   if (!pred) return "";
@@ -912,27 +1067,36 @@ function renderRacePrediction(acts, now, nested = false) {
   const nowDate = parseDate(pred.now);
   const finished = nowDate >= raceDate;
   const hist = pred.history;
-  const values = hist.map((p) => p.timeSec);
+  const plotHist = smoothPredictHistory(hist);
+  const goalSec = pred.goalSec > 0 ? pred.goalSec : null;
+
+  const values = plotHist.map((p) => p.timeSec);
   if (!finished) {
-    values.push(pred.projectedSec, pred.optimisticSec, pred.pessimisticSec);
+    values.push(pred.projectedSec);
+    values.push(pred.currentSec + (pred.pessimisticSec - pred.currentSec) * 0.45);
+    values.push(pred.projectedSec - (pred.projectedSec - pred.optimisticSec) * 0.35);
   }
+  if (goalSec) values.push(goalSec);
   const rawMin = Math.min(...values);
   const rawMax = Math.max(...values);
-  const padY = Math.max(40, (rawMax - rawMin) * 0.16);
+  const span = Math.max(90, rawMax - rawMin);
+  const padY = Math.max(45, span * 0.14);
   const minSec = Math.max(60, rawMin - padY);
   const maxSec = rawMax + padY;
 
-  const W = 900, H = 248, padL = 52, padR = 16, padT = 18, padB = 36;
+  const W = 900, H = 260, padL = 52, padR = 22, padT = 18, padB = 40;
   const plotW = W - padL - padR, plotH = H - padT - padB;
   const t0 = fromDate.getTime(), t1 = Math.max(t0 + 864e5, raceDate.getTime());
   const xAt = (ds) => padL + ((parseDate(ds).getTime() - t0) / (t1 - t0)) * plotW;
   const yAt = (sec) => padT + ((maxSec - sec) / (maxSec - minSec)) * plotH;
+  const yClamp = (sec) => Math.min(H - padB, Math.max(padT, yAt(sec)));
+  const paceRatio = (pred.currentPaceSec || pred.currentSec) / pred.currentSec;
 
   const ticks = nicePredictTicks(minSec, maxSec);
   const grid = ticks.map((v) => {
     const y = yAt(v);
     if (y > H - padB - 10 || y < padT + 6) return "";
-    return `<line x1="${padL}" x2="${W - padR}" y1="${y}" y2="${y}"></line><text class="axis" x="${padL - 8}" y="${y + 4}" text-anchor="end">${axisPredictLabel(v, v * ((pred.currentPaceSec || pred.currentSec) / pred.currentSec), spec, mode)}</text>`;
+    return `<line x1="${padL}" x2="${W - padR}" y1="${y}" y2="${y}"></line><text class="axis" x="${padL - 8}" y="${y + 4}" text-anchor="end">${axisPredictLabel(v, v * paceRatio, spec, mode)}</text>`;
   }).join("");
 
   const spanDays = Math.max(1, daysBetween(fromDate, raceDate));
@@ -940,49 +1104,56 @@ function renderRacePrediction(acts, now, nested = false) {
   const dots = [];
   for (let d = addDays(fromDate, markEvery); d <= addDays(raceDate, -1); d = addDays(d, markEvery)) {
     const x = xAt(ymd(d));
-    if (x < padL + 18 || x > W - padR - 10) continue;
+    if (x < padL + 18 || x > W - padR - 14) continue;
     dots.push(`<circle class="predict-xdot" cx="${x}" cy="${H - padB + 4}" r="1.6"></circle>`);
   }
 
-  const step = hist.length > 80 ? Math.ceil(hist.length / 70) : 1;
-  const linePts = hist.filter((_, i) => i % step === 0 || i === hist.length - 1)
-    .map((p) => `${xAt(p.date).toFixed(1)},${yAt(p.timeSec).toFixed(1)}`);
-  const cur = hist[hist.length - 1];
-  const cx = xAt(cur.date), cy = yAt(cur.timeSec);
+  // Straight segments through history — Bézier overshoot was leaving a visual gap at Current.
+  const pathPts = plotHist.map((p) => ({
+    x: xAt(p.date),
+    y: yAt(p.timeSec),
+  }));
+  const prevLine = pathPts.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" ");
+  const lastPt = pathPts[pathPts.length - 1];
+  const cx = lastPt.x, cy = lastPt.y;
 
+  let goalLine = "";
+  if (goalSec && goalSec >= minSec && goalSec <= maxSec) {
+    const gy = yAt(goalSec);
+    goalLine = `<line class="predict-goal" x1="${padL}" x2="${W - padR}" y1="${gy}" y2="${gy}"></line>`;
+  }
+
+  // Future: straight-line cone + straight mid prediction (no curved easing).
   let fan = "";
   let projLine = "";
+  let projEnd = "";
   if (!finished) {
-    const n = 14;
-    const hi = [], lo = [], mid = [];
-    for (let i = 0; i <= n; i++) {
-      const t = i / n;
-      const e = t * t * (3 - 2 * t);
-      const date = ymd(addDays(nowDate, Math.round(daysBetween(nowDate, raceDate) * t)));
-      const x = xAt(date);
-      hi.push(`${x.toFixed(1)},${yAt(cur.timeSec + (pred.pessimisticSec - cur.timeSec) * e).toFixed(1)}`);
-      lo.push(`${x.toFixed(1)},${yAt(cur.timeSec + (pred.optimisticSec - cur.timeSec) * e).toFixed(1)}`);
-      mid.push(`${x.toFixed(1)},${yAt(cur.timeSec + (pred.projectedSec - cur.timeSec) * e).toFixed(1)}`);
-    }
-    fan = `<polygon class="predict-fan" points="${hi.join(" ")} ${lo.reverse().join(" ")}"></polygon>`;
-    projLine = `<polyline class="predict-proj" points="${mid.join(" ")}" fill="none"></polyline>`;
+    const x0 = cx;
+    const y0 = cy;
+    const x1 = xAt(pred.race);
+    const yHi = yClamp(pred.pessimisticSec);
+    const yLo = yClamp(pred.optimisticSec);
+    const yMid = yAt(pred.projectedSec);
+    fan = `<polygon class="predict-fan" points="${x0.toFixed(1)},${y0.toFixed(1)} ${x1.toFixed(1)},${yHi.toFixed(1)} ${x1.toFixed(1)},${yLo.toFixed(1)}"></polygon>`;
+    projLine = `<line class="predict-proj" x1="${x0.toFixed(1)}" y1="${y0.toFixed(1)}" x2="${x1.toFixed(1)}" y2="${yMid.toFixed(1)}"></line>`;
+    projEnd = `<circle class="predict-proj-end" cx="${x1}" cy="${yMid}" r="4"></circle>`;
   }
 
+  const eventLabel = `Event Date (${short(raceDate)})`;
   const xLabels = [];
-  xLabels.push([pred.from, short(fromDate)]);
-  if (daysBetween(fromDate, nowDate) > 10 && daysBetween(nowDate, raceDate) > 10) {
-    xLabels.push([pred.now, short(nowDate)]);
+  xLabels.push([pred.from, short(fromDate), "start"]);
+  if (daysBetween(fromDate, nowDate) > 12 && daysBetween(nowDate, raceDate) > 12) {
+    xLabels.push([pred.now, short(nowDate), "middle"]);
   }
-  xLabels.push([pred.race, short(raceDate)]);
-  const labels = xLabels.map(([ds, text], i) => {
+  xLabels.push([pred.race, eventLabel, "end"]);
+  const labels = xLabels.map(([ds, text, anchor]) => {
     const x = xAt(ds);
-    const anchor = i === 0 ? "start" : i === xLabels.length - 1 ? "end" : "middle";
-    return `<text class="axis" x="${x}" y="${H - 10}" text-anchor="${anchor}">${esc(text)}</text>`;
+    return `<text class="axis${anchor === "end" ? " predict-event-label" : ""}" x="${x}" y="${H - 10}" text-anchor="${anchor}">${esc(text)}</text>`;
   }).join("");
 
-  const hover = hist.filter((_, i) => i % Math.max(1, Math.ceil(hist.length / 24)) === 0 || i === hist.length - 1).map((p) => {
+  const hover = plotHist.map((p) => {
     const val = displayPredictValue(p.timeSec, p.paceSec, spec, mode);
-    return `<circle class="predict-hit" cx="${xAt(p.date)}" cy="${yAt(p.timeSec)}" r="8"><title>${esc(short(parseDate(p.date)))}: ${esc(val)}</title></circle>`;
+    return `<circle class="predict-hit" cx="${xAt(p.date)}" cy="${yAt(p.timeSec)}" r="9"><title>${esc(short(parseDate(p.date)))}: ${esc(val)}</title></circle>`;
   }).join("");
 
   const currentVal = displayPredictValue(pred.currentSec, pred.currentPaceSec, spec, mode);
@@ -1025,11 +1196,13 @@ function renderRacePrediction(acts, now, nested = false) {
       <div class="chart-scroll">
         <svg class="chart predict-chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(`${title} for ${spec.name}. Current ${currentVal}, projection ${projVal}`)}">
           ${grid}
+          ${goalLine}
           ${dots.join("")}
           ${fan}
           ${projLine}
-          <polyline class="predict-prev" points="${linePts.join(" ")}" fill="none"></polyline>
-          <circle class="predict-cur" cx="${cx}" cy="${cy}" r="4.5"></circle>
+          <polyline class="predict-prev" points="${prevLine}" fill="none"></polyline>
+          <circle class="predict-cur" cx="${cx}" cy="${cy}" r="5.5"></circle>
+          ${projEnd}
           ${hover}
           ${labels}
         </svg>
@@ -1037,7 +1210,8 @@ function renderRacePrediction(acts, now, nested = false) {
       <div class="legend predict-legend">
         <span><i class="lg-predict-prev"></i>Previous</span>
         <span><i class="lg-predict-cur"></i>Current</span>
-        <span><i class="lg-predict-proj"></i>Projection</span>
+        <span><i class="lg-predict-fan"></i>Projection</span>
+        ${goalSec ? `<span><i class="lg-predict-goal"></i>Goal</span>` : ""}
       </div>
       <div class="predict-stats">
         <div>
@@ -1046,12 +1220,12 @@ function renderRacePrediction(acts, now, nested = false) {
         </div>
         <div>
           <span><i class="lg-predict-proj"></i>${finished ? "Race day" : "Projection"}</span>
-          <strong>${esc(projVal)}</strong>
+          <strong class="predict-proj-val">${esc(projVal)}</strong>
           ${delta ? `<em>${esc(delta)}</em>` : ""}
         </div>
       </div>
       ${renderPredictLegs(pred, mode)}
-      <p class="muted small-text predict-note">${esc(pred.note)}</p>
+      ${pred.note ? `<p class="muted small-text predict-note">${esc(pred.note)}</p>` : ""}
     ${closeTag}`;
 }
 
@@ -1075,7 +1249,7 @@ function renderPredictLegs(pred, mode) {
 }
 
 function storeProgressReport(data, source = "ai") {
-  const text = String(data?.report || data?.summary || "").trim();
+  const text = compactProgressReportText(String(data?.report || data?.summary || "").trim());
   if (!text) return;
   PROGRESS_REPORT = {
     text,
@@ -1136,10 +1310,14 @@ async function requestProgressReport(opts = {}) {
   PROGRESS_STATUS = "running";
   render(true);
   try {
-    const data = await invokeCoach({ action: "progress", snapshot: progressSnapshot(visible, today()) });
+    const data = await invokeCoach({
+      action: "progress",
+      snapshot: progressSnapshot(visible, today()),
+      force: !!opts.force,
+    });
     if (data.status === "applied" && (data.report || data.summary)) {
       storeProgressReport({ ...data, fingerprint: data.fingerprint || fp }, "ai");
-      if (!data.unchanged) toastCoachResult(data, "Progress report ready.");
+      if (!data.unchanged || opts.force) toastCoachResult(data, "Progress report ready.");
       render(true);
       return;
     }

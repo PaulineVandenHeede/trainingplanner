@@ -1246,6 +1246,86 @@ function timeFromVdot(vdot, distM) {
   return (lo + hi) / 2;
 }
 
+function recentRunDurability(acts, asOfDate) {
+  const asOf = typeof asOfDate === "string" ? parseDate(asOfDate) : asOfDate;
+  const from = ymd(addDays(asOf, -56));
+  let longestRecent = 0;
+  (acts || []).forEach((a) => {
+    if (a.cat !== "run" || a.date > ymd(asOf) || a.date < from) return;
+    const km = Number(a.dist) || 0;
+    if (km > longestRecent) longestRecent = km;
+  });
+  const weekKm = typeof typicalWeeklyKm === "function"
+    ? (Number(typicalWeeklyKm(acts, "run")) || 0)
+    : 0;
+  return { longestRecent, weekKm };
+}
+
+/**
+ * VDOT/Riegel marathon times from short races are a known optimistic ceiling.
+ * Scale finish time up when the evidence is mostly short / low-volume.
+ * Returns a multiplier >= 1 (slower).
+ */
+function longRaceRealityFactor(targetKm, samples, acts, asOfDate) {
+  if (!(targetKm >= 30)) return 1;
+  const pool = Array.isArray(samples) ? samples : [];
+  const longestEvidence = pool.reduce((m, s) => Math.max(m, Number(s.distKm) || 0), 0);
+  const anchors = pool
+    .filter((s) => s.source === "race" || s.source === "quality" || s.source === "long")
+    .sort((a, b) => (Number(b.distKm) || 0) - (Number(a.distKm) || 0));
+  const bestAnchorKm = Number(anchors[0]?.distKm) || longestEvidence;
+
+  let factor = 1;
+  // Short-race → marathon is the classic optimistic failure mode (often 5–10+ min too fast).
+  if (bestAnchorKm > 0 && bestAnchorKm < 8) factor *= 1.12;
+  else if (bestAnchorKm < 12) factor *= 1.09;
+  else if (bestAnchorKm < 18) factor *= 1.07;
+  else if (bestAnchorKm < 25) factor *= 1.045;
+  else if (bestAnchorKm < 35) factor *= 1.025;
+
+  const { longestRecent, weekKm } = recentRunDurability(acts, asOfDate);
+
+  // Durability: if longs aren't near marathon, VDOT marathon pace is unearned.
+  if (longestRecent < 18) factor *= 1.06;
+  else if (longestRecent < 24) factor *= 1.045;
+  else if (longestRecent < 28) factor *= 1.03;
+  else if (longestRecent < 32) factor *= 1.018;
+  else if (longestRecent < 36) factor *= 1.01;
+
+  if (weekKm > 0 && weekKm < 35) factor *= 1.045;
+  else if (weekKm > 0 && weekKm < 45) factor *= 1.03;
+  else if (weekKm > 0 && weekKm < 55) factor *= 1.02;
+  else if (weekKm > 0 && weekKm < 70) factor *= 1.01;
+
+  return Math.min(1.18, factor);
+}
+
+/**
+ * Don't claim a "today" marathon at (or under) plan race pace unless long-run +
+ * volume evidence has earned it. Untested durability → a bit slower than goal
+ * (e.g. ~4:40 when plan pace is ~4:30).
+ */
+function marathonHonestyBlend(rawSec, goalSec, acts, asOfDate) {
+  if (!(rawSec > 0)) return rawSec;
+  const { longestRecent, weekKm } = recentRunDurability(acts, asOfDate);
+  const earned = longestRecent >= 32 && weekKm >= 55;
+  const stronglyEarned = longestRecent >= 35 && weekKm >= 65;
+  if (stronglyEarned) return rawSec;
+  if (!(goalSec > 0)) {
+    if (longestRecent < 28) return rawSec * (longestRecent < 22 ? 1.05 : 1.03);
+    return rawSec;
+  }
+  // ~3.5–4.5% slower than plan race pace until durability is earned.
+  // Keep cushion changes coarse so logging one long doesn't cliff the chart.
+  let cushion = 1.04;
+  if (earned) cushion = 1.012;
+  else if (longestRecent >= 30 && weekKm >= 45) cushion = 1.028;
+  else if (longestRecent >= 26 || weekKm >= 40) cushion = 1.035;
+  const honestToday = goalSec * cushion;
+  const wHonest = earned ? 0.55 : 0.82;
+  return rawSec * (1 - wHonest) + honestToday * wHonest;
+}
+
 function trainingMetrics() {
   return window.TRAINING_METRICS || {};
 }
@@ -1497,6 +1577,35 @@ function planGoalRunSec(spec) {
   const pace = parsePaceSpec(row && row[1]);
   if (!pace || !(spec.targetRunKm > 0)) return null;
   return pace.mid * spec.targetRunKm;
+}
+
+/** Finish-time goal for the Progress chart Goal line (seconds), if we have one. */
+function planGoalFinishSec(spec) {
+  const plan = window.CURRENT_PLAN || {};
+  const blob = [plan.event_name, spec?.name, plan.time_custom, plan.custom_time]
+    .map((s) => String(s || "").trim())
+    .filter(Boolean)
+    .join(" ");
+  if (blob) {
+    const clock = blob.match(/(?:sub[-\s]?)?(\d{1,2}):(\d{2})(?::(\d{2}))?/i);
+    if (clock) {
+      const a = Number(clock[1]);
+      const b = Number(clock[2]);
+      const c = clock[3] != null ? Number(clock[3]) : null;
+      const sec = c != null ? a * 3600 + b * 60 + c : (a >= 3 ? a * 3600 + b * 60 : a * 60 + b);
+      if (sec >= 8 * 60 && sec <= 20 * 3600) return sec;
+    }
+    const minsOnly = blob.match(/\bsub[-\s]?(\d{2,3})\b/i);
+    if (minsOnly) {
+      const sec = Number(minsOnly[1]) * 60;
+      if (sec >= 8 * 60 && sec <= 6 * 3600) return sec;
+    }
+  }
+  if (spec.sport === "run") {
+    const runGoal = planGoalRunSec(spec);
+    if (runGoal > 0) return runGoal;
+  }
+  return null;
 }
 
 function sourceRank(source) {
@@ -1887,7 +1996,21 @@ window.refreshFitnessPaces = async function refreshFitnessPaces(acts) {
   }
 };
 
-function improvementByRace(now, acts, spec) {
+function observedPredictTrend(history) {
+  if (!Array.isArray(history) || history.length < 10) return null;
+  const first = history[0];
+  const last = history[history.length - 1];
+  if (!(first?.timeSec > 0) || !(last?.timeSec > 0)) return null;
+  const days = Math.max(1, daysBetween(parseDate(first.date), parseDate(last.date)));
+  if (days < 10) return null;
+  // Use a mid-window point when available so one early outlier doesn't dominate.
+  const mid = history[Math.floor(history.length * 0.25)] || first;
+  const base = Math.max(first.timeSec, mid.timeSec);
+  const frac = (base - last.timeSec) / base; // + = faster now than earlier
+  return { frac, days, weeks: days / 7, weekly: frac / (days / 7) };
+}
+
+function improvementByRace(now, acts, spec, history = null) {
   const weeks = Array.isArray(window.WEEKS) ? window.WEEKS : [];
   const race = typeof RACE !== "undefined" ? RACE : parseDate(window.MARATHON_DATE);
   const daysLeft = Math.max(0, daysBetween(now, race));
@@ -1898,17 +2021,60 @@ function improvementByRace(now, acts, spec) {
   const peak = Math.max(1, ...weeks.map((w) => Number(w.km) || 0));
   const recent = typeof typicalWeeklyKm === "function" ? typicalWeeklyKm(acts, spec.sport) : null;
   const volumeGap = recent > 0 ? Math.max(0, Math.min(1, (peak - recent) / peak)) : 0.35;
-  const workGain = 0.058 * (1 - Math.exp(-work.length / 7));
-  const timeGain = 0.012 * Math.min(8, weeksLeft);
-  const volumeGain = 0.035 * volumeGap;
-  const taperFresh = future.some((w) => /taper/i.test(w.phase || "")) ? 0.012 : daysLeft > 3 ? 0.006 : 0;
-  let gain = Math.min(0.12, workGain + timeGain * 0.35 + volumeGain + taperFresh);
+  const workGain = 0.048 * (1 - Math.exp(-work.length / 7));
+  const timeGain = 0.01 * Math.min(8, weeksLeft);
+  const volumeGain = 0.028 * volumeGap;
+  const taperFresh = future.some((w) => /taper/i.test(w.phase || "")) ? 0.01 : daysLeft > 3 ? 0.005 : 0;
+  const marathonLike = (spec?.targetRunKm || 0) >= 30;
+  // Marathon with months left can move more; still capped well short of fantasy leaps.
+  const absCap = marathonLike ? (weeksLeft >= 12 ? 0.055 : weeksLeft >= 6 ? 0.045 : 0.03) : 0.07;
+  let gain = Math.min(absCap, workGain + timeGain * 0.4 + volumeGain + taperFresh);
   const load = trainingMetrics().load;
   if (load && (num(load.low) + num(load.high) + num(load.anaerobic)) > 0) {
     const hard = (num(load.high) + num(load.anaerobic)) / (num(load.low) + num(load.high) + num(load.anaerobic));
     if (hard > 0.55) gain *= 0.75;
   }
-  return gain;
+
+  const trend = observedPredictTrend(history);
+  if (trend) {
+    if (trend.frac <= 0.008) {
+      // Flat history: still allow plan-driven progress when many weeks remain.
+      gain = Math.min(gain, marathonLike ? (weeksLeft >= 10 ? 0.04 : 0.025) : 0.038);
+    } else {
+      const trendCap = Math.max(0, trend.weekly) * weeksLeft * (marathonLike ? 1.25 : 1.45) + (marathonLike ? 0.01 : 0.012);
+      gain = Math.min(gain, Math.max(marathonLike ? 0.018 : 0.02, trendCap));
+    }
+  }
+  return Math.max(0, gain);
+}
+
+/** Race-day projection: optimistic on remaining plan time, anchored to the user's goal, still realistic. */
+function projectFinishSec(currentSec, goalSec, now, acts, spec, history) {
+  if (!(currentSec > 0)) return currentSec;
+  const race = typeof RACE !== "undefined" ? RACE : parseDate(window.MARATHON_DATE);
+  const weeksLeft = Math.max(0, daysBetween(now, race) / 7);
+  const marathonLike = (spec?.targetRunKm || 0) >= 30;
+  const gain = improvementByRace(now, acts, spec, history);
+  let projected = currentSec * (1 - gain);
+
+  if (marathonLike && goalSec > 0 && weeksLeft > 0) {
+    const { longestRecent, weekKm } = recentRunDurability(acts, now);
+    // With months left, aim at the goal (or a touch under). Near race day, stay honest to today.
+    let aim = goalSec;
+    if (weeksLeft >= 12 && (longestRecent >= 26 || weekKm >= 40)) aim = goalSec * 0.99;
+    else if (weeksLeft >= 14) aim = goalSec * 0.995;
+    if (currentSec > aim) {
+      const closeFrac = Math.min(0.92, 0.42 + 0.075 * Math.min(10, weeksLeft));
+      const towardAim = currentSec - (currentSec - aim) * closeFrac;
+      projected = Math.min(projected, towardAim);
+    }
+    // Fastest allowed: goal-ish, not a fantasy 4:00 from a 4:40 today.
+    let fastestAllowed = goalSec * 0.985;
+    if (weeksLeft < 6) fastestAllowed = Math.max(goalSec, currentSec * 0.985);
+    if (weeksLeft < 3) fastestAllowed = Math.max(goalSec, currentSec * 0.992);
+    projected = Math.max(projected, fastestAllowed, currentSec * 0.94);
+  }
+  return projected;
 }
 
 function predictLeg(samples, date, toDist, exp) {
@@ -1951,8 +2117,6 @@ window.racePrediction = function racePrediction(acts, now) {
     }
   });
   const byDate = (a, b) => a.date < b.date ? -1 : a.date > b.date ? 1 : 0;
-  const lt = lactateSample(ymd(now));
-  if (lt) runSamples.push(lt);
   runSamples.sort(byDate);
   swimSamples.sort(byDate);
   bikeSamples.sort(byDate);
@@ -1974,28 +2138,97 @@ window.racePrediction = function racePrediction(acts, now) {
       : (spec.bikeKm || 0) >= 70 ? 8 * 60
         : 5 * 60;
 
+  const targetKm = spec.targetRunKm || 0;
+  const marathonLike = targetKm >= 30;
+
+  function distBoost(s) {
+    // For marathon targets, longer efforts are better evidence than a hot 5K VDOT.
+    if (!marathonLike) return 1;
+    const km = Number(s.distKm) || 0;
+    if (km >= 30) return 1.35;
+    if (km >= 21) return 1.25;
+    if (km >= 15) return 1.1;
+    if (km >= 10) return 1;
+    if (km >= 5) return 0.82;
+    return 0.7;
+  }
+
+  /**
+   * Race-time estimate as of `ds` from a rolling window of sessions.
+   * Averages many workouts (not a top-5 pick) with a gentle recency decay so
+   * one new run nudges the line instead of cliffing it.
+   */
+  function runRollingAsOf(ds) {
+    const prior = runSamples.filter((s) => s.date <= ds);
+    if (!prior.length) return { vdot: null, runSec: null, used: [] };
+    const asOf = parseDate(ds);
+    const windowDays = 28;
+    const halfLife = 12;
+    let from = ymd(addDays(asOf, -windowDays));
+    let pool = prior.filter((s) => s.date >= from);
+    // Need enough sessions for a stable average — widen before falling back.
+    if (pool.length < 4) {
+      from = ymd(addDays(asOf, -42));
+      pool = prior.filter((s) => s.date >= from);
+    }
+    if (pool.length < 3) {
+      from = ymd(addDays(asOf, -56));
+      pool = prior.filter((s) => s.date >= from);
+    }
+    if (!pool.length) pool = prior.slice(-6);
+
+    const scored = [];
+    pool.forEach((s) => {
+      if (!(s.vdot > 0)) return;
+      const age = Math.max(0, daysBetween(parseDate(s.date), asOf));
+      const ageW = Math.exp(-age / halfLife);
+      // Easy runs count, but lightly — quality/race/long drive the average.
+      const easyPen = s.source === "easy" ? 0.35 : 1;
+      const w = sourceRank(s.source) * ageW * distBoost(s) * easyPen;
+      if (w <= 0) return;
+      scored.push({ s, w });
+    });
+    if (!scored.length) return { vdot: null, runSec: null, used: [] };
+
+    // Use the whole window (cap only pathological volume), weighted — not top-N.
+    scored.sort((a, b) => b.w - a.w);
+    const usedRows = scored.slice(0, 16);
+    let vNum = 0, vDen = 0, tNum = 0, tDen = 0;
+    usedRows.forEach((row) => {
+      const sec = timeFromVdot(row.s.vdot, spec.targetRunKm * 1000);
+      if (!(sec > 0)) return;
+      vNum += row.s.vdot * row.w;
+      vDen += row.w;
+      tNum += sec * row.w;
+      tDen += row.w;
+    });
+    if (!(tDen > 0)) return { vdot: null, runSec: null, used: [] };
+    const used = usedRows.map((row) => row.s);
+    let runSec = tNum / tDen;
+    const vdot = vDen ? vNum / vDen : null;
+    if (marathonLike) {
+      runSec *= longRaceRealityFactor(spec.targetRunKm, used, acts, durabilityAsOf);
+      runSec = marathonHonestyBlend(runSec, goalRun, acts, durabilityAsOf);
+    }
+    return { vdot, runSec, used };
+  }
+
+  const from = start;
+  const endHist = now < race ? now : race;
+  // Freeze durability at chart end so a new long/volume doesn't cliff the last weeks.
+  const durabilityAsOf = endHist;
+
   function eventAt(date) {
     const ds = typeof date === "string" ? date : ymd(date);
     let runSec = null, swimSec = null, bikeSec = null, vdot = null;
     if (wantRun && spec.targetRunKm) {
-      const prior = runSamples.filter((s) => s.date <= ds);
-      const from = ymd(addDays(parseDate(ds), -21));
-      const recent = prior.filter((s) => s.date >= from);
-      // Races stay useful for months; keep a longer window than routine sessions.
-      const raceFrom = ymd(addDays(parseDate(ds), -400));
-      const races = prior.filter((s) => s.source === "race" && s.date >= raceFrom);
-      const perf = recent.filter((s) => s.source !== "easy");
-      const use = races.length ? races : (perf.length ? perf : recent);
-      vdot = use.length ? weightedVdot(use) : null;
-      const vo2 = num(trainingMetrics().vo2_run);
-      if (vdot && vo2 >= 25 && vo2 <= 85) {
-        const hard = use.some((s) => s.source === "race" || s.source === "quality" || (s.fraction != null && s.fraction >= 0.84));
-        // When we already have a race result, trust it more than Garmin VO2 blend.
-        const w = races.length ? 0.15 : (hard ? 0.3 : 0.45);
-        vdot = vdot * (1 - w) + vo2 * w;
+      const est = runRollingAsOf(ds);
+      vdot = est.vdot;
+      if (est.runSec > 0) {
+        runSec = est.runSec;
+      } else if (goalRun) {
+        runSec = goalRun;
       }
-      if (vdot) runSec = timeFromVdot(vdot, spec.targetRunKm * 1000);
-      else if (goalRun) runSec = goalRun;
     }
     if (wantSwim && spec.swimM) swimSec = predictLeg(swimSamples.filter((s) => s.date <= ds), ds, spec.swimM, 1.05);
     if (wantBike && spec.bikeKm) bikeSec = predictLeg(bikeSamples.filter((s) => s.date <= ds), ds, spec.bikeKm, 1.05);
@@ -2007,9 +2240,6 @@ window.racePrediction = function racePrediction(acts, now) {
     const timeSec = parts.reduce((s, n) => s + n, 0) + (parts.length >= 2 ? transSec : 0);
     return { timeSec, paceSec: runSec || timeSec, swimSec, bikeSec, runSec, vdot, complete: !!(swimSec && bikeSec && runSec) };
   }
-
-  const from = start;
-  const endHist = now < race ? now : race;
 
   const history = [];
   let last = null;
@@ -2030,11 +2260,17 @@ window.racePrediction = function racePrediction(acts, now) {
 
   const current = history[history.length - 1];
   const currentSec = current.timeSec;
-  const gain = now < race ? improvementByRace(now, acts, spec) : 0;
-  const projectedSec = currentSec * (1 - gain);
+  const projectedSec = now < race
+    ? projectFinishSec(currentSec, goalRun, now, acts, spec, history)
+    : currentSec;
+  const gain = currentSec > 0 ? Math.max(0, 1 - projectedSec / currentSec) : 0;
   const delta = Math.max(0, currentSec - projectedSec);
-  const optimisticSec = projectedSec - delta * 0.28;
-  const pessimisticSec = currentSec + Math.max(currentSec * 0.012, delta * 0.12);
+  // Fast edge of the fan: a little hope past projection, still short of fantasy.
+  const optimisticSec = Math.max(
+    projectedSec - Math.min(delta * 0.2, currentSec * 0.018),
+    goalRun > 0 ? goalRun * 0.98 : projectedSec * 0.985,
+  );
+  const pessimisticSec = currentSec + Math.max(currentSec * 0.012, delta * 0.2);
 
   const distLabel = spec.sport === "triathlon"
     ? [spec.swimM ? `${spec.swimM >= 1000 ? `${(spec.swimM / 1000).toFixed(spec.swimM % 1000 ? 1 : 0)} km` : `${spec.swimM} m`} swim` : null,
@@ -2047,22 +2283,13 @@ window.racePrediction = function racePrediction(acts, now) {
         : spec.targetRunKm ? `${spec.targetRunKm} km` : "";
 
   const incomplete = spec.sport === "triathlon" && current && !current.complete;
-  const usedHr = runSamples.some((s) => s.fraction != null);
-  const usedRace = runSamples.some((s) => s.source === "race");
-  const phys = trainingMetrics();
   const note = incomplete
     ? "Per-leg times fill in as you log swims and rides; run estimate is already active."
     : !runSamples.length && !swimSamples.length && !bikeSamples.length
       ? "From your plan race pace until there are timed sessions to work from."
       : spec.sport === "triathlon"
-        ? "Per-leg estimates from recent swim, bike and run sessions. Projection assumes you follow the rest of the plan."
-        : usedRace
-          ? "Anchored on recent race efforts (half/marathon/5–10K), not easy social runs. Projection assumes you follow the rest of the plan."
-          : phys.vo2_run
-            ? "From recent runs, with heart rate as the effort, blended with Garmin VO2max. Projection assumes you follow the rest of the plan."
-            : usedHr
-              ? "From recent runs, with heart rate as the effort. Easy social runs are down-weighted. Projection assumes you follow the rest of the plan."
-              : "From logged sessions. Projection assumes you follow the rest of the plan.";
+        ? "Per-leg estimates from recent swim, bike and run sessions."
+        : "";
 
   function scaleLeg(sec) {
     if (!(sec > 0)) return null;
@@ -2135,6 +2362,8 @@ window.racePrediction = function racePrediction(acts, now) {
     return null;
   })();
 
+  const goalSec = planGoalFinishSec(spec);
+
   return {
     spec,
     empty: false,
@@ -2150,6 +2379,7 @@ window.racePrediction = function racePrediction(acts, now) {
     projectedPaceSec: (current.paceSec || currentSec) * (projectedSec / currentSec),
     optimisticSec,
     pessimisticSec,
+    goalSec: goalSec > 0 ? goalSec : null,
     legs,
     pacingBands,
     complete: !incomplete,
@@ -2263,6 +2493,9 @@ function assessWeekSessions(week, acts, now) {
     const ds = ymd(addDays(start, i));
     const busy = !!(typeof BUSY !== "undefined" && BUSY[ds]);
     const trainable = (typeof plannedSportCats === "function" ? plannedSportCats(kind) : []).length > 0;
+    const matters = typeof sessionMattersForEvent === "function"
+      ? sessionMattersForEvent(kind, label)
+      : trainable;
     const plan = {
       week,
       i,
@@ -2280,6 +2513,7 @@ function assessWeekSessions(week, acts, now) {
       km,
       busy,
       trainable,
+      matters,
       done,
       key: isKeySession(kind, label),
       past: ds < todayYmd,
@@ -2288,10 +2522,10 @@ function assessWeekSessions(week, acts, now) {
       remaining: ds >= todayYmd && !done && !busy,
     };
   });
-  const missedKeys = days.filter((d) => d.key && d.past && !d.done && !d.busy);
-  const missedSessions = days.filter((d) => d.trainable && d.past && !d.done && !d.busy);
-  const remainingKeys = days.filter((d) => d.key && d.remaining);
-  const remainingTrainable = days.filter((d) => d.trainable && d.remaining);
+  const missedKeys = days.filter((d) => d.matters && d.key && d.past && !d.done && !d.busy);
+  const missedSessions = days.filter((d) => d.matters && d.past && !d.done && !d.busy);
+  const remainingKeys = days.filter((d) => d.matters && d.key && d.remaining);
+  const remainingTrainable = days.filter((d) => d.matters && d.remaining);
   return {
     week,
     days,
