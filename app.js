@@ -2163,10 +2163,17 @@ window.renderSettings = renderSettings;
 function renderProfile(acts, now) {
   const userEmail = window.CURRENT_USER_EMAIL || "";
   const username = window.CURRENT_PROFILE?.username || "";
-  const units = profileUnits();
-  const unitsLabel = units === "imperial" ? tt("settings.unitsImperial") : tt("settings.unitsMetric");
   const letter = (username || userEmail || "?").slice(0, 1).toUpperCase();
+  const panel = typeof window.profilePanel === "function" ? window.profilePanel() : "hub";
+  const body = typeof window.renderProfilePanel === "function"
+    ? window.renderProfilePanel(acts, now)
+    : `${typeof window.renderRecapEntry === "function" ? window.renderRecapEntry(acts, now) : ""}
+       ${renderPlanProgress(acts, now)}
+       ${renderYearStats(acts, now)}
+       ${renderStreak(acts, now)}`;
+  const showIdent = panel === "hub";
   return `
+    ${showIdent ? `
     <section class="hero compact profile-hero">
       <div class="profile-ident">
         <span class="profile-avatar" aria-hidden="true">${esc(letter)}</span>
@@ -2176,26 +2183,8 @@ function renderProfile(acts, now) {
           <p class="muted">${userEmail ? esc(userEmail) : tt("settings.nameHelp")}</p>
         </div>
       </div>
-    </section>
-    <section class="card">
-      <div class="card-head">
-        <div>
-          <div class="eyebrow">${tt("settings.prefsEyebrow")}</div>
-          <h2>${tt("settings.unitsTitle")}</h2>
-          <p class="muted" style="margin:6px 0 0">${tt("profile.unitsBefore", { units: unitsLabel })} <a href="/settings">${tt("profile.settingsLink")}</a>.</p>
-        </div>
-      </div>
-      <form class="settings-form" data-settings="units" novalidate>
-        ${unitsChoiceRow(units)}
-        <p class="form-error" role="alert"></p>
-        <p class="form-note" role="status"></p>
-        <button class="button" type="submit">${tt("settings.saveUnits")}</button>
-      </form>
-    </section>
-    ${renderPlanProgress(acts, now)}
-    ${renderYearStats(acts, now)}
-    ${renderStreak(acts, now)}
-    <p class="footnote">${acts.length ? "Year stats come from sessions you log here, Garmin sync, and CSV imports." : "Log a session from a day, sync Garmin from Connections, or import a Garmin Connect Activities.csv."}</p>`;
+    </section>` : ""}
+    ${body}`;
 }
 window.renderProfile = renderProfile;
 
@@ -5255,7 +5244,9 @@ function render(force = false) {
   });
   const app = document.getElementById("app");
   const prevRoute = app.dataset.route;
-  const sportKey = route === "profile" ? selectedYearSport() : route === "activities" ? `${selectedActivityYear(now)}-${selectedActivityFilter() || "all"}` : "";
+  const sportKey = route === "profile"
+    ? (typeof routeExtra === "function" ? routeExtra() : selectedYearSport())
+    : route === "activities" ? `${selectedActivityYear(now)}-${selectedActivityFilter() || "all"}` : "";
   const prevSport = app.dataset.sport;
   const rebuild = force || prevRoute !== route || prevSport !== sportKey;
   const stayingOnPlan = route === "plan" && prevRoute === "plan";
@@ -5961,6 +5952,12 @@ document.addEventListener("click", async (e) => {
   }
   // Setup-form strength mode / gear actions are handled in plan.js.
   if (btn.closest(".setup-form") && String(btn.dataset.action || "").startsWith("setup-")) return;
+  if (
+    typeof window.handleRecapAction === "function" &&
+    window.handleRecapAction(btn.dataset.action, btn, e)
+  ) {
+    return;
+  }
   if (btn.dataset.action === "close-dialog") dialog.close();
   if (btn.dataset.action === "open-day") {
     e.preventDefault();

@@ -29,9 +29,39 @@ function YEAR_SPORT_LABEL(cat) {
   return value === key ? String(cat || "") : value;
 }
 
+const PROFILE_PANELS = new Set(["plan", "year", "streak"]);
+
 function selectedYearSport() {
   const sport = routeExtra();
   return YEAR_SPORTS.includes(sport) ? sport : "run";
+}
+
+/** Hub | plan | year | streak — sports route into the year panel. */
+function profilePanel() {
+  const extra = typeof routeExtra === "function" ? routeExtra() : "";
+  if (PROFILE_PANELS.has(extra)) return extra;
+  if (YEAR_SPORTS.includes(extra)) return "year";
+  return "hub";
+}
+
+function profileBackLink() {
+  return `<p class="profile-back"><a class="button ghost small" href="/profile">${esc(tt("profile.back"))}</a></p>`;
+}
+
+function profileTeaserCard({ href, eyebrow, title, line, meta = "", metaUnit = "", visual = "" }) {
+  return `
+    <a class="card profile-tile${visual ? " has-visual" : ""}" href="${esc(href)}">
+      <div class="eyebrow">${esc(eyebrow)}</div>
+      <h2>${esc(title)}</h2>
+      ${
+        meta !== "" && meta != null
+          ? `<div class="profile-tile-meta"><strong>${esc(String(meta))}</strong>${metaUnit ? `<span>${esc(metaUnit)}</span>` : ""}</div>`
+          : ""
+      }
+      ${visual ? `<div class="profile-tile-visual">${visual}</div>` : ""}
+      ${line ? `<p class="muted profile-tile-line">${esc(line)}</p>` : ""}
+      <span class="profile-tile-go" aria-hidden="true">→</span>
+    </a>`;
 }
 
 function chartDist(cat, dist) {
@@ -210,19 +240,66 @@ function planProgressStats(acts, now) {
   };
 }
 
-function renderPlanProgress(acts, now) {
+function planPhasesVisual(stats) {
+  if (!stats || !PHASES.length) return "";
+  const pct = Math.max(0, Math.min(100, Number(stats.pct) || 0));
+  const phaseName = stats.phase?.name || "";
+  const segs = PHASES.map((p) => {
+    const active = phaseName && p.name === phaseName;
+    const flex = Math.max(1, (p.to || 0) - (p.from || 0) + 1);
+    return `<div class="profile-tile-phase p-${esc(p.name)}${active ? " active" : ""}" style="flex:${flex}" title="${esc(p.name)}"><span>${esc(p.name)}</span></div>`;
+  }).join("");
+  return `
+    <div class="profile-tile-phases is-vertical" aria-hidden="true">
+      <div class="profile-tile-phases-track">
+        ${segs}
+        <i class="profile-tile-phases-marker" style="top:${pct}%"></i>
+      </div>
+      <div class="profile-tile-phases-side">
+        <div class="profile-tile-phases-rail"><span style="height:${pct}%"></span></div>
+        <div class="profile-tile-phases-caption">${esc(String(stats.pct))}%</div>
+      </div>
+    </div>`;
+}
+
+function renderPlanProgressTeaser(acts, now) {
+  const stats = planProgressStats(acts, now);
+  if (!stats) {
+    return profileTeaserCard({
+      href: "/profile/plan",
+      eyebrow: tt("profile.planEyebrow"),
+      title: tt("profile.planEmptyTitle"),
+      line: tt("profile.planEmptyLine"),
+    });
+  }
+  const days = stats.finished ? 0 : Math.max(0, stats.daysToRace);
+  return profileTeaserCard({
+    href: "/plan",
+    eyebrow: tt("profile.planEyebrow"),
+    title: eventLabel(),
+    line: stats.finished
+      ? tt("profile.planDoneLine")
+      : tt("profile.planLine", { week: stats.wk, weeks: stats.totalWeeks, phase: stats.phase.name || "—" }),
+    meta: days,
+    metaUnit: tt("profile.planDaysUnit"),
+    visual: planPhasesVisual(stats),
+  });
+}
+
+function renderPlanProgressDetail(acts, now) {
   const stats = planProgressStats(acts, now);
   if (!stats) {
     return `
+      ${profileBackLink()}
       <section class="card">
         <div class="card-head">
           <div>
-            <div class="eyebrow">Your plan</div>
-            <h2>No plan yet</h2>
+            <div class="eyebrow">${esc(tt("profile.planEyebrow"))}</div>
+            <h2>${esc(tt("profile.planEmptyTitle"))}</h2>
           </div>
         </div>
-        <p class="muted">Start a plan to see week progress, remaining sessions and how close you are to race day.</p>
-        <button class="button" type="button" data-action="start-plan">Start plan</button>
+        <p class="muted">${esc(tt("profile.planEmptyLine"))}</p>
+        <button class="button" type="button" data-action="start-plan">${esc(tt("home.startPlan"))}</button>
       </section>`;
   }
   const sessionPct = stats.planned ? Math.round((stats.done / stats.planned) * 100) : 0;
@@ -232,10 +309,11 @@ function renderPlanProgress(acts, now) {
       ? `Week ${stats.wk} of ${stats.totalWeeks} · ${esc(stats.phase.name)}`
       : `Starts in ${daysBetween(now, START)} days · ${esc(stats.phase.name)}`;
   return `
+    ${profileBackLink()}
     <section class="card">
       <div class="card-head">
         <div>
-          <div class="eyebrow">Plan progress</div>
+          <div class="eyebrow">${esc(tt("profile.planEyebrow"))}</div>
           <h2>${esc(eventLabel())}</h2>
           <p class="muted" style="margin:6px 0 0">${status}</p>
         </div>
@@ -259,14 +337,87 @@ function renderPlanProgress(acts, now) {
         <div><span>Phase</span><strong>${esc(stats.phase.name || "—")}</strong></div>
         <div><span>Race</span><strong>${fmt(RACE, { day: "numeric", month: "short" })}</strong></div>
       </div>
-      <div class="plan-actions">
-        <p class="muted small-text">Want a different event? Remove this plan and create a new one. Activities stay on your account.</p>
-        <button class="button ghost small" type="button" data-action="remove-plan">Remove plan</button>
-      </div>
     </section>`;
 }
 
-function renderYearStats(acts, now) {
+function renderPlanProgress(acts, now) {
+  return renderPlanProgressDetail(acts, now);
+}
+
+/** Mini day→km chart for the current month (tile preview). */
+function volumeMonthChartVisual(acts, now = new Date()) {
+  const year = now.getFullYear();
+  const monthIndex = now.getMonth();
+  const today = now.getDate();
+  const daysInMonth = new Date(year, monthIndex + 1, 0).getDate();
+  const prefix = `${year}-${String(monthIndex + 1).padStart(2, "0")}-`;
+  const daily = Array.from({ length: daysInMonth + 1 }, () => 0);
+  (acts || []).forEach((a) => {
+    if (!a?.date || !String(a.date).startsWith(prefix)) return;
+    const day = Number(String(a.date).slice(8, 10));
+    if (!(day >= 1 && day <= daysInMonth)) return;
+    daily[day] += chartDist(a.cat, a.dist || 0);
+  });
+  const values = [];
+  for (let d = 1; d <= daysInMonth; d += 1) values.push(daily[d] || 0);
+  const through = Math.max(1, Math.min(daysInMonth, today));
+  const peak = Math.max(0, ...values.slice(0, through));
+  const W = 160;
+  const H = 44;
+  const padL = 2;
+  const padR = 4;
+  const padT = 4;
+  const padB = 3;
+  const maxVal = Math.max(peak, 1);
+  const x = (day) => padL + ((day - 1) / Math.max(1, daysInMonth - 1)) * (W - padL - padR);
+  const y = (v) => H - padB - (v / maxVal) * (H - padT - padB);
+  const points = [];
+  for (let d = 1; d <= through; d += 1) {
+    points.push(`${x(d).toFixed(1)},${y(values[d - 1] || 0).toFixed(1)}`);
+  }
+  const linePoints = points.join(" ");
+  const areaPoints = [
+    `${x(1).toFixed(1)},${(H - padB).toFixed(1)}`,
+    ...points,
+    `${x(through).toFixed(1)},${(H - padB).toFixed(1)}`,
+  ].join(" ");
+  const todayX = x(through).toFixed(1);
+  const todayY = y(values[through - 1] || 0).toFixed(1);
+  const monthLabel = now.toLocaleDateString(typeof window.localeTag === "function" ? window.localeTag() : "en-GB", { month: "short" });
+  return `
+    <div class="profile-tile-volume" aria-hidden="true">
+      <svg class="profile-tile-volume-chart" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">
+        <polygon class="area" points="${areaPoints}"></polygon>
+        <polyline class="line" fill="none" points="${linePoints}"></polyline>
+        <circle class="today" cx="${todayX}" cy="${todayY}" r="2.6"></circle>
+      </svg>
+      <span class="profile-tile-volume-label">${esc(monthLabel)}</span>
+    </div>`;
+}
+
+function monthSessionCount(acts, now = new Date()) {
+  const prefix = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-`;
+  return (acts || []).filter((a) => a?.date && String(a.date).startsWith(prefix)).length;
+}
+
+function renderYearStatsTeaser(acts, now) {
+  const year = now.getFullYear();
+  const stats = yearSportStats(acts, year);
+  const monthSessions = monthSessionCount(acts, now);
+  return profileTeaserCard({
+    href: "/profile/year",
+    eyebrow: tt("profile.yearEyebrow"),
+    title: tt("profile.yearTitle", { year }),
+    line: stats.count
+      ? tt("profile.yearMonthLine", { count: monthSessions })
+      : tt("profile.yearEmptyLine"),
+    meta: stats.count || "",
+    metaUnit: stats.count ? tt("profile.yearSessionsUnit") : "",
+    visual: volumeMonthChartVisual(acts, now),
+  });
+}
+
+function renderYearStatsDetail(acts, now) {
   const year = now.getFullYear();
   const stats = yearSportStats(acts, year);
   const selected = selectedYearSport();
@@ -281,60 +432,120 @@ function renderYearStats(acts, now) {
       </a>`;
   }).join("");
   return `
+    ${profileBackLink()}
     <section class="card">
       <div class="card-head">
         <div>
-          <div class="eyebrow">This year</div>
-          <h2>${year} volume</h2>
+          <div class="eyebrow">${esc(tt("profile.yearEyebrow"))}</div>
+          <h2>${esc(tt("profile.yearTitle", { year }))}</h2>
         </div>
         ${stats.count
-          ? `<a class="button small" href="/activities">See all ${stats.count} activities</a>`
-          : `<span class="muted">Import a CSV to fill this in</span>`}
+          ? `<a class="button small" href="/activities">${esc(tt("profile.yearSeeAll", { count: stats.count }))}</a>`
+          : `<span class="muted">${esc(tt("profile.yearEmptyLine"))}</span>`}
       </div>
       <div class="year-stats">${cards}</div>
       ${renderYearMonthChart(acts, now, selected)}
     </section>`;
 }
 
-function renderStreak(acts, now) {
+function renderYearStats(acts, now) {
+  return renderYearStatsDetail(acts, now);
+}
+
+function streakWeekLevel(acts, start, nowMon) {
+  const info = weekSportStats(acts, start);
+  const future = start > nowMon;
+  const cur = ymd(start) === ymd(nowMon);
+  const level = future || !info.count ? 0 : info.count >= 4 ? 3 : info.count >= 2 ? 2 : 1;
+  const sports = YEAR_SPORTS.filter((c) => info.byCat[c]).join(", ");
+  const title = `${short(start)} – ${short(addDays(start, 6))}${info.count ? ` · ${info.count} activit${info.count === 1 ? "y" : "ies"}${sports ? ` (${sports})` : ""}` : " · rest week"}`;
+  return { level, cur, future, title, count: info.count || 0 };
+}
+
+function streakMonths(acts, now) {
   const year = now.getFullYear();
-  const { current, longest, weeks } = weeklyStreaks(acts, now);
+  const { weeks } = weeklyStreaks(acts, now);
   const nowMon = mondayOf(now);
   const months = [];
   weeks.forEach((start) => {
-    const info = weekSportStats(acts, start);
-    const future = start > nowMon;
-    const cur = ymd(start) === ymd(nowMon);
-    const level = future || !info.count ? 0 : info.count >= 4 ? 3 : info.count >= 2 ? 2 : 1;
-    const sports = YEAR_SPORTS.filter((c) => info.byCat[c]).join(", ");
-    const title = `${short(start)} – ${short(addDays(start, 6))}${info.count ? ` · ${info.count} activit${info.count === 1 ? "y" : "ies"}${sports ? ` (${sports})` : ""}` : " · rest week"}`;
+    const cell = streakWeekLevel(acts, start, nowMon);
     const labelDate = start.getFullYear() < year ? new Date(year, 0, 1) : start;
     const key = `${year}-${labelDate.getMonth()}`;
     let month = months.find((m) => m.key === key);
     if (!month) {
-      month = { key, name: labelDate.toLocaleDateString(typeof window.localeTag === "function" ? window.localeTag() : "en-GB", { month: "short" }), cells: [] };
+      month = {
+        key,
+        monthIndex: labelDate.getMonth(),
+        name: labelDate.toLocaleDateString(typeof window.localeTag === "function" ? window.localeTag() : "en-GB", { month: "short" }),
+        cells: [],
+      };
       months.push(month);
     }
-    month.cells.push(`<span class="streak-cell lvl-${level}${cur ? " cur" : ""}${future ? " future" : ""}" title="${esc(title)}"></span>`);
+    month.cells.push(cell);
   });
+  return months;
+}
+
+function streakMonthDotsHtml(months, { currentOnly = false, now = new Date() } = {}) {
+  const rows = currentOnly
+    ? months.filter((m) => m.monthIndex === now.getMonth())
+    : months;
+  if (!rows.length) return "";
+  return rows
+    .map((m) => {
+      const cells = m.cells
+        .map(
+          (c) =>
+            `<span class="streak-cell lvl-${c.level}${c.cur ? " cur" : ""}${c.future ? " future" : ""}" title="${esc(c.title)}"></span>`
+        )
+        .join("");
+      return currentOnly
+        ? `<div class="profile-tile-streak" aria-hidden="true">
+            <div class="profile-tile-streak-weeks">${cells}</div>
+          </div>`
+        : `<div class="streak-month">
+            <span class="streak-month-label">${m.name}</span>
+            <div class="streak-weeks">${cells}</div>
+          </div>`;
+    })
+    .join("");
+}
+
+function renderStreakTeaser(acts, now) {
+  const { current, longest } = weeklyStreaks(acts, now);
+  const months = streakMonths(acts, now);
+  const month = months.find((m) => m.monthIndex === now.getMonth());
+  const activeWeeks = (month?.cells || []).filter((c) => !c.future && c.level > 0).length;
+  const visual = streakMonthDotsHtml(months, { currentOnly: true, now });
+  return profileTeaserCard({
+    href: "/profile/streak",
+    eyebrow: tt("profile.streakEyebrow"),
+    title: current ? tt("profile.streakTitle") : tt("profile.streakEmptyTitle"),
+    line: tt("profile.streakMonthLine", { count: activeWeeks }),
+    meta: current || longest || "",
+    metaUnit: current || longest ? tt("profile.streakUnit") : "",
+    visual,
+  });
+}
+
+function renderStreakDetail(acts, now) {
+  const { current, longest } = weeklyStreaks(acts, now);
+  const months = streakMonths(acts, now);
   const headline = current
-    ? `${current} week${current === 1 ? "" : "s"} in a row`
-    : "No active streak";
+    ? `${tt("profile.streakTitle")} · ${current}`
+    : tt("profile.streakEmptyTitle");
   return `
+    ${profileBackLink()}
     <section class="card">
       <div class="card-head">
         <div>
-          <div class="eyebrow">Weekly streak</div>
-          <h2>${headline}</h2>
-          <p class="muted" style="margin:6px 0 0">Longest this year: ${longest} week${longest === 1 ? "" : "s"}. A week counts when you log any run, swim, bike, e-bike or walk.</p>
+          <div class="eyebrow">${esc(tt("profile.streakEyebrow"))}</div>
+          <h2>${esc(headline)}</h2>
+          <p class="muted" style="margin:6px 0 0">${esc(tt("profile.streakDetailLine", { longest }))}</p>
         </div>
       </div>
       <div class="streak-year">
-        ${months.map((m) => `
-          <div class="streak-month">
-            <span class="streak-month-label">${m.name}</span>
-            <div class="streak-weeks">${m.cells.join("")}</div>
-          </div>`).join("")}
+        ${streakMonthDotsHtml(months)}
       </div>
       <div class="legend streak-legend">
         <span>Less</span>
@@ -343,6 +554,32 @@ function renderStreak(acts, now) {
       </div>
     </section>`;
 }
+
+function renderStreak(acts, now) {
+  return renderStreakDetail(acts, now);
+}
+
+function renderProfileHub(acts, now) {
+  return `
+    <div class="profile-hub">
+      ${typeof window.renderRecapEntry === "function" ? window.renderRecapEntry(acts, now) : ""}
+      <div class="profile-tiles">
+        ${renderPlanProgressTeaser(acts, now)}
+        ${renderYearStatsTeaser(acts, now)}
+        ${renderStreakTeaser(acts, now)}
+      </div>
+    </div>`;
+}
+
+function renderProfilePanel(acts, now) {
+  const panel = profilePanel();
+  if (panel === "plan") return renderPlanProgressDetail(acts, now);
+  if (panel === "year") return renderYearStatsDetail(acts, now);
+  if (panel === "streak") return renderStreakDetail(acts, now);
+  return renderProfileHub(acts, now);
+}
+window.renderProfilePanel = renderProfilePanel;
+window.profilePanel = profilePanel;
 
 function renderChart(acts, now) {
   const W = 900, H = 220, pad = 28, n = WEEKS.length;
