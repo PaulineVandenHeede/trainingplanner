@@ -101,6 +101,7 @@
           <a href="/profile" role="menuitem" data-route="profile" data-i18n="nav.overview">Overview</a>
           <a href="/connections" role="menuitem" data-route="connections" data-i18n="nav.connections">Connections</a>
           <a href="/settings" role="menuitem" data-route="settings" data-i18n="nav.settings">Settings</a>
+          <a href="/admin" role="menuitem" data-route="admin" data-admin-only hidden>Admin</a>
           <button type="button" role="menuitem" class="account-menu-action" data-action="import" data-i18n="nav.importAria">Import CSV</button>
           <button type="button" role="menuitem" class="account-menu-action" data-action="logout" data-i18n="nav.logout">Sign out</button>
         </div>
@@ -115,6 +116,7 @@
   </header>
   <main id="app"><p class="muted auth-loading" data-i18n="common.loading">Loading…</p></main>
   <dialog id="day-dialog"></dialog>
+  <dialog id="log-dialog"></dialog>
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.js"></script>
   <script src="/config.js"></script>
   <script src="/i18n.js"></script>
@@ -123,6 +125,7 @@
   <script src="/plan.js"></script>
   <script src="/auth.js"></script>
   <script src="/coach.js"></script>
+  <script src="/workout-export.js"></script>
   <script src="/app.js"></script>
   <script src="/gear.js"></script>
   <script src="/connections.js"></script>
@@ -130,5 +133,6 @@
   <script src="https://cdn.jsdelivr.net/npm/html-to-image@1.11.11/dist/html-to-image.js"></script>
   <script src="/recap.js"></script>
   <script src="/home.js"></script>
+  <script src="/admin.js"></script>
 </body>
 </html>

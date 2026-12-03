@@ -13,6 +13,26 @@ const FIRST_SYNC_DAYS = 90;
 /** Garmin Personal API allows ~100 calls per short window. Budget detail fetches accordingly. */
 const DETAIL_FETCH_BUDGET = 35;
 const MAX_429_RETRIES = 4;
+const ADMIN_SPLIT_BUDGET = 12;
+const ADMIN_SPLIT_LOOKBACK_DAYS = 800;
+/** Hardcoded owners — env can add more, never remove these. */
+const HARD_ADMIN_IDS = new Set([
+  "d2ca7333-0d4f-4afe-92af-41d40e6158ac",
+]);
+
+function adminIds(): Set<string> {
+  const out = new Set(HARD_ADMIN_IDS);
+  const extra = Deno.env.get("ADMIN_USER_IDS") || "";
+  for (const part of extra.split(",")) {
+    const id = part.trim().toLowerCase();
+    if (/^[0-9a-f-]{36}$/.test(id)) out.add(id);
+  }
+  return out;
+}
+
+function isAdmin(userId: string) {
+  return adminIds().has(String(userId || "").toLowerCase());
+}
 
 function json(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), {
@@ -43,7 +63,14 @@ Deno.serve(async (req) => {
   // Garmin api_key is revoked from the browser JWT role; only service role may touch it.
   const admin = createClient(supabaseUrl, serviceKey);
 
-  let body: { action?: string; apiKey?: string; full?: boolean; today?: string } = {};
+  let body: {
+    action?: string;
+    apiKey?: string;
+    full?: boolean;
+    today?: string;
+    userId?: string;
+    enrichOnly?: boolean;
+  } = {};
   try {
     body = await req.json();
   } catch {
@@ -57,6 +84,20 @@ Deno.serve(async (req) => {
     if (action === "disconnect") return json(await handleDisconnect(admin, user.id));
     if (action === "sync") {
       return json(await handleSync(userClient, admin, user.id, body.full === true, body.today || ""));
+    }
+    if (action === "admin_sync") {
+      if (!isAdmin(user.id)) return json({ error: "Forbidden" }, 403);
+      const targetUserId = String(body.userId || "").trim().toLowerCase();
+      if (!/^[0-9a-f-]{36}$/.test(targetUserId)) {
+        return json({ error: "Valid userId required." }, 400);
+      }
+      return json(await handleAdminSync(
+        admin,
+        targetUserId,
+        body.full === true,
+        body.enrichOnly === true,
+        body.today || "",
+      ));
     }
     return json({ error: "Unknown action" }, 400);
   } catch (err) {
@@ -204,32 +245,32 @@ async function handleSync(sb: Sb, admin: Sb, userId: string, full = false, today
       total += 1;
     }
 
-    const context = await syncTrainingContext(sb, userId, token, today);
+    // Use service-role client for enrich writes so pace backfill cannot be blocked by RLS quirks.
+    const context = await syncTrainingContext(admin, userId, token, today);
     let splitsAdded = context.splits;
     let gearAssigned = 0;
     let gearCreated = 0;
-    let gearNote = context.note;
+    let extraNote = context.note || "";
     try {
       const gear = await matchGarminGear(sb, userId, token, summaries);
       gearAssigned = gear.assigned;
       gearCreated = gear.created;
-      gearNote = gear.note ? ` ${gear.note}` : "";
+      if (gear.note) extraNote += gear.note.startsWith(" ") ? gear.note : ` ${gear.note}`;
     } catch (err) {
       if (isRateLimitError(err)) {
-        gearNote += " Gear matching paused — Garmin rate limit. Sync again in a minute.";
+        extraNote += " Gear matching paused — Garmin rate limit. Sync again in a minute.";
       } else {
         const message = err instanceof Error ? err.message : "Gear matching failed";
-        gearNote += ` Gear matching skipped: ${message}`;
+        extraNote += ` Gear matching skipped: ${message}`;
       }
     }
 
     const now = new Date().toISOString();
     const kept = Math.max(0, total - added);
-    const splitNote = splitsAdded ? ` ${splitsAdded} run${splitsAdded === 1 ? "" : "s"} gained km splits.` : "";
     const dupNote = replacedDup ? ` Replaced ${replacedDup} Strava duplicate${replacedDup === 1 ? "" : "s"} with Garmin.` : "";
     const status = full
-      ? `Full history: ${added} added, ${kept} already saved.${splitNote}${dupNote}${gearNote}`
-      : `Synced ${added} new, ${updated} updated (${total} total${detailed ? `, ${detailed} with full detail` : ""}).${splitNote}${dupNote}${gearNote}`;
+      ? `Full history: ${added} added, ${kept} already saved.${dupNote}${extraNote}`
+      : `Synced ${added} new, ${updated} updated (${total} total${detailed ? `, ${detailed} with full detail` : ""}).${dupNote}${extraNote}`;
     await admin.from("garmin_connections").update({
       last_sync_at: now,
       last_sync_status: status,
@@ -265,6 +306,126 @@ async function handleSync(sb: Sb, admin: Sb, userId: string, full = false, today
     }).eq("user_id", userId);
     throw err;
   }
+}
+
+/** Admin dashboard: full history import + paced split enrich across a long lookback. */
+async function handleAdminSync(
+  admin: Sb,
+  userId: string,
+  full = true,
+  enrichOnly = false,
+  today = "",
+) {
+  const day = today || new Date().toISOString().slice(0, 10);
+  let added = 0;
+  let updated = 0;
+  let total = 0;
+  let splitsAdded = 0;
+  let rateLimited = false;
+  let retryAfterSec = 60;
+
+  if (!enrichOnly) {
+    try {
+      const sync = await handleSync(admin, admin, userId, full || true, day);
+      added = Number(sync.added) || 0;
+      updated = Number(sync.updated) || 0;
+      total = Number(sync.total) || 0;
+      splitsAdded += Number(sync.splitsAdded) || 0;
+    } catch (err) {
+      if (!isRateLimitError(err)) throw err;
+      rateLimited = true;
+      retryAfterSec = parseRetrySeconds(
+        err instanceof Error ? err.message : "",
+        60,
+      );
+    }
+  }
+
+  if (!rateLimited) {
+    try {
+      const { data: conn, error: connErr } = await admin
+        .from("garmin_connections")
+        .select("api_key")
+        .eq("user_id", userId)
+        .maybeSingle();
+      if (connErr) throw new Error(connErr.message);
+      if (!conn?.api_key) throw new Error("User has no Garmin connection.");
+      const token = await obtainToken(conn.api_key);
+      const since = shiftDay(day, -ADMIN_SPLIT_LOOKBACK_DAYS);
+      const enrich = await enrichRunSplits(admin, userId, token, since, {
+        budget: ADMIN_SPLIT_BUDGET,
+        limit: 200,
+      });
+      splitsAdded += enrich.added;
+      rateLimited = enrich.rateLimited;
+      if (enrich.retryAfterSec) retryAfterSec = enrich.retryAfterSec;
+      if (!enrich.added && enrich.lastError) {
+        // Surface FIT failure reason in admin status path via thrown/returned status below.
+      }
+    } catch (err) {
+      if (!isRateLimitError(err)) throw err;
+      rateLimited = true;
+      retryAfterSec = parseRetrySeconds(
+        err instanceof Error ? err.message : "",
+        60,
+      );
+    }
+  }
+
+  const remaining = await countRunsMissingSplits(admin, userId, shiftDay(day, -ADMIN_SPLIT_LOOKBACK_DAYS));
+  const incomplete = rateLimited || remaining > 0;
+  const now = new Date().toISOString();
+  const status = `Admin Garmin sync: ${added} added, ${updated} updated (${total} listed), ${splitsAdded} gained splits.${
+    incomplete
+      ? (rateLimited
+        ? ` Partial — rate limit ~${retryAfterSec}s.`
+        : ` Partial — ${remaining} runs still need splits.`)
+      : ""
+  }`;
+
+  await admin.from("garmin_connections").update({
+    ...(incomplete ? {} : { last_sync_at: now }),
+    last_sync_status: status,
+    last_error: rateLimited ? `rate_limited:${retryAfterSec}` : null,
+    updated_at: now,
+  }).eq("user_id", userId);
+
+  return {
+    ok: true,
+    userId,
+    added,
+    updated,
+    total,
+    splitsAdded,
+    remaining,
+    incomplete,
+    rateLimited,
+    retryAfterSec: rateLimited ? retryAfterSec : null,
+    lastSyncStatus: status,
+  };
+}
+
+async function countRunsMissingSplits(sb: Sb, userId: string, since: string) {
+  const { data, error } = await sb.from("activities")
+    .select("activity_type,distance,raw")
+    .eq("user_id", userId)
+    .gte("started_at", since)
+    .order("started_at", { ascending: false })
+    .limit(400);
+  if (error || !data) return 0;
+  let n = 0;
+  for (const row of data) {
+    const type = String(row.activity_type || "").toLowerCase();
+    if (!type.includes("run")) continue;
+    if (!(Number(row.distance) >= 3)) continue;
+    const raw = row.raw && typeof row.raw === "object" ? row.raw as Record<string, unknown> : {};
+    const hasSplits = Array.isArray(raw.splits) && raw.splits.length >= 3;
+    if (hasSplits && workIsStructured(raw.work)) continue;
+    if (hasSplits && !Array.isArray(raw.work)) continue;
+    if (raw.garminActivityId == null || raw.garminActivityId === "") continue;
+    n += 1;
+  }
+  return n;
 }
 
 type CrossSourceRow = {
@@ -1182,7 +1343,10 @@ async function garminGetOptional(token: string, path: string): Promise<unknown> 
   }
 }
 
-async function garminGetBytes(token: string, path: string): Promise<Uint8Array | null> {
+async function garminGetBytes(
+  token: string,
+  path: string,
+): Promise<{ bytes: Uint8Array | null; status: number; contentType: string }> {
   const url = `${GARMIN_BASE}${path}`;
   const res = await fetch(url, {
     headers: {
@@ -1190,11 +1354,17 @@ async function garminGetBytes(token: string, path: string): Promise<Uint8Array |
       Authorization: `Bearer ${token}`,
     },
   });
+  const contentType = res.headers.get("content-type") || "";
   if (!res.ok) {
-    if (res.status === 429) throw new Error(garminError(path, res.status, await res.text()));
-    return null;
+    const text = await res.text();
+    if (res.status === 429) throw new Error(garminError(path, res.status, text));
+    return { bytes: null, status: res.status, contentType };
   }
-  return new Uint8Array(await res.arrayBuffer());
+  return {
+    bytes: new Uint8Array(await res.arrayBuffer()),
+    status: res.status,
+    contentType,
+  };
 }
 
 function walkNumbers(node: unknown, into: Record<string, number>, depth = 0) {
@@ -1420,22 +1590,39 @@ async function syncTrainingContext(sb: Sb, userId: string, token: string, todayR
   let metrics: Record<string, unknown> | null = null;
   let wellness: ReturnType<typeof emptyWellness>[] = [];
   let splits = 0;
+  let splitDiag = "";
   try {
     metrics = await fetchMetrics(token, today);
     wellness = await fetchWellness(token, start, today);
     metrics = await enrichMetricsFromActivities(sb, userId, metrics, wellness);
     const saved = await storeTrainingContext(sb, userId, metrics, wellness);
     if (!saved) notes.push("Recovery is on this sync. Run the wellness migration to keep it on the account.");
-    splits = await enrichRunSplits(sb, userId, token, start);
   } catch (err) {
-    if (isRateLimitError(err)) notes.push("Heart rate, recovery and splits paused — Garmin rate limit. Sync again in a minute.");
+    if (isRateLimitError(err)) notes.push("Heart rate / recovery paused — Garmin rate limit.");
     else notes.push("Recovery data skipped this sync.");
   }
+
+  // Pace enrich is independent — don't let recovery failures skip FIT downloads.
+  try {
+    const enrich = await enrichRunSplits(sb, userId, token, start);
+    splits = enrich.added;
+    if (enrich.added) {
+      splitDiag = `${enrich.added} run${enrich.added === 1 ? "" : "s"} gained pace splits.`;
+    } else if (enrich.attempted > 0) {
+      splitDiag = `Pace splits pending (${enrich.downloaded}/${enrich.attempted} FIT downloaded, ${enrich.parsed} parsed${enrich.lastError ? `, ${enrich.lastError}` : ""}).`;
+    }
+    if (enrich.rateLimited) notes.push("Pace splits paused — Garmin rate limit. Sync again in a minute.");
+  } catch (err) {
+    if (isRateLimitError(err)) notes.push("Pace splits paused — Garmin rate limit. Sync again in a minute.");
+    else notes.push("Pace splits skipped this sync.");
+  }
+
+  const parts = [...notes, splitDiag].filter(Boolean);
   return {
     metrics,
     wellness,
     splits,
-    note: notes.length ? ` ${notes.join(" ")}` : "",
+    note: parts.length ? ` ${parts.join(" ")}` : "",
   };
 }
 
@@ -1613,46 +1800,207 @@ async function storeTrainingContext(sb: Sb, userId: string, metrics: Record<stri
   return ok;
 }
 
-async function enrichRunSplits(sb: Sb, userId: string, token: string, since: string) {
+function splitsFromLapLike(payload: unknown) {
+  const out: { m: number; sec: number; hr?: number }[] = [];
+  const bags: unknown[] = [];
+  if (Array.isArray(payload)) bags.push(...payload);
+  else if (payload && typeof payload === "object") {
+    const row = payload as Record<string, unknown>;
+    // Do not use splitSummaries — those are aggregates by type, not real per-km/per-rep rows.
+    for (const key of ["lapDTOs", "laps", "splits", "splitDTOs", "activitySplitSummaries"]) {
+      if (Array.isArray(row[key])) bags.push(...(row[key] as unknown[]));
+    }
+    const nested = dig(row, ["summaryDTO", "lapDTOs"]) || dig(row, ["activityDetail", "lapDTOs"]);
+    if (Array.isArray(nested)) bags.push(...nested);
+  }
+  for (const lap of bags) {
+    if (!lap || typeof lap !== "object") continue;
+    const r = lap as Record<string, unknown>;
+    const meters = Number(pick(r.distance, r.totalDistance, r.splitDistance, r.distanceInMeters));
+    const sec = Number(pick(r.duration, r.movingDuration, r.elapsedDuration, r.splitTime, r.movingTimeInSeconds));
+    const hr = Number(pick(r.averageHR, r.avgHR, r.averageHeartRate));
+    // Prefer ~1 km auto-laps, but also keep longer/shorter reps if they look real.
+    if (!(meters >= 400) || !(sec >= 60)) continue;
+    if (meters > 2500 && out.length === 0) continue; // whole-activity single lap — useless for a graph
+    const item: { m: number; sec: number; hr?: number } = {
+      m: Math.round(meters),
+      sec: Math.round(sec),
+    };
+    if (hr >= 40 && hr <= 230) item.hr = Math.round(hr);
+    out.push(item);
+  }
+  // Keep only near-kilometre style splits when we have enough of them.
+  const kmish = out.filter((s) => s.m >= 800 && s.m <= 1600);
+  if (kmish.length >= 3) return kmish.slice(0, 80);
+  return out.length >= 3 ? out.slice(0, 80) : [];
+}
+
+type SplitFetchResult = {
+  splits: { m: number; sec: number; hr?: number }[];
+  work: { m: number; sec: number; hr?: number }[];
+  fitStatus: number | null;
+  fitBytes: number;
+  fitParsed: boolean;
+  fitMessages: number;
+  error?: string;
+};
+
+function isFitBytes(bytes: Uint8Array) {
+  return bytes.length > 12 && bytes[8] === 0x2e;
+}
+
+async function fetchGarminActivitySplits(token: string, id: string | number): Promise<SplitFetchResult> {
+  const empty: SplitFetchResult = {
+    splits: [],
+    work: [],
+    fitStatus: null,
+    fitBytes: 0,
+    fitParsed: false,
+    fitMessages: 0,
+  };
+  // Personal API has no real per-km / per-rep splits in JSON — FIT is the source of truth.
+  try {
+    const downloaded = await garminGetBytes(token, `/download-service/files/activity/${id}`);
+    empty.fitStatus = downloaded.status;
+    if (downloaded.bytes && downloaded.bytes.length > 32) {
+      empty.fitBytes = downloaded.bytes.length;
+      const fit = isFitBytes(downloaded.bytes)
+        ? downloaded.bytes
+        : await unzipFit(downloaded.bytes);
+      if (fit && isFitBytes(fit)) {
+        const parsed = splitsFromFit(fit);
+        empty.fitParsed = true;
+        empty.fitMessages = parsed.messageCount;
+        empty.splits = parsed.splits;
+        empty.work = parsed.work;
+        if (parsed.splits.length >= 3 || parsed.work.length >= 2) return empty;
+      } else {
+        empty.error = fit ? "unzipped-but-not-fit" : "unzip-failed";
+      }
+    } else if (downloaded.status === 200) {
+      empty.error = "empty-download";
+    } else {
+      empty.error = `http-${downloaded.status}`;
+    }
+  } catch (err) {
+    if (isRateLimitError(err)) throw err;
+    empty.error = err instanceof Error ? err.message.slice(0, 80) : "fit-failed";
+  }
+
+  const paths = [
+    `/activity-service/activity/${id}/laps`,
+    `/activity-service/activity/${id}/splits`,
+    `/activity-service/activity/${id}/nonStatFlatSplits`,
+  ];
+  for (const path of paths) {
+    try {
+      const payload = await garminGet(token, path);
+      const splits = splitsFromLapLike(payload);
+      if (splits.length >= 3) {
+        empty.splits = splits;
+        return empty;
+      }
+    } catch (err) {
+      if (isRateLimitError(err)) throw err;
+    }
+  }
+  return empty;
+}
+
+async function enrichRunSplits(
+  sb: Sb,
+  userId: string,
+  token: string,
+  since: string,
+  opts: { budget?: number; limit?: number } = {},
+) {
+  const budget = Math.max(1, Number(opts.budget) || 8);
+  const limit = Math.max(budget, Number(opts.limit) || 60);
   const { data, error } = await sb.from("activities")
     .select("activity_type,started_at,raw,distance")
     .eq("user_id", userId)
     .gte("started_at", since)
-    .limit(60);
-  if (error || !data) return 0;
+    .order("started_at", { ascending: false })
+    .limit(limit);
+  if (error || !data) {
+    return {
+      added: 0,
+      rateLimited: false,
+      retryAfterSec: null as number | null,
+      attempted: 0,
+      downloaded: 0,
+      parsed: 0,
+      lastError: error?.message || "query-failed",
+    };
+  }
   let added = 0;
+  let attempted = 0;
+  let downloaded = 0;
+  let parsed = 0;
+  let lastError: string | null = null;
+  let rateLimited = false;
+  let retryAfterSec: number | null = null;
   for (const row of data) {
-    if (added >= 5) break;
+    if (added >= budget) break;
     const raw = row.raw && typeof row.raw === "object" ? row.raw as Record<string, unknown> : {};
-    if (Array.isArray(raw.splits) && raw.splits.length >= 3) continue;
+    const hasSplits = Array.isArray(raw.splits) && raw.splits.length >= 3;
+    const structuredWork = workIsStructured(raw.work);
+    // Still re-FIT workouts that only have km splits or kindless fake "work".
+    if (hasSplits && structuredWork) continue;
     const type = String(row.activity_type || "").toLowerCase();
     if (!type.includes("run")) continue;
     const km = Number(row.distance);
-    if (!(km >= 5)) continue;
+    if (!(km >= 3)) continue;
     const id = raw.garminActivityId;
     if (id == null || id === "") continue;
-    let bytes: Uint8Array | null = null;
+
+    attempted += 1;
+    let splits: { m: number; sec: number; hr?: number }[] = [];
+    let work: FitPiece[] = [];
+
+    // FIT file only — JSON splitSummaries are aggregates and produce fake identical reps.
     try {
-      bytes = await garminGetBytes(token, `/download-service/files/activity/${id}`);
+      const fromApi = await fetchGarminActivitySplits(token, id as string | number);
+      if (fromApi.fitBytes > 0) downloaded += 1;
+      if (fromApi.fitParsed) parsed += 1;
+      if (fromApi.error) lastError = fromApi.error;
+      else if (fromApi.fitStatus && fromApi.fitStatus !== 200) lastError = `http-${fromApi.fitStatus}`;
+      else if (fromApi.fitParsed && !fromApi.splits.length && !fromApi.work.length) {
+        lastError = `parsed-empty-msgs-${fromApi.fitMessages}`;
+      }
+      splits = fromApi.splits;
+      work = fromApi.work;
     } catch (err) {
-      if (isRateLimitError(err)) break;
-      continue;
+      if (isRateLimitError(err)) {
+        rateLimited = true;
+        retryAfterSec = parseRetrySeconds(err instanceof Error ? err.message : "", 60);
+        lastError = "rate-limited";
+        break;
+      }
+      lastError = err instanceof Error ? err.message.slice(0, 80) : "fit-failed";
     }
-    if (!bytes) continue;
-    const fit = await unzipFit(bytes);
-    if (!fit) continue;
-    const parsed = splitsFromFit(fit);
-    if (!parsed.splits.length && !parsed.work.length) continue;
+
+    if (!splits.length && !work.length) continue;
     const next = { ...raw };
-    if (parsed.splits.length) next.splits = parsed.splits;
-    if (parsed.work.length) next.work = parsed.work;
+    if (splits.length && !hasSplits) next.splits = splits;
+    if (work.length) {
+      const existingWork = Array.isArray(raw.work) ? raw.work as FitPiece[] : [];
+      if (!structuredWork || scoreIntervalWork(work) >= scoreIntervalWork(existingWork)) {
+        next.work = work;
+      }
+    }
+    // Drop kindless junk even when FIT only returned km splits.
+    if (!workIsStructured(next.work) && Array.isArray(next.work)) {
+      delete next.work;
+    }
     const { error: updateErr } = await sb.from("activities").update({ raw: next })
       .eq("user_id", userId)
       .eq("activity_type", row.activity_type)
       .eq("started_at", row.started_at);
     if (!updateErr) added += 1;
+    else lastError = updateErr.message.slice(0, 80);
   }
-  return added;
+  return { added, rateLimited, retryAfterSec, attempted, downloaded, parsed, lastError };
 }
 
 // Minimal FIT reader for kilometre splits and work intervals.
@@ -1707,16 +2055,26 @@ function parseFit(bytes: Uint8Array) {
   const end = Math.min(bytes.length, headerSize + dataSize);
   const defs = new Map<number, FitDef>();
   const messages: { global: number; values: Record<number, number> }[] = [];
+  let lastTimestamp = 0;
 
   while (i < end) {
     const header = bytes[i];
     i += 1;
     if (header & 0x80) {
+      // Compressed timestamp header — rebuild field 253 for record streams.
       const local = (header >> 5) & 0x03;
+      const offset = header & 0x1f;
       const def = defs.get(local);
       if (!def) break;
       const msg = fitReadData(bytes, i, def);
       i = msg.next;
+      if (lastTimestamp) {
+        const base = lastTimestamp & ~0x1f;
+        let ts = base + offset;
+        if (ts < lastTimestamp) ts += 0x20;
+        msg.value.values[253] = ts;
+        lastTimestamp = ts;
+      }
       messages.push(msg.value);
       continue;
     }
@@ -1751,6 +2109,7 @@ function parseFit(bytes: Uint8Array) {
     if (!def) break;
     const msg = fitReadData(bytes, i, def);
     i = msg.next;
+    if (msg.value.values[253] != null) lastTimestamp = msg.value.values[253];
     messages.push(msg.value);
   }
   return messages;
@@ -1761,13 +2120,45 @@ function fitScaled(raw: number | null | undefined, scale: number) {
   return raw / scale;
 }
 
-function fitPiece(m: number | null, sec: number | null, hr: number | null | undefined) {
-  if (!(m != null && m >= 200) || !(sec != null && sec >= 30) || sec / (m / 1000) < 120 || sec / (m / 1000) > 1200) {
-    return null as { m: number; sec: number; hr?: number } | null;
+type FitPiece = { m: number; sec: number; hr?: number; kind?: string };
+
+function fitPiece(
+  m: number | null,
+  sec: number | null,
+  hr: number | null | undefined,
+  opts: { minM?: number; minSec?: number; maxPace?: number; kind?: string } = {},
+) {
+  const minM = opts.minM ?? 80;
+  const minSec = opts.minSec ?? 20;
+  const maxPace = opts.maxPace ?? 1800; // allow very easy recovery jogs
+  if (!(m != null && m >= minM) || !(sec != null && sec >= minSec)) {
+    return null as FitPiece | null;
   }
-  const row: { m: number; sec: number; hr?: number } = { m: Math.round(m), sec: Math.round(sec) };
+  const pace = sec / (m / 1000);
+  // ~2:00/km to ~30:00/km — rejects GPS glitches and standing still.
+  if (!(pace >= 120 && pace <= maxPace)) return null;
+  const row: FitPiece = { m: Math.round(m), sec: Math.round(sec) };
   if (hr != null && hr >= 40 && hr <= 230) row.hr = Math.round(hr);
+  if (opts.kind) row.kind = opts.kind;
   return row;
+}
+
+function splitKind(type: number | undefined) {
+  // FIT split_type (profile): interval_* and run_* only — not climb/surf ids.
+  if (type === 5) return "warmup";
+  if (type === 6) return "cooldown";
+  if (type === 4 || type === 7 || type === 13) return "recovery";
+  if (type === 3 || type === 8 || type === 12) return "active";
+  return null as string | null;
+}
+
+function lapKind(intensity: number | undefined) {
+  // FIT intensity (lap field 23): 0 active, 1 rest, 2 warmup, 3 cooldown, 4 recovery, 5 interval
+  if (intensity === 1 || intensity === 4) return "recovery";
+  if (intensity === 2) return "warmup";
+  if (intensity === 3) return "cooldown";
+  if (intensity === 0 || intensity === 5) return "active";
+  return "active";
 }
 
 function fitFromSplit(values: Record<number, number>) {
@@ -1775,7 +2166,9 @@ function fitFromSplit(values: Record<number, number>) {
   let sec = fitScaled(values[2], 1000);
   const speed = fitScaled(values[4], 1000);
   if (!(sec != null && sec > 0) && speed != null && speed > 0 && m != null && m > 0) sec = m / speed;
-  return fitPiece(m, sec, values[15]);
+  const kind = splitKind(values[0]);
+  if (!kind) return null as FitPiece | null;
+  return fitPiece(m, sec, values[15], { kind, minM: kind === "recovery" ? 80 : 150 });
 }
 
 function fitFromLap(values: Record<number, number>) {
@@ -1783,7 +2176,9 @@ function fitFromLap(values: Record<number, number>) {
   let sec = fitScaled(values[8], 1000);
   const speed = fitScaled(values[13], 1000);
   if (!(sec != null && sec > 0) && speed != null && speed > 0 && m != null && m > 0) sec = m / speed;
-  return fitPiece(m, sec, values[15]);
+  // Field 23 = intensity. Field 24 is lap_trigger (time/distance) — never use that for kind.
+  const kind = lapKind(values[23]);
+  return fitPiece(m, sec, values[15], { kind, minM: kind === "recovery" ? 80 : 150 });
 }
 
 function fitKmFromRecords(records: Record<number, number>[]) {
@@ -1818,78 +2213,200 @@ function fitKmFromRecords(records: Record<number, number>[]) {
   return out.length >= 3 ? out : [];
 }
 
+function pieceKey(row: FitPiece) {
+  return `${Math.round(row.m)}|${Math.round(row.sec)}|${row.hr != null ? Math.round(row.hr) : ""}|${row.kind || ""}`;
+}
+
+/** FIT often emits the same interval block in both split (312) and lap (19) messages. */
+function dedupeRepeatedBlocks(rows: FitPiece[]) {
+  if (!Array.isArray(rows) || rows.length < 4) return rows;
+  const keys = rows.map(pieceKey);
+  for (let len = Math.floor(keys.length / 2); len >= 3; len -= 1) {
+    for (let i = 0; i + len <= keys.length; i += 1) {
+      const block = keys.slice(i, i + len).join("||");
+      for (let j = i + len; j + len <= keys.length; j += 1) {
+        if (keys.slice(j, j + len).join("||") === block) {
+          return dedupeRepeatedBlocks([...rows.slice(0, j), ...rows.slice(j + len)]);
+        }
+      }
+    }
+  }
+  return rows;
+}
+
+function scoreIntervalWork(rows: FitPiece[]) {
+  if (!rows || rows.length < 2) return -1;
+  const kinds = new Set(rows.map((r) => r.kind || "active"));
+  const hasLong = rows.some((r) => r.m >= 1500);
+  const hasShort = rows.some((r) => r.m < 800);
+  return rows.length
+    + (hasLong ? 8 : 0)
+    + (hasShort ? 4 : 0)
+    + (kinds.has("warmup") ? 6 : 0)
+    + (kinds.has("cooldown") ? 6 : 0)
+    + (kinds.has("recovery") ? 8 : 0)
+    + (kinds.has("active") ? 2 : 0);
+}
+
+/** Real interval work needs reps + recovery/warmup — not distance autolaps mislabeled via lap_trigger. */
+function workIsStructured(work: unknown) {
+  if (!Array.isArray(work) || work.length < 2) return false;
+  let phases = 0;
+  let actives = 0;
+  let recoveries = 0;
+  for (const row of work) {
+    if (!row || typeof row !== "object") continue;
+    const kind = String((row as Record<string, unknown>).kind || "");
+    if (kind === "active") actives += 1;
+    if (kind === "recovery") recoveries += 1;
+    if (kind === "warmup" || kind === "cooldown" || kind === "recovery") phases += 1;
+  }
+  // Bug signature: many "recovery"/"warmup" rows and almost no actives (old field-24 mapping).
+  if (actives < 2 || phases < 1) return false;
+  if (recoveries > actives + 2) return false;
+  return true;
+}
+
 function splitsFromFit(bytes: Uint8Array) {
   const messages = parseFit(bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes));
-  const km: { m: number; sec: number; hr?: number }[] = [];
-  const work: { m: number; sec: number; hr?: number }[] = [];
+  const kmFromSplits: FitPiece[] = [];
+  const kmFromLaps: FitPiece[] = [];
+  const workFromSplits: FitPiece[] = [];
+  const workFromLaps: FitPiece[] = [];
   const records: Record<number, number>[] = [];
   for (const msg of messages) {
     if (msg.global === 312) {
+      // split_type interval_*: 3 active, 4 rest, 5 warmup, 6 cooldown, 7 recovery
+      const type = msg.values[0];
       const row = fitFromSplit(msg.values);
       if (!row) continue;
-      const type = msg.values[0];
-      if (type === 3 && row.m >= 400) work.push(row);
-      else if (row.m >= 800 && row.m <= 1600) km.push(row);
+      if ([3, 4, 5, 6, 7, 8].includes(type)) workFromSplits.push(row);
+      else if (type == null && row.m >= 800 && row.m <= 1600) kmFromSplits.push(row);
     } else if (msg.global === 19) {
-      if (msg.values[24] != null && msg.values[24] !== 2) continue;
+      const intensity = msg.values[23];
       const row = fitFromLap(msg.values);
-      if (row && row.m >= 800 && row.m <= 1600) km.push(row);
+      if (!row) continue;
+      const isKmAuto = row.m >= 800 && row.m <= 1600 && (intensity == null || intensity === 0);
+      if (isKmAuto) {
+        kmFromLaps.push({ m: row.m, sec: row.sec, hr: row.hr });
+        continue;
+      }
+      // Structured workout laps only — skip whole-activity single lap.
+      if (row.kind === "warmup" || row.kind === "cooldown" || row.kind === "recovery" || row.kind === "active") {
+        if (!(row.kind === "active" && row.m > 5000)) workFromLaps.push(row);
+      }
     } else if (msg.global === 20) {
       records.push(msg.values);
     }
   }
+  // Prefer one source — merging split + lap messages double-counts the same reps.
+  // Prefer the richer interval structure (warmup / reps / recovery / cooldown).
+  const km = kmFromSplits.length >= 3
+    ? kmFromSplits
+    : (kmFromLaps.length >= 3 ? kmFromLaps : []);
+  const workRaw = scoreIntervalWork(workFromLaps) >= scoreIntervalWork(workFromSplits)
+    ? workFromLaps
+    : workFromSplits;
+  const work = dedupeRepeatedBlocks(workRaw);
   const splits = km.length >= 3 ? km.slice(0, 80) : fitKmFromRecords(records);
   return {
     splits: splits.length >= 3 ? splits : [],
     work: work.length >= 2 ? work.slice(0, 40) : [],
+    messageCount: messages.length,
   };
 }
 
-async function fitInflateRaw(slice: Uint8Array) {
+async function fitInflate(slice: Uint8Array, format: "deflate-raw" | "deflate") {
   if (typeof DecompressionStream !== "function") return null;
-  const stream = new DecompressionStream("deflate-raw");
-  const writer = stream.writable.getWriter();
-  const reader = stream.readable.getReader();
-  const write = writer.write(slice).then(() => writer.close());
-  const chunks: Uint8Array[] = [];
-  while (true) {
-    const part = await reader.read();
-    if (part.done) break;
-    chunks.push(part.value);
+  try {
+    const stream = new DecompressionStream(format);
+    const writer = stream.writable.getWriter();
+    const reader = stream.readable.getReader();
+    const write = writer.write(slice).then(() => writer.close());
+    const chunks: Uint8Array[] = [];
+    while (true) {
+      const part = await reader.read();
+      if (part.done) break;
+      chunks.push(part.value);
+    }
+    await write;
+    const size = chunks.reduce((n, c) => n + c.length, 0);
+    const out = new Uint8Array(size);
+    let o = 0;
+    for (const c of chunks) {
+      out.set(c, o);
+      o += c.length;
+    }
+    return out;
+  } catch {
+    return null;
   }
-  await write;
-  const size = chunks.reduce((n, c) => n + c.length, 0);
-  const out = new Uint8Array(size);
-  let o = 0;
-  for (const c of chunks) {
-    out.set(c, o);
-    o += c.length;
+}
+
+function findEmbeddedFit(buf: Uint8Array) {
+  // FIT header: byte0 = header size (12/14), byte8 = '.' (0x2e)
+  for (let i = 0; i + 14 < buf.length; i += 1) {
+    const headerSize = buf[i];
+    if ((headerSize === 12 || headerSize === 14) && buf[i + 8] === 0x2e) {
+      const dataSize = fitReadUint(buf, i + 4, 4, true);
+      if (dataSize > 64 && dataSize < 20_000_000 && i + headerSize + dataSize <= buf.length + 2) {
+        return buf.slice(i, Math.min(buf.length, i + headerSize + dataSize + 2));
+      }
+    }
   }
-  return out;
+  return null;
 }
 
 async function unzipFit(bytes: Uint8Array) {
   const buf = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  if (isFitBytes(buf)) return buf;
+
   let i = 0;
   while (i + 30 < buf.length) {
     if (buf[i] !== 0x50 || buf[i + 1] !== 0x4b || buf[i + 2] !== 0x03 || buf[i + 3] !== 0x04) {
       i += 1;
       continue;
     }
+    const flags = buf[i + 6] + buf[i + 7] * 256;
     const method = buf[i + 8] + buf[i + 9] * 256;
-    const compSize = fitReadUint(buf, i + 18, 4, true);
+    let compSize = fitReadUint(buf, i + 18, 4, true);
+    const uncompSize = fitReadUint(buf, i + 22, 4, true);
     const nameLen = buf[i + 26] + buf[i + 27] * 256;
     const extraLen = buf[i + 28] + buf[i + 29] * 256;
     const nameStart = i + 30;
     const dataStart = nameStart + nameLen + extraLen;
     const name = new TextDecoder().decode(buf.slice(nameStart, nameStart + nameLen));
-    const slice = buf.slice(dataStart, dataStart + compSize);
-    if (/\.fit$/i.test(name)) {
-      if (method === 0) return slice;
-      if (method === 8) return fitInflateRaw(slice);
+    const hasDataDescriptor = (flags & 0x08) !== 0;
+    if (hasDataDescriptor && !(compSize > 0)) {
+      // Size lives after the data — scan forward for the next signature / descriptor.
+      let j = dataStart;
+      while (j + 8 < buf.length) {
+        if (buf[j] === 0x50 && buf[j + 1] === 0x4b && (buf[j + 2] === 0x07 || buf[j + 2] === 0x03 || buf[j + 2] === 0x01)) {
+          compSize = j - dataStart;
+          break;
+        }
+        j += 1;
+      }
+      if (!(compSize > 0)) compSize = Math.max(0, buf.length - dataStart);
     }
-    i = dataStart + (Number.isFinite(compSize) ? compSize : 0);
-    if (!(compSize > 0)) break;
+    const slice = buf.slice(dataStart, dataStart + (compSize > 0 ? compSize : uncompSize));
+    const looksFitName = /\.fit$/i.test(name) || !name;
+    if (looksFitName || method === 0 || method === 8) {
+      let out: Uint8Array | null = null;
+      if (method === 0) out = slice;
+      else if (method === 8) {
+        out = await fitInflate(slice, "deflate-raw");
+        if (!out) out = await fitInflate(slice, "deflate");
+      }
+      if (out && isFitBytes(out)) return out;
+      if (out) {
+        const embedded = findEmbeddedFit(out);
+        if (embedded) return embedded;
+      }
+      if (isFitBytes(slice)) return slice;
+    }
+    i = dataStart + (compSize > 0 ? compSize : 1);
   }
-  return null;
+
+  return findEmbeddedFit(buf);
 }

@@ -1038,26 +1038,12 @@ function logSessionFields(sport, { distance = "", duration = "", hr = "", date =
 
 function logSessionForm(ds, plan, dayActs) {
   if (parseDate(ds) > today()) return "";
-  const sport = plannedLogSport(plan);
   const dayMatch = matchPlanDay(plan, dayActs, typeof ACTS !== "undefined" ? ACTS : dayActs);
-  const matched = dayMatch.done;
-  const trainable = dayMatch.trainable;
-  const prefill = plan && sport !== "swim" && Number(plan.km) > 0 ? plan.km : "";
+  if (dayMatch.done) return "";
+  const label = dayMatch.trainable ? tt("act.markDone") : tt("act.logSession");
   return `
     <section class="log-session">
-      <details class="log-details" ${matched ? "" : "open"}>
-        <summary>${trainable && !matched ? "Mark as done" : "Log a session"}</summary>
-        <form class="log-form" data-date="${esc(ds)}">
-          <p class="muted small-text">For today or an older day. Distance is enough; time and heart rate help the coach comments.</p>
-          <div class="log-fields">
-            ${logSessionFields(sport, { distance: prefill })}
-          </div>
-          <div class="form-actions">
-            <span class="form-error"></span>
-            <button class="button small" type="submit">Save session</button>
-          </div>
-        </form>
-      </details>
+      <button class="button" type="button" data-action="open-log-session" data-date="${esc(ds)}">${esc(label)}</button>
     </section>`;
 }
 
@@ -1065,34 +1051,70 @@ let activityLogOpen = false;
 let activityLogDraft = null;
 
 function captureActivityLogDraft() {
-  if (!activityLogOpen) return;
-  const form = document.querySelector("#app .log-form-page");
+  // Kept for older callers; logging now uses #log-dialog.
+  const form = document.querySelector("#log-dialog .log-form");
   if (!form) return;
   activityLogDraft = Object.fromEntries(new FormData(form));
 }
 
-function activityPageLogForm() {
-  const draft = activityLogDraft || {};
-  const filter = selectedActivityFilter();
-  const sport = LOG_TYPES[draft.type] ? draft.type : (LOG_TYPES[filter] ? filter : "run");
+function logSessionDialogHtml({ date, sport, distance = "", duration = "", hr = "", showDate = false, title = "" } = {}) {
+  const heading = title || (showDate ? tt("act.logSession") : tt("act.markDone"));
   return `
-    <form class="log-form log-form-page">
-      <p class="muted small-text">For today or an older day. Distance is enough; time and heart rate help the coach comments.</p>
-      <div class="log-fields log-fields-dated">
-        ${logSessionFields(sport, {
-          showDate: true,
-          date: draft.date || ymd(today()),
-          distance: draft.distance || "",
-          duration: draft.duration || "",
-          hr: draft.hr || "",
-        })}
-      </div>
-      <div class="form-actions">
-        <span class="form-error"></span>
-        <button class="button ghost small" type="button" data-action="toggle-activity-log">Cancel</button>
-        <button class="button small" type="submit">Save session</button>
-      </div>
-    </form>`;
+    <div class="dialog-body log-dialog-body">
+      <header class="dialog-head">
+        <div>
+          <div class="eyebrow">${esc(tt("act.log"))}</div>
+          <h2>${esc(heading)}</h2>
+          <p class="muted small-text">${esc(tt("act.logHint"))}</p>
+        </div>
+        <button class="icon-button" type="button" data-action="close-log-dialog" aria-label="${esc(tt("common.close"))}">✕</button>
+      </header>
+      <form class="log-form log-form-dialog" data-date="${esc(date || "")}">
+        <div class="log-fields${showDate ? " log-fields-dated" : ""}">
+          ${logSessionFields(sport, { showDate, date, distance, duration, hr })}
+        </div>
+        <div class="form-actions">
+          <span class="form-error"></span>
+          <button class="button ghost small" type="button" data-action="close-log-dialog">${esc(tt("common.cancel"))}</button>
+          <button class="button small" type="submit">${esc(tt("act.saveSession"))}</button>
+        </div>
+      </form>
+    </div>`;
+}
+
+function openLogSessionDialog(opts = {}) {
+  const dialog = document.getElementById("log-dialog");
+  if (!dialog) return;
+  const ds = String(opts.date || ymd(today())).slice(0, 10);
+  const plan = opts.plan || planFor(ds);
+  const sport = LOG_TYPES[opts.sport] ? opts.sport : plannedLogSport(plan);
+  const prefill = opts.distance != null
+    ? opts.distance
+    : (plan && sport !== "swim" && Number(plan.km) > 0 ? plan.km : "");
+  const showDate = !!opts.showDate;
+  const trainable = !!(plan && matchPlanDay(plan, (ACTS || []).filter((a) => a.date === ds), ACTS).trainable);
+  dialog.innerHTML = logSessionDialogHtml({
+    date: ds,
+    sport,
+    distance: prefill,
+    duration: opts.duration || "",
+    hr: opts.hr || "",
+    showDate,
+    title: opts.title || (showDate ? tt("act.logSession") : (trainable ? tt("act.markDone") : tt("act.logSession"))),
+  });
+  if (typeof dialog.showModal === "function") dialog.showModal();
+  else dialog.setAttribute("open", "");
+  dialog.querySelector("[name=distance]")?.focus();
+}
+
+function closeLogSessionDialog() {
+  const dialog = document.getElementById("log-dialog");
+  if (!dialog) return;
+  if (typeof dialog.close === "function") dialog.close();
+  else dialog.removeAttribute("open");
+  dialog.innerHTML = "";
+  activityLogOpen = false;
+  activityLogDraft = null;
 }
 
 // ---------- Rendering helpers ----------
@@ -1477,14 +1499,32 @@ const STAT_FIELDS = {
   ],
 };
 
+function formatTeLabel(raw) {
+  const text = String(raw || "").trim();
+  if (!text || text === "--") return "";
+  return text
+    .replace(/_/g, " ")
+    .toLowerCase()
+    .replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
 function formatStatValue(a, key, raw) {
   let v = String(raw || "").replace(/^'/, "");
   if (/^\d\d:\d\d:\d\d$/.test(v) && v.startsWith("00:")) v = v.slice(3);
-  if (!isImperial() || a.cat === "swim") return v;
+  if (key === "TE Label") return formatTeLabel(v) || v;
+  if (key === "Aerobic TE" || key === "Anaerobic TE") {
+    const n = Number(v);
+    if (Number.isFinite(n)) return fmtNum(n, 1);
+  }
+  if (key === "Avg Run Cadence" || key === "Avg Stroke Rate" || key === "Avg Power" || key === "Avg. Swolf") {
+    const n = Number(v);
+    if (Number.isFinite(n)) return fmtNum(n, n >= 50 ? 0 : 1);
+  }
   if (key === "Distance") {
     const n = Number(v);
-    if (Number.isFinite(n)) return fmtDist(n);
+    if (Number.isFinite(n)) return isImperial() && a.cat !== "swim" ? fmtDist(n) : v;
   }
+  if (!isImperial() || a.cat === "swim") return v;
   if (a.cat === "run" && (key === "Avg Pace" || key === "Best Pace" || key === "Avg GAP")) {
     const sec = parsePaceToSec(v);
     if (sec != null) return fmtPaceSec(sec * KM_PER_MILE);
@@ -1496,16 +1536,18 @@ function formatStatValue(a, key, raw) {
   return v;
 }
 
-function statGrid(a) {
+function statGrid(a, { omit = [] } = {}) {
+  const skip = new Set(omit);
   const cells = STAT_FIELDS[a.cat]
     .map(([label, key, unit = ""]) => {
+      if (skip.has(key)) return "";
       let v = a.raw[key];
       if (!v || v === "--" || v === "0.0") return "";
       v = formatStatValue(a, key, v);
       return `<div><span>${label}</span><strong>${esc(v)}${unit}</strong></div>`;
     })
     .join("");
-  return `<div class="stats">${cells}</div>`;
+  return cells ? `<div class="stats">${cells}</div>` : "";
 }
 
 function guideBlock(g) {
@@ -1513,12 +1555,14 @@ function guideBlock(g) {
     ? `<div class="set-structure">${g.sets.map(([name, detail]) => `
         <div><span>${esc(name)}</span><strong>${esc(detail)}</strong></div>`).join("")}</div>`
     : "";
+  const tip = g.tip ? `<p class="guide-tip">${esc(g.tip)}</p>` : "";
   return `
     <section class="guide">
       <h3>${esc(g.title)}</h3>
       <p>${esc(g.why)}</p>
       ${sets}
       ${g.how.length ? `<ol>${g.how.map((h) => `<li>${esc(h)}</li>`).join("")}</ol>` : ""}
+      ${tip}
       ${g.targets.length ? `<div class="stats compact">${g.targets.map(([k, v]) => `<div><span>${esc(k)}</span><strong>${esc(v)}</strong></div>`).join("")}</div>` : ""}
     </section>`;
 }
@@ -1995,6 +2039,44 @@ function recoveryBlock(ds, plan) {
 window.recoveryBlock = recoveryBlock;
 
 
+function estimateSessionTotals(segs, pace) {
+  let km = 0;
+  let sec = 0;
+  (segs || []).forEach((s) => {
+    const skm = Number(s.km) || 0;
+    km += skm;
+    if (s.minutes != null && Number(s.minutes) > 0) {
+      sec += Number(s.minutes) * 60;
+      return;
+    }
+    const zoneSec = pace?.[s.zone]?.sec;
+    if (skm > 0 && zoneSec > 0) sec += skm * zoneSec;
+  });
+  return {
+    km: Math.round(km * 10) / 10,
+    sec: Math.round(sec / 60) * 60, // nearest minute
+  };
+}
+
+function formatSessionEstimate(totals) {
+  if (!totals?.km && !totals?.sec) return "";
+  const dist = totals.km > 0
+    ? (typeof fmtDistWithUnit === "function" ? `~${fmtDistWithUnit(totals.km, 1)}` : `~${totals.km} km`)
+    : "";
+  let time = "";
+  if (totals.sec > 0) {
+    const mins = Math.round(totals.sec / 60);
+    if (mins >= 60) {
+      const h = Math.floor(mins / 60);
+      const m = mins % 60;
+      time = m ? `~${h} h ${m} min` : `~${h} h`;
+    } else {
+      time = `~${mins} min`;
+    }
+  }
+  return [dist, time].filter(Boolean).join(" · ");
+}
+
 function paceGraph(plan) {
   const profile = typeof sessionProfile === "function" ? sessionProfile(plan.kind, plan.label, plan.km) : null;
   if (!profile) return "";
@@ -2006,13 +2088,15 @@ function paceGraph(plan) {
 
   const totalKm = segs.reduce((s, x) => s + x.km, 0);
   if (!(totalKm > 0)) return "";
-  const W = 640, H = 176, padL = 46, padR = 10, padT = 18, padB = 28;
+  const estimate = formatSessionEstimate(estimateSessionTotals(segs, pace));
+  const W = 640, H = 196, padL = 46, padR = 10, padT = 18, padB = 44;
   const plotW = W - padL - padR;
   const plotH = H - padT - padB;
   const minPace = 270, maxPace = 460;
   const xAt = (km) => padL + (km / totalKm) * plotW;
   const yAt = (sec) => padT + ((sec - minPace) / (maxPace - minPace)) * plotH;
   const ticks = [300, 360, 390, 420, 450];
+  const axisY = H - padB;
 
   let km = 0;
   const points = [];
@@ -2021,7 +2105,7 @@ function paceGraph(plan) {
     const y = yAt(pace[s.zone].sec);
     const x0 = xAt(km), x1 = xAt(km + s.km);
     points.push(`${x0},${y}`, `${x1},${y}`);
-    areas.push(`<rect class="z-${s.zone}" x="${x0}" y="${y}" width="${Math.max(0.8, x1 - x0)}" height="${H - padB - y}"></rect>`);
+    areas.push(`<rect class="z-${s.zone}" x="${x0}" y="${y}" width="${Math.max(0.8, x1 - x0)}" height="${Math.max(0, axisY - y)}"></rect>`);
     km += s.km;
   });
 
@@ -2030,16 +2114,30 @@ function paceGraph(plan) {
     return `<line x1="${padL}" x2="${W - padR}" y1="${y}" y2="${y}"></line><text class="axis" x="${padL - 6}" y="${y + 4}" text-anchor="end">${fmtPace(sec)}</text>`;
   }).join("");
 
+  // X-axis: segment lengths (time or distance) so the graph shows how long each part is.
   let markKm = 0;
   const xLabels = segs.map((s) => {
-    const label = s.name && s.km / totalKm > 0.1 ? `<text x="${xAt(markKm + s.km / 2)}" y="${H - 8}" text-anchor="middle">${esc(s.name)}</text>` : "";
+    const share = s.km / totalKm;
+    const mid = xAt(markKm + s.km / 2);
+    const x0 = xAt(markKm);
     markKm += s.km;
-    return label;
-  }).join("");
+    const len = typeof formatSegLength === "function" ? formatSegLength(s) : "";
+    if (!len || share < 0.035) return `<line class="axis-tick" x1="${x0}" x2="${x0}" y1="${axisY}" y2="${axisY + 4}"></line>`;
+    const name = s.name && share > 0.12 ? `<text class="axis-name" x="${mid}" y="${H - 6}" text-anchor="middle">${esc(s.name)}</text>` : "";
+    return `
+      <line class="axis-tick" x1="${x0}" x2="${x0}" y1="${axisY}" y2="${axisY + 4}"></line>
+      <text class="axis-len" x="${mid}" y="${axisY + 14}" text-anchor="middle">${esc(len)}</text>
+      ${name}`;
+  }).join("") + `<line class="axis-tick" x1="${xAt(totalKm)}" x2="${xAt(totalKm)}" y1="${axisY}" y2="${axisY + 4}"></line>`;
+
+  const axisBase = `<line class="axis-base" x1="${padL}" x2="${W - padR}" y1="${axisY}" y2="${axisY}"></line>`;
 
   const strip = segs.map((s) => {
-    const show = s.name && s.km / totalKm > 0.07;
-    return `<span class="z-${s.zone}" style="flex:${s.km}">${show ? esc(s.name) : ""}</span>`;
+    const share = s.km / totalKm;
+    const len = typeof formatSegLength === "function" ? formatSegLength(s) : "";
+    const show = (s.name && share > 0.07) || (len && share > 0.05);
+    const text = s.name && share > 0.1 ? s.name : (len || "");
+    return `<span class="z-${s.zone}" style="flex:${s.km}">${show ? esc(text) : ""}</span>`;
   }).join("");
 
   const legend = zones.map((z) => {
@@ -2047,17 +2145,27 @@ function paceGraph(plan) {
     return `<span><i class="z-${z}"></i>${zone.label} · ${zone.range}</span>`;
   }).join("");
 
+  const canGarmin = typeof canExportGarminWorkout === "function" && canExportGarminWorkout(plan);
+  const garminBtn = canGarmin
+    ? `<button class="button ghost small" type="button" data-action="export-garmin-workout" data-kind="${esc(plan.kind || "")}" data-label="${esc(plan.label || "")}" data-km="${esc(plan.km ?? "")}" title="${esc(tt("home.garminWorkoutHint"))}">${esc(tt("home.garminWorkout"))}</button>`
+    : "";
+
   return `
     <section class="pace-card">
       <div class="pace-head">
-        <h3>${esc(profile.title)}</h3>
-        <p class="muted">How the paces change through the session</p>
+        <div>
+          <h3>${esc(profile.title)}</h3>
+          <p class="muted">${esc(tt("pace.overviewLead"))}</p>
+          ${estimate ? `<p class="pace-estimate">${esc(tt("pace.estimate", { summary: estimate }))}</p>` : ""}
+        </div>
+        ${garminBtn}
       </div>
       <div class="pace-chart-wrap">
         <svg class="pace-chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(profile.title)}">
           ${grid}
           ${areas.join("")}
           <polyline class="pace-line" points="${points.join(" ")}" fill="none"></polyline>
+          ${axisBase}
           ${xLabels}
         </svg>
       </div>
@@ -2065,6 +2173,309 @@ function paceGraph(plan) {
       <div class="legend pace-legend">${legend}</div>
     </section>`;
 }
+
+function dedupeRepeatedSplitBlocks(rows) {
+  if (!Array.isArray(rows) || rows.length < 4) return rows;
+  const keyOf = (r) => `${Math.round(r.m)}|${Math.round(r.sec)}|${r.hr != null ? Math.round(r.hr) : ""}`;
+  const keys = rows.map(keyOf);
+  for (let len = Math.floor(keys.length / 2); len >= 3; len -= 1) {
+    for (let i = 0; i + len <= keys.length; i += 1) {
+      const block = keys.slice(i, i + len).join("||");
+      for (let j = i + len; j + len <= keys.length; j += 1) {
+        if (keys.slice(j, j + len).join("||") === block) {
+          return dedupeRepeatedSplitBlocks([...rows.slice(0, j), ...rows.slice(j + len)]);
+        }
+      }
+    }
+  }
+  return rows;
+}
+
+function activitySplitRows(a, key = "splits") {
+  const rows = a?.raw?.[key];
+  if (!Array.isArray(rows)) return [];
+  const mapped = rows.map((row) => ({
+    m: Number(row?.m),
+    sec: Number(row?.sec),
+    hr: Number(row?.hr) || null,
+    kind: String(row?.kind || "") || null,
+  })).filter((row) => {
+    const minM = row.kind === "recovery" ? 80 : 200;
+    return row.m >= minM && row.sec >= 20;
+  });
+  // FIT can emit the same interval block twice (split + lap messages).
+  return key === "work" ? dedupeRepeatedSplitBlocks(mapped) : mapped;
+}
+
+function activityWorkLabel(row, activeN) {
+  if (row.kind === "warmup") return tt("pace.warmup");
+  if (row.kind === "cooldown") return tt("pace.cooldown");
+  if (row.kind === "recovery") return tt("pace.recovery");
+  if (row.kind === "active" || activeN != null) return tt("pace.repN", { n: activeN });
+  return tt("pace.repN", { n: activeN || 1 });
+}
+
+function formatActivityPaceValue(a, secPerKmOrKmh, { bike = false } = {}) {
+  if (!(secPerKmOrKmh > 0) || !Number.isFinite(secPerKmOrKmh)) return "";
+  if (bike) {
+    if (!isImperial()) return `${fmtNum(secPerKmOrKmh, 1)} km/h`;
+    return `${fmtNum(secPerKmOrKmh / KM_PER_MILE, 1)} mph`;
+  }
+  if (!isImperial()) return `${fmtPaceSec(secPerKmOrKmh)}/km`;
+  return `${fmtPaceSec(secPerKmOrKmh * KM_PER_MILE)}/mi`;
+}
+
+function activityHighlightStats(a) {
+  if (!a) return "";
+  const raw = a.raw || {};
+  const isBike = a.cat === "bike" || a.cat === "ebike";
+  const dist = a.cat === "swim"
+    ? (a.dist > 0 ? `${Math.round(a.dist)} m` : "")
+    : (a.dist > 0 ? fmtDistWithUnit(a.dist) : "");
+  let time = String(raw["Moving Time"] || raw.Time || a.time || "").replace(/^'/, "");
+  if (/^\d\d:\d\d:\d\d$/.test(time) && time.startsWith("00:")) time = time.slice(3);
+  if (time === "--") time = "";
+  const paceRaw = raw["Avg Pace"] && raw["Avg Pace"] !== "--" ? raw["Avg Pace"] : a.pace;
+  const pace = isBike
+    ? (paceRaw ? formatActivityPaceValue(a, Number(paceRaw), { bike: true }) : "")
+    : (paceRaw ? (a.cat === "swim" ? `${paceRaw}/100m` : fmtRunPace(paceRaw)) : "");
+  const hr = raw["Avg HR"] && raw["Avg HR"] !== "--" ? `${raw["Avg HR"]} bpm` : (a.hr ? `${a.hr} bpm` : "");
+  const ascent = raw["Total Ascent"] && raw["Total Ascent"] !== "--" ? `${formatStatValue(a, "Total Ascent", raw["Total Ascent"])} m` : "";
+  const te = raw["TE Label"] && raw["TE Label"] !== "--" ? formatTeLabel(raw["TE Label"]) : "";
+  const cells = [
+    dist && [tt("act.statDistance"), dist],
+    time && [tt("act.statTime"), time],
+    pace && [isBike ? tt("act.statSpeed") : tt("act.statPace"), pace],
+    hr && [tt("act.statHr"), hr],
+    ascent && [tt("act.statAscent"), ascent],
+    te && [tt("act.statEffect"), te],
+  ].filter(Boolean);
+  if (!cells.length) return "";
+  return `
+    <div class="stats activity-highlight">
+      ${cells.map(([label, value]) => `<div><span>${esc(label)}</span><strong>${esc(value)}</strong></div>`).join("")}
+    </div>`;
+}
+
+function activitySplitsPanel(a) {
+  const splitRows = activitySplitRows(a, "splits");
+  const workRows = activitySplitRows(a, "work");
+  const isBike = a.cat === "bike" || a.cat === "ebike";
+  const isRun = a.cat === "run" || a.cat === "walk";
+  if (!isBike && !isRun) return "";
+  // Interval table only when we have real reps + recovery/warmup (not mislabeled autolaps).
+  const workActives = workRows.filter((r) => r.kind === "active").length;
+  const workPhases = workRows.filter((r) => r.kind === "warmup" || r.kind === "cooldown" || r.kind === "recovery").length;
+  const workRecoveries = workRows.filter((r) => r.kind === "recovery").length;
+  const workStructured = workActives >= 2 && workPhases >= 1 && workRecoveries <= workActives + 2;
+  const useWork = isRun && workStructured && workRows.length >= 2;
+  const rows = useWork ? workRows : splitRows;
+  if (rows.length < 3 && !(useWork && rows.length >= 2)) return "";
+
+  const imperial = isImperial();
+  const unitKm = imperial ? KM_PER_MILE : 1;
+  const distLabel = imperial ? "mi" : "km";
+  let activeN = 0;
+  const points = rows.map((row, i) => {
+    const km = row.m / 1000;
+    if (!(km > 0)) return null;
+    const secPerKm = row.sec / km;
+    const kmh = (km / row.sec) * 3600;
+    const chartV = isBike
+      ? (imperial ? kmh / KM_PER_MILE : kmh)
+      : (imperial ? secPerKm * KM_PER_MILE : secPerKm);
+    if (!(chartV > 0) || !Number.isFinite(chartV)) return null;
+    const isActive = !row.kind || row.kind === "active";
+    if (useWork && isActive) activeN += 1;
+    return {
+      i,
+      m: row.m,
+      sec: row.sec,
+      hr: row.hr,
+      kind: row.kind || null,
+      isActive,
+      activeN: isActive ? activeN : null,
+      secPerKm,
+      kmh,
+      v: chartV,
+      label: formatActivityPaceValue(a, isBike ? kmh : secPerKm, { bike: isBike }),
+    };
+  }).filter(Boolean);
+  if (points.length < (useWork ? 2 : 3)) return "";
+
+  const values = points.map((p) => p.v);
+  const W = 640, H = 176, padL = 46, padR = 10, padT = 16, padB = 28;
+  const plotW = W - padL - padR;
+  const plotH = H - padT - padB;
+  const axisY = H - padB;
+  const n = points.length;
+  const bw = plotW / n;
+  let minVal;
+  let maxVal;
+  if (isBike) {
+    minVal = Math.max(0, Math.min(...values) * 0.85);
+    maxVal = Math.max(...values) * 1.08;
+    if (!(maxVal > minVal)) maxVal = minVal + 1;
+  } else {
+    minVal = Math.min(...values) * 0.94;
+    maxVal = Math.max(...values) * 1.06;
+    if (!(maxVal > minVal)) maxVal = minVal + 30;
+  }
+  const yAt = (v) => {
+    if (isBike) return padT + ((maxVal - v) / (maxVal - minVal)) * plotH;
+    return padT + ((v - minVal) / (maxVal - minVal)) * plotH;
+  };
+  const fmtTick = (v) => (isBike ? fmtNum(v, v >= 20 ? 0 : 1) : fmtPaceSec(v));
+  const ticks = [];
+  for (let i = 0; i < 4; i += 1) ticks.push(minVal + ((maxVal - minVal) * i) / 3);
+  const grid = ticks.map((v) => {
+    const y = yAt(v);
+    return `<line x1="${padL}" x2="${W - padR}" y1="${y}" y2="${y}"></line><text class="axis" x="${padL - 6}" y="${y + 4}" text-anchor="end">${fmtTick(v)}</text>`;
+  }).join("");
+  // For structured workouts, judge best/slowest on hard reps only (not recoveries).
+  const rankIdx = points
+    .map((p, i) => ({ i, v: p.v, ok: !useWork || p.isActive }))
+    .filter((p) => p.ok);
+  const bestIdx = rankIdx.length
+    ? (isBike
+      ? rankIdx.reduce((b, p) => (p.v > b.v ? p : b)).i
+      : rankIdx.reduce((b, p) => (p.v < b.v ? p : b)).i)
+    : (isBike ? values.indexOf(Math.max(...values)) : values.indexOf(Math.min(...values)));
+  const bars = points.map((p, i) => {
+    const y = yAt(p.v);
+    const h = Math.max(1.5, axisY - y);
+    const soft = useWork && p.kind && p.kind !== "active" ? " is-soft" : "";
+    return `<rect class="actual-pace-bar${i === bestIdx ? " is-best" : ""}${soft}" x="${padL + i * bw + 1}" y="${y}" width="${Math.max(1.5, bw - 2)}" height="${h}" rx="1.5"></rect>`;
+  }).join("");
+  const labelEvery = n > 18 ? 5 : n > 12 ? 2 : 1;
+  let cumM = 0;
+  const xLabels = points.map((p, i) => {
+    cumM += p.m;
+    if ((i + 1) % labelEvery !== 0 && i !== n - 1) return "";
+    const x = padL + i * bw + bw / 2;
+    const dist = (cumM / 1000) / unitKm;
+    const label = Number.isFinite(dist) ? (dist >= 10 ? String(Math.round(dist)) : fmtNum(dist, 1)) : String(i + 1);
+    return `<text class="axis-len" x="${x}" y="${H - 8}" text-anchor="middle">${esc(label)}</text>`;
+  }).join("");
+
+  const totalM = points.reduce((s, p) => s + p.m, 0);
+  const totalSec = points.reduce((s, p) => s + p.sec, 0);
+  const avgSecPerKm = totalM > 0 ? totalSec / (totalM / 1000) : 0;
+  const avgKmh = totalSec > 0 ? (totalM / 1000) / totalSec * 3600 : 0;
+  const best = points[bestIdx];
+  const worstIdx = rankIdx.length
+    ? (isBike
+      ? rankIdx.reduce((b, p) => (p.v < b.v ? p : b)).i
+      : rankIdx.reduce((b, p) => (p.v > b.v ? p : b)).i)
+    : (isBike ? values.indexOf(Math.min(...values)) : values.indexOf(Math.max(...values)));
+  const worst = points[worstIdx];
+  const activePoints = useWork ? points.filter((p) => p.isActive) : points;
+  const hrs = activePoints.map((p) => p.hr).filter((h) => h >= 40);
+  const avgHr = hrs.length
+    ? Math.round(hrs.reduce((s, h) => s + h, 0) / hrs.length)
+    : null;
+  const activeM = activePoints.reduce((s, p) => s + p.m, 0);
+  const activeSec = activePoints.reduce((s, p) => s + p.sec, 0);
+  const avgSecPerKmActive = activeM > 0 ? activeSec / (activeM / 1000) : avgSecPerKm;
+  const spreadSec = !isBike && best && worst ? Math.abs(worst.secPerKm - best.secPerKm) : null;
+  const summary = [
+    !isBike && avgSecPerKmActive ? [tt("pace.splitAvg"), formatActivityPaceValue(a, avgSecPerKmActive)] : null,
+    isBike && avgKmh ? [tt("pace.splitAvg"), formatActivityPaceValue(a, avgKmh, { bike: true })] : null,
+    best ? [tt("pace.splitBest"), best.label] : null,
+    worst && worstIdx !== bestIdx ? [tt("pace.splitSlowest"), worst.label] : null,
+    avgHr ? [tt("pace.splitAvgHr"), `${avgHr} bpm`] : null,
+    spreadSec != null ? [tt("pace.splitSpread"), `${spreadSec < 60 ? Math.round(spreadSec) + "s" : fmtPaceSec(spreadSec)}`] : null,
+  ].filter(Boolean);
+
+  const source = String(a.raw?.Source || "");
+  const sourceHint = /garmin/i.test(source)
+    ? tt("pace.actualFromGarmin")
+    : /strava/i.test(source)
+      ? tt("pace.actualFromStrava")
+      : tt("pace.actualLead");
+  const title = useWork
+    ? tt("pace.workSplits")
+    : (isBike ? tt("pace.actualSpeed") : tt("pace.actualPace"));
+  const hasKinds = useWork && points.some((p) => p.kind);
+
+  const fmtSplitTime = (sec) => {
+    const s = Math.max(0, Math.round(Number(sec) || 0));
+    const m = Math.floor(s / 60);
+    const r = s % 60;
+    return m ? `${m}:${String(r).padStart(2, "0")}` : `${r}s`;
+  };
+  let running = 0;
+  const tableRows = points.map((p, i) => {
+    running += p.m;
+    const dist = ((running / 1000) / unitKm);
+    const mark = useWork
+      ? activityWorkLabel(p, p.activeN || i + 1)
+      : (Number.isFinite(dist) ? `${fmtNum(dist, dist >= 10 ? 0 : 1)} ${distLabel}` : String(i + 1));
+    return `
+      <tr class="${i === bestIdx ? "is-best" : ""}${useWork && p.kind && p.kind !== "active" ? " is-soft" : ""}">
+        <td>${esc(mark)}</td>
+        <td>${esc(p.label)}</td>
+        <td>${p.hr ? esc(String(p.hr)) : "—"}</td>
+        <td>${esc(fmtSplitTime(p.sec))}</td>
+      </tr>`;
+  }).join("");
+
+  const activeCount = useWork ? points.filter((p) => p.isActive).length : points.length;
+  const tableHint = useWork
+    ? tt("pace.collapseWorkHint", { n: activeCount })
+    : tt("pace.collapseSplitHint", { n: points.length });
+
+  return `
+    <section class="pace-card actual-pace-card">
+      <div class="pace-head">
+        <div>
+          <h3>${esc(title)}</h3>
+          <p class="muted">${esc(sourceHint)}</p>
+        </div>
+      </div>
+      ${summary.length ? `
+        <div class="stats compact activity-split-summary">
+          ${summary.map(([label, value]) => `<div><span>${esc(label)}</span><strong>${esc(value)}</strong></div>`).join("")}
+        </div>` : ""}
+      <div class="pace-chart-wrap">
+        <svg class="pace-chart actual-pace-chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(title)}">
+          ${grid}
+          ${bars}
+          <line class="axis-base" x1="${padL}" x2="${W - padR}" y1="${axisY}" y2="${axisY}"></line>
+          ${xLabels}
+        </svg>
+      </div>
+      <details class="pace-fold split-table-fold">
+        <summary class="pace-fold-summary">
+          <span class="pace-fold-copy">
+            <strong>${esc(useWork ? (hasKinds ? tt("pace.colInterval") : tt("pace.colRep")) : tt("pace.colSplit"))}</strong>
+            <span class="muted">${esc(tableHint)}</span>
+          </span>
+        </summary>
+        <div class="pace-fold-body">
+          <div class="split-table-wrap">
+            <table class="split-table">
+              <thead>
+                <tr>
+                  <th>${esc(useWork ? (hasKinds ? tt("pace.colInterval") : tt("pace.colRep")) : tt("pace.colSplit"))}</th>
+                  <th>${esc(isBike ? tt("pace.colSpeed") : tt("pace.colPace"))}</th>
+                  <th>${esc(tt("pace.colHr"))}</th>
+                  <th>${esc(tt("pace.colTime"))}</th>
+                </tr>
+              </thead>
+              <tbody>${tableRows}</tbody>
+            </table>
+          </div>
+        </div>
+      </details>
+    </section>`;
+}
+
+function activityPaceGraph(a) {
+  return activitySplitsPanel(a);
+}
+window.activityPaceGraph = activityPaceGraph;
+window.activityHighlightStats = activityHighlightStats;
 
 function normalizeUsername(raw) {
   return String(raw || "").trim().replace(/\s+/g, " ");
@@ -5426,15 +5837,57 @@ function renderActivityWeekChart(acts, year, filter, now) {
     </div>`;
 }
 
+function activityMatchesEventSport(cat, sport) {
+  if (!cat || !sport) return false;
+  if (cat === sport) return true;
+  // Casual e-bike rides can still count toward a bike holiday/camp day.
+  if (cat === "ebike" && sport === "bike") return true;
+  return false;
+}
+
+function activityListEventMatch(a) {
+  const evs = typeof eventsOn === "function" ? eventsOn(a.date) : [];
+  if (!evs.length) return null;
+  let best = null;
+  for (const ev of evs) {
+    const entry = typeof eventDayEntryFor === "function" ? eventDayEntryFor(ev, a.date) : null;
+    let items = Array.isArray(entry?.items) ? entry.items : [];
+    if (!items.length && entry && !(entry.items || []).length) continue; // explicit rest/transfer day
+    if (!items.length) {
+      items = (typeof eventSportCats === "function" ? eventSportCats(ev) : ["run"])
+        .map((sport) => ({ sport, km: Number(ev.km) || 0 }));
+    }
+    const hits = items.filter((it) => activityMatchesEventSport(a.cat, it.sport));
+    if (!hits.length) continue;
+    let score = 1;
+    for (const it of hits) {
+      const want = Number(it.km);
+      if (want > 0 && a.dist > 0) {
+        const actKm = a.cat === "swim" ? a.dist / 1000 : a.dist;
+        const ratio = Math.min(actKm, want) / Math.max(actKm, want);
+        score = Math.max(score, 1 + ratio);
+      }
+    }
+    if (!best || score > best.score) best = { ev, score, entry };
+  }
+  return best;
+}
+
 function activityListRow(a) {
   const d = parseDate(a.date);
   const dayName = DAY_NAMES()[(d.getDay() + 6) % 7];
+  const match = activityListEventMatch(a);
+  const eventName = match?.ev?.name ? String(match.ev.name) : "";
+  const tagLabel = eventName && eventName.length <= 28 ? eventName : tt("act.eventMatch");
+  const matchChip = match
+    ? `<span class="match-tag event" title="${esc(tt("act.eventMatchHint", { name: eventName || tagLabel }))}">★ ${esc(tagLabel)}</span>`
+    : "";
   return `
-    <li class="day clickable" data-date="${esc(a.date)}" tabindex="0" role="button" title="${esc(tt("day.viewActivity"))}">
+    <li class="day clickable${match ? " is-event-matched" : ""}" data-date="${esc(a.date)}" tabindex="0" role="button" title="${esc(tt("day.viewActivity"))}">
       <div class="day-date"><strong>${d.getDate()}</strong><span>${dayName}</span></div>
       <div class="day-body">
-        <div class="session"><span class="chip k-${a.cat}">${YEAR_SPORT_LABEL(a.cat) || a.cat}</span><span class="label">${esc(a.title || activityLine(a))}</span></div>
-        <div class="actual k-${a.cat}">${activityLine(a)}</div>
+        <div class="session"><span class="chip k-${a.cat}">${YEAR_SPORT_LABEL(a.cat) || a.cat}</span><span class="label">${esc(a.title || activityLine(a))}</span>${matchChip}</div>
+        <div class="actual k-${a.cat}${match ? " is-event-matched" : ""}">${activityLine(a)}</div>
       </div>
       <span class="day-open" aria-hidden="true">›</span>
     </li>`;
@@ -5480,7 +5933,7 @@ function renderActivities(acts, now) {
         <p class="muted">${summary}</p>
       </div>
       <div class="hero-side">
-        <button class="button" type="button" data-action="toggle-activity-log">${tt("act.logSession")}</button>
+        <button class="button" type="button" data-action="open-log-session" data-show-date="1">${tt("act.logSession")}</button>
         ${rows.length ? `
           <div class="countdown act-km">
             <strong>${esc(volume.value)}</strong>
@@ -5488,7 +5941,6 @@ function renderActivities(acts, now) {
           </div>` : ""}
       </div>
     </section>
-    ${activityLogOpen ? `<section class="card">${activityPageLogForm()}</section>` : ""}
     <section class="card">
       <div class="choice-row act-filters">
         ${years.map((y) => `
@@ -5513,7 +5965,7 @@ function renderActivities(acts, now) {
     </section>`;
 }
 
-const APP_ROUTES = new Set(["home", "plan", "activities", "events", "gear", "profile", "connections", "settings", "progress", "research", "setup", "create-plan"]);
+const APP_ROUTES = new Set(["home", "plan", "activities", "events", "gear", "profile", "connections", "settings", "progress", "research", "setup", "create-plan", "admin"]);
 
 function pathParts() {
   return location.pathname.replace(/^\/+|\/+$/g, "").split("/").filter(Boolean);
@@ -5574,6 +6026,12 @@ window.go = go;
 migrateLegacyHash();
 
 function renderView(route, acts, now) {
+  if (route === "admin") {
+    // Access is decided server-side; renderAdmin() checks session and shows forbidden if needed.
+    return typeof window.renderAdmin === "function"
+      ? window.renderAdmin()
+      : `<section class="hero compact"><h1>Admin</h1><p class="muted">Admin UI failed to load.</p></section>`;
+  }
   if (route === "profile") return renderProfile(acts, now);
   if (route === "connections") return renderConnections();
   if (route === "settings") return renderSettings();
@@ -5632,7 +6090,7 @@ function render(force = false) {
   });
   const accountMenu = document.querySelector(".account-menu");
   if (accountMenu) {
-    accountMenu.classList.toggle("active", ["profile", "connections", "settings"].includes(route));
+    accountMenu.classList.toggle("active", ["profile", "connections", "settings", "admin"].includes(route));
   }
   const navMore = document.querySelector(".nav-more");
   if (navMore) {
@@ -6692,6 +7150,19 @@ document.addEventListener("click", async (e) => {
     }
     return;
   }
+  if (btn.dataset.action === "export-garmin-workout") {
+    try {
+      const plan = btn.dataset.kind || btn.dataset.label
+        ? { kind: btn.dataset.kind, label: btn.dataset.label, km: btn.dataset.km ? Number(btn.dataset.km) : null }
+        : planFor(btn.dataset.date || ymd(today()));
+      const result = typeof downloadGarminWorkout === "function" ? downloadGarminWorkout(plan) : { ok: false };
+      if (!result?.ok) throw new Error(tt("home.garminWorkoutFail"));
+      toast(tt("home.garminWorkoutDone"));
+    } catch (err) {
+      toast(err.message || tt("home.garminWorkoutFail"), true);
+    }
+    return;
+  }
   if (btn.dataset.action === "delete-change") {
     try {
       const row = CHANGES.find((c) => c.id === btn.dataset.id);
@@ -6755,18 +7226,21 @@ document.addEventListener("click", async (e) => {
     await openCoachChat();
     return;
   }
-  if (btn.dataset.action === "toggle-activity-log") {
-    if (btn.closest(".log-form-page")) {
-      activityLogOpen = false;
-      activityLogDraft = null;
-      render(true);
+  if (btn.dataset.action === "toggle-activity-log" || btn.dataset.action === "open-log-session") {
+    if (btn.dataset.action === "toggle-activity-log" && btn.closest(".log-form-dialog, #log-dialog")) {
+      closeLogSessionDialog();
       return;
     }
-    if (!activityLogOpen) {
-      activityLogOpen = true;
-      render(true);
-    }
-    document.querySelector(".log-form-page [name=date]")?.focus();
+    const ds = btn.dataset.date || ymd(today());
+    openLogSessionDialog({
+      date: ds,
+      showDate: btn.dataset.showDate === "1" || currentRoute() === "activities",
+      plan: planFor(ds),
+    });
+    return;
+  }
+  if (btn.dataset.action === "close-log-dialog") {
+    closeLogSessionDialog();
     return;
   }
 
@@ -7325,8 +7799,8 @@ document.addEventListener("submit", async (e) => {
     if (errorEl) errorEl.textContent = "";
     const submit = logForm.querySelector("button[type=submit]");
     submit.disabled = true;
-    const pageForm = logForm.classList.contains("log-form-page");
-    const date = pageForm ? logForm.date.value : logForm.dataset.date;
+    const dialogForm = logForm.classList.contains("log-form-dialog");
+    const date = (dialogForm && logForm.date?.value) ? logForm.date.value : (logForm.dataset.date || logForm.date?.value);
     const sport = logForm.type.value;
     const rawDist = logForm.distance.value;
     const distance = sport === "swim" ? rawDist : String(parseDistInput(rawDist));
@@ -7338,17 +7812,15 @@ document.addEventListener("submit", async (e) => {
         duration: logForm.duration.value,
         hr: logForm.hr.value,
       });
-      if (pageForm) {
-        activityLogOpen = false;
-        activityLogDraft = null;
-      }
+      closeLogSessionDialog();
       ACTS = await loadActivities();
       render(true);
-      if (!pageForm) openDay(date);
-      toast("Session logged.");
+      const dayDialog = document.getElementById("day-dialog");
+      if (dayDialog?.open) openDay(date);
+      toast(tt("act.loggedToast"));
     } catch (err) {
-      if (errorEl) errorEl.textContent = err.message || "Could not save that session.";
-      else toast(err.message || "Could not save that session.", true);
+      if (errorEl) errorEl.textContent = err.message || tt("act.logFail");
+      else toast(err.message || tt("act.logFail"), true);
     } finally {
       submit.disabled = false;
     }

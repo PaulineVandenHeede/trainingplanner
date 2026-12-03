@@ -17,6 +17,7 @@ const APP_ROUTES = [
   "progress",
   "setup",
   "create-plan",
+  "admin",
 ];
 
 fs.writeFileSync(path.join(ROOT, "404.html"), html);

@@ -503,6 +503,8 @@ async function performGarminSync() {
   if (Array.isArray(data.wellness) && data.wellness.length) gearBits.push("recovery updated");
   if (data.metrics?.vo2_run) gearBits.push(`VO2 ${data.metrics.vo2_run}`);
   if (data.splitsAdded) gearBits.push(`${data.splitsAdded} run${data.splitsAdded === 1 ? "" : "s"} with splits`);
+  const paceNote = String(data.lastSyncStatus || "").match(/Pace splits[^.]*(?:\.|$)/i)?.[0]?.trim();
+  if (paceNote && !data.splitsAdded) gearBits.push(paceNote.replace(/\.$/, ""));
   return gearBits.length ? `${base} ${gearBits.join(", ")}.` : base;
 }
 
@@ -538,6 +540,7 @@ async function performStravaSync() {
   const bits = [];
   if (data.deep) bits.push("365-day lookback");
   if (data.skippedDup) bits.push(`skipped ${data.skippedDup} already on Garmin`);
+  if (data.splitsAdded) bits.push(`${data.splitsAdded} with pace splits`);
   if (data.gearAssigned) bits.push(`linked gear on ${data.gearAssigned}`);
   if (data.gearCreated) bits.push(`added ${data.gearCreated} from Strava`);
   if (data.metrics?.zones) bits.push("HR zones updated");

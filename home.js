@@ -125,6 +125,48 @@ function loggedDayRow(i, start, acts, now) {
 }
 
 
+function plannedSessionBar(plan, dayMatch, ds, { open = false, includeBusy = true, includeChecklist = true } = {}) {
+  if (!plan) return "";
+  const evs = typeof eventsOn === "function" ? eventsOn(ds) : [];
+  const guides = evs.length ? [] : guidesFor(plan.kind, plan.label, plan.km);
+  const quietExtra = (a) => a.cat === "walk" || a.cat === "ebike";
+  let matchChip = "";
+  if (dayMatch?.trainable && dayMatch.done) {
+    const conf = dayMatch.match?.confidence || "low";
+    const extras = typeof matchSummaryExtras === "function" ? matchSummaryExtras(dayMatch) : [];
+    const title = [matchConfidenceLabel(conf), ...extras].filter(Boolean).join(" · ");
+    matchChip = `<span class="match-tag matched conf-${conf}" title="${esc(title)}">${esc(tt("day.matched"))}</span>`;
+  } else if (dayMatch?.trainable) {
+    matchChip = `<span class="match-tag unmatched" title="${esc(tt("day.unmatchedHint"))}">${esc(tt("day.unmatched"))}</span>`;
+  }
+  const checklist = includeChecklist
+    && (plan?.week?.focus === "Race week" || /bag check|t2|race week/i.test(plan?.label || ""))
+    ? raceWeekChecklistCard(parseDate(ds))
+    : "";
+  const flexNotes = typeof matchSummaryExtras === "function" && dayMatch?.done
+    ? matchSummaryExtras(dayMatch)
+    : [];
+  return `
+    <details class="plan-session-bar"${open ? " open" : ""}>
+      <summary>
+        <span class="chip k-${plan.kind}">${KIND_LABEL(plan.kind)}</span>
+        <span class="plan-session-label">${esc(plan.label)}</span>
+        ${matchChip}
+        <span class="plan-session-hint muted">${esc(tt("day.plannedSessionTap"))}</span>
+      </summary>
+      <div class="plan-session-body">
+        ${includeBusy ? busyBlock(plan, ds) : ""}
+        ${checklist}
+        ${paceGraph(plan)}
+        ${guides.map(guideBlock).join("")}
+        ${flexNotes.map((n) => `<p class="muted small-text match-spacing">${esc(n)}</p>`).join("")}
+        ${dayMatch?.trainable && dayMatch.done && dayMatch.unmatched.some((a) => !quietExtra(a))
+          ? `<p class="muted small-text">${esc(tt("day.extraLogged"))}</p>`
+          : ""}
+      </div>
+    </details>`;
+}
+
 function renderDayDetail(ds) {
   const plan = planFor(ds);
   const date = parseDate(ds);
@@ -136,7 +178,15 @@ function renderDayDetail(ds) {
   const walks = detailActs.filter((a) => a.cat === "walk");
   const ebikes = detailActs.filter((a) => a.cat === "ebike");
   const evs = eventsOn(ds);
-  const title = plan ? plan.label : hasPlan() ? "Outside the plan" : (dayActs[0]?.title || "Logged day");
+  const fromActivities = currentRoute() === "activities";
+  const primary = dayActs[0] || walks[0] || ebikes[0] || null;
+  const title = fromActivities
+    ? (primary?.title || (primary ? activityLine(primary) : tt("day.loggedDay")))
+    : plan
+      ? plan.label
+      : hasPlan()
+        ? "Outside the plan"
+        : (primary?.title || tt("day.loggedDay"));
 
   const activityMeta = (a, label, matchInfo, claim) => {
     const time = a.datetime.slice(11, 16);
@@ -177,12 +227,14 @@ function renderDayDetail(ds) {
     return `
       <section class="activity k-${a.cat} ${matchInfo || (claim && claim.planDate === ds) ? `is-matched conf-${(matchInfo || claim.match)?.confidence || "low"}` : unmatched ? "is-unmatched" : ""}">
         ${activityMeta(a, a.title || activityLine(a), matchInfo, claim)}
+        ${typeof activityHighlightStats === "function" ? activityHighlightStats(a) : ""}
+        ${typeof activityPaceGraph === "function" ? activityPaceGraph(a) : ""}
+        ${statGrid(a, { omit: ["Distance", "Time", "Moving Time", "Avg Pace", "Avg HR", "Total Ascent", "TE Label"] })}
+        ${gearPicker(a)}
         <div class="feedback">
           ${note ? `<p class="coach-text">${esc(note)}</p>` : ""}
           <p class="auto-text">${esc(activityFeedback(a, feedbackPlan, ACTS, { dayMatch, claim }))}</p>
         </div>
-        ${gearPicker(a)}
-        ${statGrid(a)}
       </section>`;
   }).join("");
 
@@ -192,6 +244,8 @@ function renderDayDetail(ds) {
     return `
       <section class="activity k-walk ${matchInfo ? "is-matched" : ""}">
         ${activityMeta(a, `Walk · ${fmtDistWithUnit(a.dist)}`, matchInfo, claim)}
+        ${typeof activityHighlightStats === "function" ? activityHighlightStats(a) : ""}
+        ${typeof activityPaceGraph === "function" ? activityPaceGraph(a) : ""}
         ${gearPicker(a)}
       </section>`;
   }).join("");
@@ -202,43 +256,58 @@ function renderDayDetail(ds) {
     return `
       <section class="activity k-ebike ${matchInfo ? "is-matched" : ""}">
         ${activityMeta(a, a.title || `E-bike · ${fmtDistWithUnit(a.dist)}`, matchInfo, claim)}
+        ${typeof activityHighlightStats === "function" ? activityHighlightStats(a) : ""}
+        ${typeof activityPaceGraph === "function" ? activityPaceGraph(a) : ""}
+        ${statGrid(a, { omit: ["Distance", "Time", "Moving Time", "Avg Pace", "Avg HR", "Total Ascent", "TE Label"] })}
         ${gearPicker(a)}
-        ${statGrid(a)}
       </section>`;
   }).join("");
 
   // Agenda event cards already include today’s disciplines + game plan — skip duplicate guides.
-  const guides = evs.length ? [] : (plan ? guidesFor(plan.kind, plan.label) : []);
+  const guides = evs.length ? [] : (plan ? guidesFor(plan.kind, plan.label, plan.km) : []);
   const showGuidesOpen = !dayActs.length;
   const quietExtra = (a) => a.cat === "walk" || a.cat === "ebike";
   const flexBits = typeof matchSummaryExtras === "function" && dayMatch.done ? matchSummaryExtras(dayMatch) : [];
-  const matchSummary = dayMatch.trainable && dayMatch.done
+  const matchSummary = !fromActivities && dayMatch.trainable && dayMatch.done
     ? `<p class="match-summary conf-${dayMatch.match?.confidence || "low"}"><span class="match-tag matched">${esc(tt("day.matched"))}</span> ${esc([matchConfidenceLabel(dayMatch.match?.confidence), ...flexBits].filter(Boolean).join(" · "))}${dayMatch.unmatched.some((a) => !quietExtra(a)) ? ` · ${esc(tt("day.extraLogged"))}` : ""}</p>`
-    : dayMatch.trainable && allDayActs.some((a) => !quietExtra(a)) && !dayMatch.done
+    : !fromActivities && dayMatch.trainable && allDayActs.some((a) => !quietExtra(a)) && !dayMatch.done
       ? `<p class="match-summary is-unmatched"><span class="match-tag unmatched">${esc(tt("day.unmatched"))}</span> ${esc(tt("day.noPlanMatch"))}</p>`
       : "";
+
+  const planChrome = fromActivities
+    ? plannedSessionBar(plan, dayMatch, ds, { open: !allDayActs.length && !matchedOffDay.length })
+    : `
+      ${plan?.week?.focus === "Race week" || /bag check|t2|race week/i.test(plan?.label || "")
+        ? raceWeekChecklistCard(parseDate(ds))
+        : ""}
+      ${plan ? busyBlock(plan, ds) : ""}
+      ${plan ? paceGraph(plan) : ""}`;
+
+  const eyebrow = fromActivities
+    ? fmt(date, { weekday: "long", day: "numeric", month: "long" })
+    : `${fmt(date, { weekday: "long", day: "numeric", month: "long" })}${plan ? ` · Week ${plan.week.wk} · ${plan.week.phase}` : ""}`;
+
+  const heading = fromActivities
+    ? `<h2>${primary ? `<span class="chip k-${primary.cat}">${KIND_LABEL(primary.cat) || primary.cat}</span> ` : ""}${esc(title)}</h2>`
+    : `<h2>${plan ? `<span class="chip k-${plan.kind}">${KIND_LABEL(plan.kind)}</span> ` : ""}${esc(title)}</h2>`;
 
   return `
     <header class="dialog-head">
       <div>
-        <div class="eyebrow">${fmt(date, { weekday: "long", day: "numeric", month: "long" })}${plan ? ` · Week ${plan.week.wk} · ${plan.week.phase}` : ""}</div>
-        <h2>${plan ? `<span class="chip k-${plan.kind}">${KIND_LABEL(plan.kind)}</span> ` : ""}${esc(title)}</h2>
+        <div class="eyebrow">${eyebrow}</div>
+        ${heading}
         ${matchSummary}
       </div>
       <button class="icon-button" type="button" data-action="close-dialog" aria-label="Close">✕</button>
     </header>
-    ${recoveryBlock(ds, plan)}
-    ${evs.map((ev) => eventDetailBlock(ev, ds)).join("")}
-    ${plan?.week?.focus === "Race week" || /bag check|t2|race week/i.test(plan?.label || "")
-      ? raceWeekChecklistCard(parseDate(ds))
-      : ""}
-    ${plan ? busyBlock(plan, ds) : ""}
-    ${plan ? paceGraph(plan) : ""}
+    ${fromActivities ? "" : recoveryBlock(ds, plan)}
+    ${fromActivities ? "" : evs.map((ev) => eventDetailBlock(ev, ds)).join("")}
+    ${planChrome}
     ${activities}
     ${walkBlocks}
     ${ebikeBlocks}
-    ${currentRoute() === "activities" ? "" : logSessionForm(ds, plan, allDayActs)}
-    ${guides.length ? `
+    ${fromActivities ? "" : logSessionForm(ds, plan, allDayActs)}
+    ${!fromActivities && guides.length ? `
       <details class="guides" ${showGuidesOpen ? "open" : ""}>
         <summary>${dayActs.length ? "About the planned session" : "How to do this session"}</summary>
         ${guides.map(guideBlock).join("")}
@@ -421,7 +490,7 @@ function homeWeekCardTitle(viewWk, calendarWk, offset) {
 
 function todayGuideTargets(plan) {
   if (!plan || typeof guidesFor !== "function") return [];
-  const guides = guidesFor(plan.kind, plan.label) || [];
+  const guides = guidesFor(plan.kind, plan.label, plan.km) || [];
   const primary = guides[0];
   return primary?.targets || [];
 }
@@ -609,8 +678,10 @@ function todayActionsHtml(plan, ds, statusClass) {
   const canMove = trainable && todayMoveCandidates(plan).length > 0;
   const canBusy = trainable;
   const canIcs = !!(plan && plan.kind !== "rest");
+  const canGarmin = !!(plan && typeof canExportGarminWorkout === "function" && canExportGarminWorkout(plan));
+  const canMarkDone = !!(plan && plannedSportCats(plan.kind).length && statusClass !== "done" && statusClass !== "busy" && parseDate(ds) <= today());
 
-  if (!canBusy && !canMove && !canIcs && statusClass === "free") return "";
+  if (!canBusy && !canMove && !canIcs && !canGarmin && !canMarkDone && statusClass === "free") return "";
 
   const movePanel = canMove
     ? `<div class="today-panel" data-today-panel="move" hidden>
@@ -626,10 +697,12 @@ function todayActionsHtml(plan, ds, statusClass) {
 
   return `
     <div class="today-actions">
+      ${canMarkDone ? `<button class="button small" type="button" data-action="open-log-session" data-date="${esc(ds)}">${esc(tt("act.markDone"))}</button>` : ""}
       ${canBusy ? `<button class="button ghost small" type="button" data-action="today-busy" data-date="${esc(ds)}">${esc(tt("common.busy"))}</button>` : ""}
       ${canMove ? `<button class="button ghost small" type="button" data-action="today-move-toggle" aria-expanded="false">${esc(tt("home.todayMove"))}</button>` : ""}
       <button class="button ghost small" type="button" data-action="today-ask-toggle">${esc(tt("home.todayAsk"))}</button>
       ${canIcs ? `<button class="button ghost small" type="button" data-action="today-ics" data-date="${esc(ds)}">${esc(tt("home.todayCalendar"))}</button>` : ""}
+      ${canGarmin ? `<button class="button ghost small" type="button" data-action="export-garmin-workout" data-date="${esc(ds)}" title="${esc(tt("home.garminWorkoutHint"))}">${esc(tt("home.garminWorkout"))}</button>` : ""}
     </div>
     ${movePanel}`;
 }

@@ -368,6 +368,11 @@ function showUser(user) {
   }
   const av = document.getElementById("user-avatar");
   if (av) av.textContent = avatarLetter(user);
+  // Admin link stays hidden until the server confirms via refreshAdminAccess().
+  document.querySelectorAll("[data-admin-only]").forEach((node) => { node.hidden = true; });
+  if (user?.id && typeof window.refreshAdminAccess === "function") {
+    window.refreshAdminAccess().catch(() => {});
+  }
 }
 window.showUser = showUser;
 
@@ -546,6 +551,8 @@ document.addEventListener("click", (e) => {
       if (typeof window.clearPlanRow === "function") window.clearPlanRow();
       else window.CURRENT_PLAN = null;
     }
+    window.IS_ADMIN = false;
+    document.querySelectorAll("[data-admin-only]").forEach((node) => { node.hidden = true; });
     pendingRecovery = false;
     sb.auth.signOut();
   }

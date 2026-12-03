@@ -418,6 +418,163 @@ function stampPaces(guide) {
   };
 }
 
+function sessionMainSetLabel(label) {
+  const raw = String(label || "");
+  const l = raw.toLowerCase();
+  const timeRep = raw.match(/(\d+)\s*[×x]\s*(\d+)\s*'/i);
+  const distM = raw.match(/(\d+)\s*[×x]\s*(\d+)\s*m\b/i);
+  const distKm = raw.match(/(\d+)\s*[×x]\s*([\d.]+)\s*km/i);
+  const cruise = raw.match(/cruise\s+(\d+)\s*[×x]\s*(\d+)/i) || raw.match(/(\d+)\s*[×x]\s*6\s*'/i);
+  const steady = raw.match(/(\d+)\s*[×x]\s*10(?!\d)/i);
+  if (/cruise/.test(l) && (cruise || /(\d+)\s*[×x]\s*6/.test(l))) {
+    const n = Number((cruise || l.match(/(\d+)\s*[×x]\s*6/))[1] || 5);
+    return `${n} × 6' cruise`;
+  }
+  if (steady && /steady|×\s*10|x\s*10/.test(l)) {
+    const n = Number(steady[1] || 2);
+    return `${n} × 10' steady`;
+  }
+  if (distM) return `${distM[1]} × ${distM[2]}m @ interval`;
+  if (distKm) return `${distKm[1]} × ${distKm[2]} km @ MP`;
+  if (timeRep) return `${timeRep[1]} × ${timeRep[2]}' @ interval`;
+  if (/@\s*mp|\bmp\b/.test(l) && !/interval|cruise|steady/.test(l)) return "MP reps";
+  return null;
+}
+
+function formatRecoveryMinutes(mins) {
+  const m = Math.round(Number(mins) * 2) / 2;
+  if (!(m > 0)) return "easy jog";
+  if (m === 1.5) return "90 seconds easy jog";
+  if (m === Math.floor(m)) return `${m} minute${m === 1 ? "" : "s"} easy jog`;
+  return `${m} minutes easy jog`;
+}
+
+/** Recovery between reps — keep in sync with sessionProfile / Garmin export. */
+function sessionRecoveryLabel(label) {
+  const raw = String(label || "");
+  const l = raw.toLowerCase();
+  const timeRep = raw.match(/(\d+)\s*[×x]\s*(\d+)\s*'/i);
+  const distM = raw.match(/(\d+)\s*[×x]\s*(\d+)\s*m\b/i);
+  const distKm = raw.match(/(\d+)\s*[×x]\s*([\d.]+)\s*km/i);
+  if (/cruise/.test(l)) return formatRecoveryMinutes(1.5);
+  if (/(\d+)\s*[×x]\s*10(?!\d)/.test(l) || /steady/.test(l)) return formatRecoveryMinutes(3);
+  if (distM) {
+    const meters = Number(distM[2]) || 400;
+    const jogMin = meters <= 400 ? 1.5 : meters <= 800 ? 2 : 2.5;
+    return formatRecoveryMinutes(jogMin);
+  }
+  if (distKm || (/@\s*mp|\bmp\b/.test(l) && !/interval|cruise|steady/.test(l))) {
+    return formatRecoveryMinutes(2);
+  }
+  if (timeRep) {
+    const mins = Number(timeRep[2]) || 3;
+    return formatRecoveryMinutes(Math.max(1.5, mins * 0.5));
+  }
+  if (/interval|vo\s*?2|vo₂/i.test(l)) return formatRecoveryMinutes(2);
+  return formatRecoveryMinutes(2);
+}
+
+function personalizeSessionGuide(guide, kind, label, km) {
+  if (!guide) return guide;
+  const profile = typeof sessionProfile === "function" ? sessionProfile(kind, label, km) : null;
+  const main = sessionMainSetLabel(label);
+  const recovery = sessionRecoveryLabel(label);
+  const cooldown = sessionCooldownLabel(kind, label, km);
+  const title = main || profile?.title || guide.title;
+  const l = String(label || "").toLowerCase();
+  const cutbackTip = "Tip: if legs are heavy before a key long run, cut 1–2 reps.";
+
+  if (guide === GUIDES.intervals || /interval|vo\s*?2|vo₂|400m|800m|1000m/i.test(l)) {
+    const set = main || "the labelled interval set";
+    return {
+      ...guide,
+      title,
+      why: "Short hard reps raise oxygen uptake and leg speed so marathon pace feels easier later.",
+      how: [
+        "Warm up ~2 km easy, then 3–4 strides.",
+        `Main set: ${set} at interval pace — hard but controlled, not a sprint.`,
+        `Recovery: ${recovery} between reps (full recovery so the next one stays crisp).`,
+        `Cool-down: ${cooldown}.`,
+      ],
+      tip: cutbackTip,
+      targets: [
+        ["Interval pace", "Interval / VO₂"],
+        ["Recovery", recovery],
+        ["Cool-down", cooldown],
+        ["Effort", "Hard, controlled · RPE 8/10"],
+        ["Shoes", "Faster pair if you have one"],
+      ],
+    };
+  }
+
+  if (guide === GUIDES.cruise || /cruise/.test(l)) {
+    const set = main || "the cruise set";
+    return {
+      ...guide,
+      title,
+      why: "Cruise reps raise the pace you can hold aerobically and make marathon pace feel easier.",
+      how: [
+        "Warm up ~2 km easy, plus 3–4 strides.",
+        `Main set: ${set}.`,
+        `Recovery: ${recovery} between reps.`,
+        "Even splits — the last rep should match the first, not surge.",
+        `Cool-down: ${cooldown}.`,
+      ],
+      tip: cutbackTip,
+      targets: [
+        ["Cruise pace", "Steady / cruise"],
+        ["Recovery", recovery],
+        ["Cool-down", cooldown],
+        ["Shoes", "Faster pair if you have one"],
+      ],
+    };
+  }
+
+  if (guide === GUIDES.quality || (kind === "quality" && /mp|marathon/.test(l))) {
+    const set = main || "the labelled MP reps";
+    return {
+      ...guide,
+      title: main ? `${main}` : (profile?.title || guide.title),
+      why: "Marathon-pace reps rehearse race rhythm without turning the whole run into a time trial.",
+      how: [
+        "Warm up ~2 km easy.",
+        `Main set: ${set} — controlled race pace, not a hard interval.`,
+        `Recovery: ${recovery} between reps.`,
+        `Cool-down: ${cooldown}.`,
+      ],
+      tip: "Tip: soften or cut a rep if Saturday’s long run is at risk.",
+      targets: [
+        ["MP", "Marathon pace"],
+        ["Recovery", recovery],
+        ["Cool-down", cooldown],
+        ["Shoes", "Faster pair if you have one"],
+      ],
+    };
+  }
+
+  if (profile?.title && guide.title !== profile.title && (guide === GUIDES.steady || /(\d+)\s*[×x]\s*10/.test(l))) {
+    return {
+      ...guide,
+      title: main || profile.title,
+      how: [
+        "Warm up ~2 km easy.",
+        `Main set: ${main || "the steady blocks"} — comfortably hard, short sentences only.`,
+        `Recovery: ${recovery} between blocks.`,
+        `Cool-down: ${cooldown}.`,
+      ],
+      targets: [
+        ["Steady pace", "Steady / cruise"],
+        ["Recovery", recovery],
+        ["Cool-down", cooldown],
+        ["Shoes", "Faster pair if you have one"],
+      ],
+    };
+  }
+
+  if (profile?.title) return { ...guide, title: profile.title };
+  return guide;
+}
+
 function strengthGuideForAccess() {
   const level = typeof window.strengthAccessLevel === "function" ? window.strengthAccessLevel() : "bodyweight";
   if (level === "gym") return GUIDES.strengthGym;
@@ -425,7 +582,7 @@ function strengthGuideForAccess() {
   return GUIDES.strength;
 }
 
-function guidesFor(kind, label) {
+function guidesFor(kind, label, km) {
   const l = String(label || "").toLowerCase();
   const sport = window.CURRENT_PLAN?.sport || "run";
   let out;
@@ -469,7 +626,7 @@ function guidesFor(kind, label) {
     out = /short mp/.test(l) ? [GUIDES.shortMP] : /strides/.test(l) ? [GUIDES.easy, GUIDES.strides] : [GUIDES.easy];
     if (/strength/.test(l)) out.push(strengthGuideForAccess());
   }
-  return out.map(stampPaces);
+  return out.map((g) => stampPaces(personalizeSessionGuide(g, kind, label, km)));
 }
 
 // ---------- Planned session pace profile ----------
@@ -499,7 +656,9 @@ function minutesToKm(minutes, zone) {
 function finishSegments(raw, totalKm) {
   const segments = raw.map((s) => {
     const km = s.km != null ? s.km : minutesToKm(s.minutes, s.zone);
-    return { name: s.name || "", km: Math.round(km * 100) / 100, zone: s.zone };
+    const out = { name: s.name || "", km: Math.round(km * 100) / 100, zone: s.zone };
+    if (s.minutes != null && Number(s.minutes) > 0) out.minutes = Number(s.minutes);
+    return out;
   }).filter((s) => s.km > 0);
   if (totalKm) {
     const used = segments.reduce((sum, s) => sum + s.km, 0);
@@ -507,6 +666,38 @@ function finishSegments(raw, totalKm) {
     if (left >= 0.3) segments.push({ name: "Cool-down", km: left, zone: "easy" });
   }
   return segments;
+}
+
+function formatSegLength(seg) {
+  if (!seg) return "";
+  if (seg.minutes != null && Number(seg.minutes) > 0) {
+    const m = Number(seg.minutes);
+    if (m < 1) return `${Math.round(m * 60)}s`;
+    if (m === 1.5) return "90s";
+    if (m === Math.floor(m)) return `${m}'`;
+    return `${m}'`;
+  }
+  const km = Number(seg.km) || 0;
+  if (!(km > 0)) return "";
+  if (typeof isImperial === "function" && isImperial()) {
+    const mi = km / (typeof KM_PER_MILE === "number" ? KM_PER_MILE : 1.609344);
+    if (mi < 0.2) return `${Math.round(mi * 5280)} ft`;
+    return `${Math.round(mi * 100) / 100} mi`;
+  }
+  if (km < 1) return `${Math.round(km * 1000)} m`;
+  return `${Math.round(km * 10) / 10} km`;
+}
+
+function sessionCooldownLabel(kind, label, km) {
+  const profile = typeof sessionProfile === "function" ? sessionProfile(kind, label, km) : null;
+  const cool = profile?.segments?.find((s) => /cool/i.test(s.name || ""));
+  if (cool) {
+    const len = formatSegLength(cool);
+    return len ? `${len} easy` : "1–2 km easy";
+  }
+  const total = Number(km) || 0;
+  if (total >= 8) return "~1–2 km easy";
+  return "~1 km easy";
 }
 
 function sessionProfile(kind, label, km) {
@@ -562,60 +753,67 @@ function sessionProfile(kind, label, km) {
   }
 
   if (kind === "quality" || /(\d+)\s*[×x]\s*10/.test(l) || /cruise/.test(l) || /interval|vo\s*?2|400m|800m|1000m/i.test(l)) {
-    if (/(\d+)\s*[×x]\s*10/.test(l) || (kind === "quality" && /steady/.test(l))) {
-      const n = Number((l.match(/(\d+)\s*[×x]\s*10/) || [])[1] || 2);
+    if (/(\d+)\s*[×x]\s*10(?!\d)/.test(l) || (kind === "quality" && /steady/.test(l))) {
+      const n = Number((l.match(/(\d+)\s*[×x]\s*10(?!\d)/) || [])[1] || 2);
+      const title = `${n} × 10' steady`;
       const raw = [{ name: "Warm-up", km: 2.2, zone: "easy" }];
       for (let i = 0; i < n; i++) {
         if (i) raw.push({ name: "Easy jog", minutes: 3, zone: "easy" });
-        raw.push({ name: i === 0 ? `${n} × 10 min steady` : "", minutes: 10, zone: "steady" });
+        raw.push({ name: i === 0 ? title : "", minutes: 10, zone: "steady" });
       }
-      return { title: "Steady blocks", segments: finishSegments(raw, total || 8) };
+      return { title, segments: finishSegments(raw, total || 8) };
     }
     if (/cruise/.test(l)) {
       const n = Number((l.match(/(\d+)\s*[×x]\s*6/) || [])[1] || 5);
+      const title = `${n} × 6' cruise`;
       const raw = [{ name: "Warm-up", km: 2.2, zone: "easy" }];
       for (let i = 0; i < n; i++) {
         if (i) raw.push({ name: "Jog", minutes: 1.5, zone: "easy" });
-        raw.push({ name: i === 0 ? `${n} × 6 min cruise` : "", minutes: 6, zone: "cruise" });
+        raw.push({ name: i === 0 ? title : "", minutes: 6, zone: "cruise" });
       }
-      return { title: "Cruise intervals", segments: finishSegments(raw, total || 10) };
+      return { title, segments: finishSegments(raw, total || 10) };
     }
     // VO₂ / interval sets (time or distance reps).
     const timeRep = l.match(/(\d+)\s*[×x]\s*(\d+)\s*'/);
     const distRep = l.match(/(\d+)\s*[×x]\s*(\d+)\s*m/);
     if (timeRep || distRep || /interval|vo\s*?2|vo₂/i.test(l)) {
       const raw = [{ name: "Warm-up", km: 2.2, zone: "easy" }];
+      let title = sessionMainSetLabel(label) || "VO₂ intervals";
       if (timeRep) {
         const n = Number(timeRep[1]) || 5;
         const mins = Number(timeRep[2]) || 3;
+        title = `${n} × ${mins}' @ interval`;
         for (let i = 0; i < n; i++) {
           if (i) raw.push({ name: "Jog", minutes: Math.max(1.5, mins * 0.5), zone: "easy" });
-          raw.push({ name: i === 0 ? `${n} × ${mins}' @ interval` : "", minutes: mins, zone: "interval" });
+          raw.push({ name: i === 0 ? title : "", minutes: mins, zone: "interval" });
         }
       } else if (distRep) {
         const n = Number(distRep[1]) || 5;
         const meters = Number(distRep[2]) || 400;
         const repKm = meters / 1000;
         const jogMin = meters <= 400 ? 1.5 : meters <= 800 ? 2 : 2.5;
+        title = `${n} × ${meters}m @ interval`;
         for (let i = 0; i < n; i++) {
           if (i) raw.push({ name: "Jog", minutes: jogMin, zone: "easy" });
-          raw.push({ name: i === 0 ? `${n} × ${meters}m @ interval` : "", km: repKm, zone: "interval" });
+          raw.push({ name: i === 0 ? title : "", km: repKm, zone: "interval" });
         }
       } else {
+        title = "5 × 3' @ interval";
         for (let i = 0; i < 5; i++) {
           if (i) raw.push({ name: "Jog", minutes: 2, zone: "easy" });
-          raw.push({ name: i === 0 ? "5 × 3' @ interval" : "", minutes: 3, zone: "interval" });
+          raw.push({ name: i === 0 ? title : "", minutes: 3, zone: "interval" });
         }
       }
-      return { title: "VO₂ intervals", segments: finishSegments(raw, total || 8) };
+      return { title, segments: finishSegments(raw, total || 8) };
     }
     if (kind === "quality") {
+      const title = sessionMainSetLabel(label) || "3 × 2 km @ MP";
       const raw = [{ name: "Warm-up", km: 2.2, zone: "easy" }];
       for (let i = 0; i < 3; i++) {
         if (i) raw.push({ name: "Jog", minutes: 2, zone: "easy" });
-        raw.push({ name: i === 0 ? "3 × 2 km @ MP" : "", km: 2, zone: "mp" });
+        raw.push({ name: i === 0 ? title : "", km: 2, zone: "mp" });
       }
-      return { title: "Quality (typical MP reps)", segments: finishSegments(raw, total || 10) };
+      return { title, segments: finishSegments(raw, total || 10) };
     }
   }
 
@@ -739,11 +937,12 @@ const minutes = (t) => {
 
 function teText(te) {
   if (te == null) return "";
-  if (te < 2) return `Aerobic TE ${te}: a recovery-level stimulus.`;
-  if (te < 3) return `Aerobic TE ${te}: maintains your aerobic fitness.`;
-  if (te < 4) return `Aerobic TE ${te}: improving your aerobic base, ideal for easy and long runs.`;
-  if (te < 5) return `Aerobic TE ${te}: highly improving. That's more than an easy day usually needs.`;
-  return `Aerobic TE ${te}: overreaching. Make sure the next days are easy.`;
+  const shown = Math.round(Number(te) * 10) / 10;
+  if (te < 2) return `Aerobic TE ${shown}: a recovery-level stimulus.`;
+  if (te < 3) return `Aerobic TE ${shown}: maintains your aerobic fitness.`;
+  if (te < 4) return `Aerobic TE ${shown}: improving your aerobic base, ideal for easy and long runs.`;
+  if (te < 5) return `Aerobic TE ${shown}: highly improving. That's more than an easy day usually needs.`;
+  return `Aerobic TE ${shown}: overreaching. Make sure the next days are easy.`;
 }
 
 function recentRuns(acts, act, days = 42) {

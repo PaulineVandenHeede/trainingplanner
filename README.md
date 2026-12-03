@@ -16,10 +16,11 @@ Copy `config.example.js` to `config.js` if you need a different Supabase project
 
 | Function | Role |
 |----------|------|
-| `garmin-sync` | Personal API key → activities, gear, wellness, metrics |
+| `garmin-sync` | Personal API key → activities, gear, wellness, metrics (+ admin_sync) |
 | `strava-sync` | OAuth connect/sync (invite passcode gated) |
 | `strava-webhook` | Activity push + deauth |
 | `coach` | Plan review, progress report, week feedback, week adaptations (Cursor Agents API) |
+| `admin` | Operator dashboard API (usage, sync health, Strava/Garmin full sync) |
 
 Deploy from `supabase/functions/<name>/index.ts` (full source only — never truncated stubs).
 

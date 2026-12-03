@@ -234,6 +234,7 @@ async function handleSync(admin: Sb, userId: string, full = false, deep = false)
     let detailBudget = DETAIL_BUDGET;
     const pendingGear: { startedAt: string; gearId: string; activityType: string }[] = [];
 
+    let splitsAdded = 0;
     for (const summary of summaries) {
       const preview = mapStravaToRow(userId, summary, null);
       if (!preview) continue;
@@ -244,6 +245,31 @@ async function handleSync(admin: Sb, userId: string, full = false, deep = false)
       if (twin) {
         const stravaId = Number(summary.id);
         if (Number.isFinite(stravaId)) await stampStravaIdOnTwin(admin, userId, twin, stravaId);
+        if (
+          wantsPaceSplits(cat)
+          && !hasStoredSplits(twin.raw)
+          && detailBudget > 0
+          && Number.isFinite(stravaId)
+        ) {
+          try {
+            const detail = await getActivity(access, stravaId);
+            detailBudget -= 1;
+            detailed += 1;
+            const splits = extractStravaSplits(detail, cat);
+            if (splits.length) {
+              const nextRaw = { ...twin.raw, splits, stravaActivityId: stravaId };
+              const { error: splitErr } = await admin.from("activities").update({ raw: nextRaw })
+                .eq("user_id", userId)
+                .eq("activity_type", twin.activity_type)
+                .eq("started_at", twin.started_at);
+              if (splitErr) throw new Error(splitErr.message);
+              twin.raw = nextRaw;
+              splitsAdded += 1;
+            }
+          } catch {
+            // Keep the Garmin row; splits can wait for a later sync.
+          }
+        }
         skippedDup += 1;
         const gearId = stravaGearIdOf(summary, null);
         if (gearId) pendingGear.push({ startedAt: twin.started_at, gearId, activityType: twin.activity_type });
@@ -251,8 +277,12 @@ async function handleSync(admin: Sb, userId: string, full = false, deep = false)
       }
 
       const isNew = !index.exact.has(exactKey);
+      const existing = isNew ? null : index.rows.find((r) =>
+        r.activity_type === preview.activity_type && r.started_at === preview.started_at
+      ) || null;
+      const missingSplits = wantsPaceSplits(cat) && !hasStoredSplits(existing?.raw || preview.raw);
       let detail: Record<string, unknown> | null = null;
-      if (isNew && detailBudget > 0) {
+      if ((isNew || missingSplits) && detailBudget > 0) {
         const id = Number(summary.id);
         if (Number.isFinite(id)) {
           try {
@@ -266,6 +296,10 @@ async function handleSync(admin: Sb, userId: string, full = false, deep = false)
       }
       const row = mapStravaToRow(userId, summary, detail);
       if (!row) continue;
+      if (!hasStoredSplits(row.raw as Record<string, unknown>) && hasStoredSplits(existing?.raw)) {
+        (row.raw as Record<string, unknown>).splits = existing!.raw.splits;
+      }
+      const gainedSplits = !hasStoredSplits(existing?.raw) && hasStoredSplits(row.raw as Record<string, unknown>);
       const { error } = await admin.from("activities").upsert(row, {
         onConflict: "user_id,activity_type,started_at",
       });
@@ -279,6 +313,7 @@ async function handleSync(admin: Sb, userId: string, full = false, deep = false)
       });
       if (isNew) added += 1;
       else updated += 1;
+      if (gainedSplits) splitsAdded += 1;
       const gearId = stravaGearIdOf(summary, detail);
       if (gearId) pendingGear.push({ startedAt: row.started_at, gearId, activityType: row.activity_type });
     }
@@ -309,11 +344,14 @@ async function handleSync(admin: Sb, userId: string, full = false, deep = false)
 
     const now = new Date().toISOString();
     const dupNote = skippedDup ? ` Skipped ${skippedDup} already saved via Garmin.` : "";
+    const splitNote = splitsAdded
+      ? ` ${splitsAdded} activit${splitsAdded === 1 ? "y" : "ies"} gained pace splits.`
+      : "";
     const status = full
-      ? `Full history: ${added} added, ${Math.max(0, total - added - skippedDup)} already saved.${dupNote}${gearNote}${metricsNote}`
+      ? `Full history: ${added} added, ${Math.max(0, total - added - skippedDup)} already saved.${dupNote}${splitNote}${gearNote}${metricsNote}`
       : deep
-        ? `Deep sync (${FIRST_SYNC_DAYS}d): ${added} added, ${updated} updated (${total} total${detailed ? `, ${detailed} detailed` : ""}).${dupNote}${gearNote}${metricsNote}`
-        : `Synced ${added} new, ${updated} updated (${total} total${detailed ? `, ${detailed} detailed` : ""}).${dupNote}${gearNote}${metricsNote}`;
+        ? `Deep sync (${FIRST_SYNC_DAYS}d): ${added} added, ${updated} updated (${total} total${detailed ? `, ${detailed} detailed` : ""}).${dupNote}${splitNote}${gearNote}${metricsNote}`
+        : `Synced ${added} new, ${updated} updated (${total} total${detailed ? `, ${detailed} detailed` : ""}).${dupNote}${splitNote}${gearNote}${metricsNote}`;
     await admin.from("strava_connections").update({
       last_sync_at: now,
       last_sync_status: status,
@@ -327,6 +365,7 @@ async function handleSync(admin: Sb, userId: string, full = false, deep = false)
       added,
       updated,
       skippedDup,
+      splitsAdded,
       total,
       detailed,
       gearAssigned,
@@ -925,6 +964,8 @@ function mapStravaToRow(
     stravaTypeKey: typeKey,
   };
   if (workoutType != null && workoutType !== "") raw.stravaWorkoutType = workoutType;
+  const splits = extractStravaSplits(detail, cat);
+  if (splits.length) raw.splits = splits;
 
   return {
     user_id: userId,
@@ -938,6 +979,58 @@ function mapStravaToRow(
     avg_pace: avgPace || null,
     raw,
   };
+}
+
+function wantsPaceSplits(cat: string | null) {
+  return cat === "run" || cat === "walk" || cat === "bike" || cat === "ebike";
+}
+
+function hasStoredSplits(raw: Record<string, unknown> | null | undefined) {
+  const splits = raw?.splits;
+  return Array.isArray(splits) && splits.length >= 3;
+}
+
+function extractStravaSplits(detail: Record<string, unknown> | null, cat: string | null) {
+  if (!detail || !wantsPaceSplits(cat)) return [] as { m: number; sec: number; hr?: number }[];
+  const out: { m: number; sec: number; hr?: number }[] = [];
+  const pushRow = (meters: number, sec: number, hr: number) => {
+    if (!(meters >= 200) || !(sec >= 30)) return;
+    const item: { m: number; sec: number; hr?: number } = {
+      m: Math.round(meters),
+      sec: Math.round(sec),
+    };
+    if (hr >= 40 && hr <= 230) item.hr = Math.round(hr);
+    out.push(item);
+  };
+
+  const metric = detail.splits_metric;
+  if (Array.isArray(metric)) {
+    for (const row of metric) {
+      if (!row || typeof row !== "object") continue;
+      const r = row as Record<string, unknown>;
+      pushRow(
+        Number(r.distance),
+        Number(r.moving_time ?? r.elapsed_time),
+        Number(r.average_heartrate),
+      );
+    }
+  }
+  if (out.length >= 3) return out.slice(0, 80);
+
+  out.length = 0;
+  const laps = detail.laps;
+  if (Array.isArray(laps)) {
+    for (const row of laps) {
+      if (!row || typeof row !== "object") continue;
+      const r = row as Record<string, unknown>;
+      pushRow(
+        Number(r.distance),
+        Number(r.moving_time ?? r.elapsed_time),
+        Number(r.average_heartrate),
+      );
+    }
+  }
+  return out.length >= 3 ? out.slice(0, 80) : [];
 }
 
 function categorize(type: string) {

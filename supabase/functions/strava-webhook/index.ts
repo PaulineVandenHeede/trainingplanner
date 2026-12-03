@@ -100,7 +100,11 @@ async function handleEvent(event: Record<string, unknown>) {
   if (twin) {
     const stravaId = Number(detail.id);
     if (Number.isFinite(stravaId)) {
-      const nextRaw = { ...twin.raw, stravaActivityId: stravaId };
+      const nextRaw: Record<string, unknown> = { ...twin.raw, stravaActivityId: stravaId };
+      const twinSplits = twin.raw.splits;
+      const hasTwinSplits = Array.isArray(twinSplits) && twinSplits.length >= 3;
+      const incoming = Array.isArray(row.raw.splits) ? row.raw.splits : [];
+      if (!hasTwinSplits && incoming.length >= 3) nextRaw.splits = incoming;
       await admin.from("activities").update({ raw: nextRaw })
         .eq("user_id", conn.user_id)
         .eq("activity_type", twin.activity_type)
@@ -361,6 +365,8 @@ function mapStravaToRow(
     stravaTypeKey: typeKey,
   };
   if (workoutType != null && workoutType !== "") raw.stravaWorkoutType = workoutType;
+  const splits = extractStravaSplits(detail || summary, cat);
+  if (splits.length) raw.splits = splits;
 
   return {
     user_id: userId,
@@ -374,6 +380,53 @@ function mapStravaToRow(
     avg_pace: avgPace || null,
     raw,
   };
+}
+
+function wantsPaceSplits(cat: string | null) {
+  return cat === "run" || cat === "walk" || cat === "bike" || cat === "ebike";
+}
+
+function extractStravaSplits(src: Record<string, unknown> | null, cat: string | null) {
+  if (!src || !wantsPaceSplits(cat)) return [] as { m: number; sec: number; hr?: number }[];
+  const out: { m: number; sec: number; hr?: number }[] = [];
+  const pushRow = (meters: number, sec: number, hr: number) => {
+    if (!(meters >= 200) || !(sec >= 30)) return;
+    const item: { m: number; sec: number; hr?: number } = {
+      m: Math.round(meters),
+      sec: Math.round(sec),
+    };
+    if (hr >= 40 && hr <= 230) item.hr = Math.round(hr);
+    out.push(item);
+  };
+
+  const metric = src.splits_metric;
+  if (Array.isArray(metric)) {
+    for (const row of metric) {
+      if (!row || typeof row !== "object") continue;
+      const r = row as Record<string, unknown>;
+      pushRow(
+        Number(r.distance),
+        Number(r.moving_time ?? r.elapsed_time),
+        Number(r.average_heartrate),
+      );
+    }
+  }
+  if (out.length >= 3) return out.slice(0, 80);
+
+  out.length = 0;
+  const laps = src.laps;
+  if (Array.isArray(laps)) {
+    for (const row of laps) {
+      if (!row || typeof row !== "object") continue;
+      const r = row as Record<string, unknown>;
+      pushRow(
+        Number(r.distance),
+        Number(r.moving_time ?? r.elapsed_time),
+        Number(r.average_heartrate),
+      );
+    }
+  }
+  return out.length >= 3 ? out.slice(0, 80) : [];
 }
 
 function categorize(type: string) {
