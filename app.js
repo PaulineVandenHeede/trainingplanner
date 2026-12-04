@@ -685,26 +685,30 @@ const weekOf = (date) => Math.floor(daysBetween(START, date) / 7) + 1;
 const phaseOf = (wk) => PHASES.find((p) => wk >= p.from && wk <= p.to) || PHASES[0] || { name: "", focus: "" };
 
 function categorize(type) {
+  if (typeof window.activityFamilyOf === "function") return window.activityFamilyOf(type);
   const t = String(type || "").toLowerCase();
-  if (t.includes("run")) return "run";
-  if (t.includes("swim")) return "swim";
-  // E-bike before bike: "ebike" / "e_bike" also match the generic "bik" check.
-  if (/e[\s_-]*bike|electric[\s_-]*bike|ebiking/.test(t)) return "ebike";
-  // Strava uses "Ride" / "Gravel Ride" / "VirtualRide"; Garmin often "cycling".
+  if (t.includes("run") || t === "trail_run" || t === "treadmill_run" || t === "track_run") return "run";
+  if (t.includes("swim") || t === "pool_swim" || t === "open_water_swim") return "swim";
+  if (/e[\s_-]*bike|electric[\s_-]*bike|ebiking/.test(t) || t === "ebike") return "ebike";
   if (
     t.includes("cycl") || t.includes("bik") || t.includes("ride") ||
-    t.includes("gravel")
+    t.includes("gravel") || t === "mountain_bike" || t === "virtual_ride" || t === "road_ride"
   ) return "bike";
-  if (t.includes("ski") || t.includes("snowboard") || t.includes("piste")) return "ski";
-  if (t.includes("walk") || t.includes("hik")) return "walk";
-  return null;
+  if (t.includes("ski") || t.includes("snowboard") || t.includes("piste") || t === "alpine_ski") return "ski";
+  if (t.includes("walk") || t.includes("hik") || t === "hike") return "walk";
+  if (t.includes("strength")) return "strength";
+  if (t.includes("kayak") || t.includes("row") || t === "kayaking" || t === "rowing") return "water";
+  return "other";
 }
 
 function mapCsvRows(rows) {
   return rows.map((r) => {
-    const cat = categorize(r["Activity Type"] || "");
-    if (!cat) return null;
-    const dist = parseFloat((r["Distance"] || "").replace(/,/g, ""));
+    const typeKey = r.typeSlug || r["Activity Type"] || "";
+    const typeInfo = typeof window.getActivityType === "function"
+      ? window.getActivityType(typeKey)
+      : { slug: typeKey, name: r["Activity Type"] || typeKey, family: categorize(typeKey), metrics: "distance_pace" };
+    const cat = typeInfo.family || categorize(typeKey) || "other";
+    const dist = parseFloat(String(r["Distance"] || "").replace(/,/g, ""));
     const when = r["Date"] || "";
     if (!when) return null;
     return {
@@ -712,6 +716,9 @@ function mapCsvRows(rows) {
       date: when.slice(0, 10),
       raw: r,
       cat,
+      typeSlug: typeInfo.slug || typeKey,
+      typeName: typeInfo.name || r["Activity Type"] || typeKey,
+      metrics: typeInfo.metrics || "distance_pace",
       title: r["Title"],
       dist: isNaN(dist) ? null : dist,
       time: r["Time"],
@@ -727,21 +734,29 @@ function formatStarted(value) {
 }
 
 function mapDbActivity(row) {
+  const typeInfo = typeof window.getActivityType === "function"
+    ? window.getActivityType(row.activity_type)
+    : null;
+  const family = typeInfo?.family || categorize(row.activity_type);
+  const displayName = typeInfo?.name || row.activity_type;
   const raw = row.raw && typeof row.raw === "object" && Object.keys(row.raw).length
-    ? row.raw
+    ? { ...row.raw }
     : {
-      "Activity Type": row.activity_type,
+      "Activity Type": displayName,
       Date: formatStarted(row.started_at),
       Title: row.title,
       Distance: row.distance != null
-        ? String(/swim/i.test(String(row.activity_type || "")) ? Math.round(Number(row.distance)) : Number(Number(row.distance).toFixed(2)))
+        ? String(family === "swim" ? Math.round(Number(row.distance)) : Number(Number(row.distance).toFixed(2)))
         : "--",
       Time: row.duration || "--",
       "Avg HR": row.avg_hr != null ? String(row.avg_hr) : "--",
       "Avg Pace": row.avg_pace || "--",
     };
   if (!raw.Date) raw.Date = formatStarted(row.started_at);
-  if (!raw["Activity Type"]) raw["Activity Type"] = row.activity_type;
+  raw.typeSlug = row.activity_type;
+  if (!raw["Activity Type"] || raw["Activity Type"] === row.activity_type) {
+    raw["Activity Type"] = displayName;
+  }
   return mapCsvRows([raw])[0] || null;
 }
 
@@ -856,6 +871,7 @@ function gearTypesFor(cat) {
   if (cat === "bike" || cat === "ebike") return ["bike"];
   if (cat === "run" || cat === "walk") return ["shoes"];
   if (cat === "swim") return ["swimsuit", "wetsuit"];
+  if (cat === "strength") return ["kettlebell", "dumbbells", "barbell", "bands", "pullup", "gym"];
   return [];
 }
 
@@ -863,29 +879,44 @@ function activityLine(a) {
   const dur = a.time && a.time.startsWith("00:") ? a.time.slice(3) : a.time;
   const gear = gearFor(a);
   const bits = [];
-  if (a.cat === "swim") bits.push(`Swim ${Math.round(Number(a.dist) || 0)} m`);
-  else if (a.cat === "ebike") bits.push(`E-bike ${fmtDistWithUnit(a.dist)}`);
-  else if (a.cat === "bike") bits.push(`Bike ${fmtDistWithUnit(a.dist)}`);
-  else if (a.cat === "walk") bits.push(`Walk ${fmtDistWithUnit(a.dist)}`);
-  else if (a.cat === "ski") bits.push(`Ski ${fmtDistWithUnit(a.dist)}`);
-  else bits.push(`Run ${fmtDistWithUnit(a.dist)}`);
+  const label = a.typeName || (typeof YEAR_SPORT_LABEL === "function" ? YEAR_SPORT_LABEL(a.cat) : a.cat) || "Activity";
+  if (a.metrics === "duration" || a.cat === "strength" || a.cat === "other") {
+    bits.push(label);
+  } else if (a.cat === "swim") bits.push(`${label} ${Math.round(Number(a.dist) || 0)} m`);
+  else if (a.dist != null) bits.push(`${label} ${fmtDistWithUnit(a.dist)}`);
+  else bits.push(label);
   if (dur && a.cat !== "walk") bits.push(dur);
   if (a.pace && a.cat === "run") bits.push(fmtRunPace(a.pace));
   else if (a.pace && a.cat === "swim") bits.push(`${a.pace}/100m`);
-  else if (a.pace && (a.cat === "bike" || a.cat === "ebike")) bits.push(fmtBikeSpeed(a.pace));
+  else if (a.pace && (a.cat === "bike" || a.cat === "ebike" || a.cat === "water" || a.cat === "ski")) {
+    bits.push(fmtBikeSpeed(a.pace));
+  }
   if (a.hr) bits.push(`HR ${a.hr}`);
   if (gear) bits.push(esc(gear.name));
   return bits.join(" · ");
 }
 
+/** @deprecated Prefer activityLogSpec — kept for older call sites that key by family. */
 const LOG_TYPES = {
-  run: { type: "Running", title: "Run", unitKey: "dist" },
-  bike: { type: "Cycling", title: "Ride", unitKey: "dist" },
-  ebike: { type: "E-Bike", title: "E-bike ride", unitKey: "dist" },
-  swim: { type: "Pool Swim", title: "Swim", unitKey: "m" },
-  walk: { type: "Walking", title: "Walk", unitKey: "dist" },
-  ski: { type: "Ski", title: "Ski", unitKey: "dist" },
+  run: { type: "Running", title: "Run", unitKey: "dist", slug: "run" },
+  bike: { type: "Ride", title: "Ride", unitKey: "dist", slug: "ride" },
+  ebike: { type: "E-Bike", title: "E-bike ride", unitKey: "dist", slug: "ebike" },
+  swim: { type: "Pool Swim", title: "Swim", unitKey: "m", slug: "pool_swim" },
+  walk: { type: "Walk", title: "Walk", unitKey: "dist", slug: "walk" },
+  ski: { type: "Alpine Ski", title: "Ski", unitKey: "dist", slug: "alpine_ski" },
+  strength: { type: "Strength", title: "Strength", unitKey: "none", slug: "strength" },
+  water: { type: "Kayaking", title: "Kayaking", unitKey: "dist", slug: "kayaking" },
+  other: { type: "Other", title: "Other", unitKey: "none", slug: "other" },
 };
+
+function resolveLogSpec(value) {
+  if (typeof window.activityLogSpec === "function") return window.activityLogSpec(value);
+  if (LOG_TYPES[value]) {
+    const s = LOG_TYPES[value];
+    return { ...s, family: value, metrics: value === "swim" ? "swim" : (value === "strength" || value === "other" ? "duration" : "distance_pace") };
+  }
+  return { ...LOG_TYPES.run, family: "run", metrics: "distance_pace" };
+}
 
 function isManualActivity(a) {
   return String(a?.raw?.Source || "").toLowerCase() === "manual";
@@ -913,7 +944,7 @@ function stravaViewLink(a) {
 
 function plannedLogSport(plan) {
   if (!plan) return "run";
-  if (plan.kind === "ski" || plan.kind === "walk" || plan.kind === "swim" || plan.kind === "bike" || plan.kind === "ebike") {
+  if (plan.kind === "ski" || plan.kind === "walk" || plan.kind === "swim" || plan.kind === "bike" || plan.kind === "ebike" || plan.kind === "strength") {
     return plan.kind;
   }
   const label = String(plan.label || "").toLowerCase();
@@ -921,6 +952,7 @@ function plannedLogSport(plan) {
   if (/\bwalk|walking\b/.test(label)) return "walk";
   if (/\bswim\b/.test(label)) return "swim";
   if (/\bbike|cycl|ride\b/.test(label)) return "bike";
+  if (/\bstrength|gym|weights\b/.test(label)) return "strength";
   const wanted = KIND_MATCH[plan.kind] || [];
   return wanted[0] || "run";
 }
@@ -958,10 +990,14 @@ function parseDurationInput(raw) {
 }
 
 function computeAvgPace(cat, dist, sec) {
-  if (!(dist > 0) || !(sec > 0) || typeof fmtPace !== "function") return null;
+  if (!(sec > 0) || typeof fmtPace !== "function") return null;
+  if (cat === "strength" || cat === "other") return null;
+  if (!(dist > 0)) return null;
   if (cat === "run" || cat === "walk") return fmtPace(sec / dist);
   if (cat === "swim") return fmtPace(sec / (dist / 100));
-  if (cat === "bike" || cat === "ebike") return (dist / (sec / 3600)).toFixed(1);
+  if (cat === "bike" || cat === "ebike" || cat === "water" || cat === "ski") {
+    return (dist / (sec / 3600)).toFixed(1);
+  }
   return null;
 }
 
@@ -982,33 +1018,50 @@ function uniqueStartedAt(ds) {
 }
 
 function logSessionFields(sport, { distance = "", duration = "", hr = "", date = "", showDate = false } = {}) {
-  const spec = LOG_TYPES[sport] || LOG_TYPES.run;
-  const swim = spec === LOG_TYPES.swim;
-  const unit = logDistUnit(sport);
+  const opts = typeof window.activityLogOptions === "function" ? window.activityLogOptions() : [];
+  const familyDefault = (typeof window.FAMILY_DEFAULT_SLUG === "object" && window.FAMILY_DEFAULT_SLUG[sport]) || sport;
+  const selected = opts.some((o) => o.value === sport) ? sport : familyDefault;
+  const spec = resolveLogSpec(selected);
+  const durationOnly = spec.metrics === "duration" || spec.unitKey === "none";
+  const swim = spec.family === "swim" || spec.metrics === "swim";
+  const unit = durationOnly ? "" : (typeof logDistUnit === "function" ? logDistUnit(spec.family) : (swim ? "m" : "km"));
   const displayDist = distance === "" || distance == null
     ? ""
-    : (swim ? String(distance) : displayDistValue(distance));
-  const option = (value, label) => `<option value="${value}" ${sport === value ? "selected" : ""}>${label}</option>`;
+    : (swim ? String(distance) : (typeof displayDistValue === "function" ? displayDistValue(distance) : distance));
+  const option = (value, label) => `<option value="${esc(value)}" ${selected === value ? "selected" : ""}>${esc(label)}</option>`;
+  const typeOptions = (opts.length
+    ? opts
+    : [
+      { value: "run", label: "Run" },
+      { value: "ride", label: "Bike" },
+      { value: "ebike", label: "E-bike" },
+      { value: "pool_swim", label: "Swim" },
+      { value: "walk", label: "Walk" },
+      { value: "alpine_ski", label: "Ski" },
+      { value: "strength", label: "Strength" },
+    ]
+  ).map((o) => option(o.value, o.label)).join("");
   return `
     ${showDate ? `
       <label>Date
         <input type="date" name="date" required max="${ymd(today())}" value="${esc(date || ymd(today()))}" />
       </label>` : ""}
     <label>Type
-      <select name="type">
-        ${option("run", "Run")}
-        ${option("bike", "Bike")}
-        ${option("ebike", "E-bike")}
-        ${option("swim", "Swim")}
-        ${option("walk", "Walk")}
-        ${option("ski", "Ski")}
+      <select name="type" data-action-change="log-type-changed">
+        ${typeOptions}
+        <option value="__new__">${esc(tt("act.addType") !== "act.addType" ? tt("act.addType") : "Add type…")}</option>
       </select>
     </label>
-    <label>Distance (<span data-unit>${unit}</span>)
-      <input type="number" name="distance" required min="${swim ? "25" : "0.1"}" step="${swim ? "25" : "0.01"}" value="${esc(displayDist)}" />
+    <label class="log-new-type" hidden>
+      New type name
+      <input type="text" name="newTypeName" maxlength="80" placeholder="e.g. Pilates" autocomplete="off" />
     </label>
-    <label>Time <span class="opt">(optional)</span>
-      <input type="text" name="duration" placeholder="45:00" inputmode="numeric" autocomplete="off" value="${esc(duration)}" />
+    ${durationOnly ? "" : `
+    <label>Distance (<span data-unit>${esc(unit)}</span>)
+      <input type="number" name="distance" ${durationOnly ? "" : "required"} min="${swim ? "25" : "0.1"}" step="${swim ? "25" : "0.01"}" value="${esc(displayDist)}" />
+    </label>`}
+    <label>Time ${durationOnly ? "" : `<span class="opt">(optional)</span>`}
+      <input type="text" name="duration" ${durationOnly ? "required" : ""} placeholder="45:00" inputmode="numeric" autocomplete="off" value="${esc(duration)}" />
     </label>
     <label>Avg HR <span class="opt">(optional)</span>
       <input type="number" name="hr" min="40" max="220" step="1" placeholder="bpm" value="${esc(hr)}" />
@@ -1066,10 +1119,11 @@ function openLogSessionDialog(opts = {}) {
   if (!dialog) return;
   const ds = String(opts.date || ymd(today())).slice(0, 10);
   const plan = opts.plan || planFor(ds);
-  const sport = LOG_TYPES[opts.sport] ? opts.sport : plannedLogSport(plan);
+  const family = LOG_TYPES[opts.sport] ? opts.sport : plannedLogSport(plan);
+  const sport = (typeof window.FAMILY_DEFAULT_SLUG === "object" && window.FAMILY_DEFAULT_SLUG[family]) || family;
   const prefill = opts.distance != null
     ? opts.distance
-    : (plan && sport !== "swim" && Number(plan.km) > 0 ? plan.km : "");
+    : (plan && family !== "swim" && Number(plan.km) > 0 ? plan.km : "");
   const showDate = !!opts.showDate;
   const trainable = !!(plan && matchPlanDay(plan, (ACTS || []).filter((a) => a.date === ds), ACTS).trainable);
   dialog.innerHTML = logSessionDialogHtml({
@@ -1083,7 +1137,41 @@ function openLogSessionDialog(opts = {}) {
   });
   if (typeof dialog.showModal === "function") dialog.showModal();
   else dialog.setAttribute("open", "");
-  dialog.querySelector("[name=distance]")?.focus();
+  bindLogTypeSelect(dialog);
+  const focusEl = dialog.querySelector("[name=distance]") || dialog.querySelector("[name=duration]");
+  focusEl?.focus();
+}
+
+function bindLogTypeSelect(root = document) {
+  const sel = root.querySelector?.("select[name=type]") || root.matches?.("select[name=type]") && root;
+  if (!sel) return;
+  sel.addEventListener("change", () => {
+    const form = sel.closest("form");
+    if (!form) return;
+    const newWrap = form.querySelector(".log-new-type");
+    const isNew = sel.value === "__new__";
+    if (newWrap) newWrap.hidden = !isNew;
+    if (isNew) {
+      form.querySelector("[name=newTypeName]")?.focus();
+      return;
+    }
+    const spec = resolveLogSpec(sel.value);
+    const fields = form.querySelector(".log-fields");
+    if (!fields) return;
+    const ds = form.dataset.date || form.querySelector("[name=date]")?.value || "";
+    const showDate = !!form.querySelector("[name=date]");
+    fields.innerHTML = logSessionFields(sel.value, {
+      showDate,
+      date: ds,
+      distance: form.querySelector("[name=distance]")?.value || "",
+      duration: form.querySelector("[name=duration]")?.value || "",
+      hr: form.querySelector("[name=hr]")?.value || "",
+    });
+    bindLogTypeSelect(form);
+    // Keep selection after re-render
+    const next = form.querySelector("select[name=type]");
+    if (next) next.value = spec.slug;
+  });
 }
 
 function closeLogSessionDialog() {
@@ -1476,6 +1564,21 @@ const STAT_FIELDS = {
   walk: [
     ["Distance", "Distance", distSuffix("walk")], ["Time", "Time"], ["Avg HR", "Avg HR", " bpm"], ["Steps", "Steps"], ["Calories", "Calories", " kcal"],
   ],
+  ski: [
+    ["Distance", "Distance", distSuffix("ski")], ["Time", "Time"], ["Moving time", "Moving Time"], ["Avg speed", "Avg Pace", paceSuffix("bike")],
+    ["Avg HR", "Avg HR", " bpm"], ["Max HR", "Max HR", " bpm"], ["Ascent", "Total Ascent", " m"], ["Calories", "Calories", " kcal"],
+  ],
+  strength: [
+    ["Time", "Time"], ["Avg HR", "Avg HR", " bpm"], ["Max HR", "Max HR", " bpm"], ["Calories", "Calories", " kcal"],
+    ["Aerobic TE", "Aerobic TE"], ["Body Battery", "Body Battery Drain"],
+  ],
+  water: [
+    ["Distance", "Distance", distSuffix("bike")], ["Time", "Time"], ["Moving time", "Moving Time"], ["Avg speed", "Avg Pace", paceSuffix("bike")],
+    ["Avg HR", "Avg HR", " bpm"], ["Max HR", "Max HR", " bpm"], ["Calories", "Calories", " kcal"],
+  ],
+  other: [
+    ["Time", "Time"], ["Avg HR", "Avg HR", " bpm"], ["Max HR", "Max HR", " bpm"], ["Calories", "Calories", " kcal"],
+  ],
 };
 
 function formatTeLabel(raw) {
@@ -1517,7 +1620,8 @@ function formatStatValue(a, key, raw) {
 
 function statGrid(a, { omit = [] } = {}) {
   const skip = new Set(omit);
-  const cells = STAT_FIELDS[a.cat]
+  const fields = STAT_FIELDS[a.cat] || STAT_FIELDS.other;
+  const cells = fields
     .map(([label, key, unit = ""]) => {
       if (skip.has(key)) return "";
       let v = a.raw[key];
@@ -2243,7 +2347,7 @@ function activityHighlightStats(a) {
 function activitySplitsPanel(a) {
   const splitRows = activitySplitRows(a, "splits");
   const workRows = activitySplitRows(a, "work");
-  const isBike = a.cat === "bike" || a.cat === "ebike";
+  const isBike = a.cat === "bike" || a.cat === "ebike" || a.cat === "water" || a.cat === "ski";
   const isRun = a.cat === "run" || a.cat === "walk";
   if (!isBike && !isRun) return "";
   // Interval table only when we have real reps + recovery/warmup (not mislabeled autolaps).
@@ -2492,16 +2596,41 @@ function profilePrefsPayload(extra = {}) {
   };
 }
 
+/** Insert-or-update prefs. Avoid upsert: column-level grants + ON CONFLICT DO UPDATE fail under PostgREST. */
+async function saveProfilePrefs(extra = {}) {
+  const payload = profilePrefsPayload(extra);
+  const userId = payload.user_id;
+  if (!userId) throw new Error("Sign in required");
+  const patch = {
+    username: payload.username,
+    units: payload.units,
+    language: payload.language,
+    updated_at: payload.updated_at,
+  };
+  const { data, error } = await sb.from("profiles").update(patch).eq("user_id", userId).select("user_id").maybeSingle();
+  if (error) throw error;
+  if (data) return payload;
+  const { error: insErr } = await sb.from("profiles").insert(payload);
+  if (!insErr) return payload;
+  if (insErr.code === "23505") {
+    const { error: retryErr } = await sb.from("profiles").update(patch).eq("user_id", userId);
+    if (retryErr) throw retryErr;
+    return payload;
+  }
+  throw insErr;
+}
+
 async function saveUsernameQuiet(username) {
   const normalized = normalizeUsername(username);
   const current = window.CURRENT_PROFILE?.username || "";
   if (normalized === current) return normalized;
   const invalid = usernameError(normalized);
   if (invalid) throw new Error(invalid);
-  const { error } = await sb.from("profiles").upsert(profilePrefsPayload({ username: normalized }));
-  if (error) {
-    if (error.code === "23505") throw new Error(tt("username.taken"));
-    if (error.code === "23514") throw new Error(tt("username.chars"));
+  try {
+    await saveProfilePrefs({ username: normalized });
+  } catch (error) {
+    if (error?.code === "23505") throw new Error(tt("username.taken"));
+    if (error?.code === "23514") throw new Error(tt("username.chars"));
     throw error;
   }
   window.CURRENT_PROFILE = { ...(window.CURRENT_PROFILE || {}), username: normalized };
@@ -2520,8 +2649,7 @@ async function saveUnitsQuiet(unitsRaw) {
     window.CURRENT_PROFILE = { ...(window.CURRENT_PROFILE || {}), units };
     return units;
   }
-  const { error } = await sb.from("profiles").upsert(profilePrefsPayload({ units }));
-  if (error) throw error;
+  await saveProfilePrefs({ units });
   window.CURRENT_PROFILE = { ...(window.CURRENT_PROFILE || {}), units };
   return units;
 }
@@ -2542,8 +2670,7 @@ async function saveLanguageQuiet(langRaw) {
     window.CURRENT_PROFILE = { ...(window.CURRENT_PROFILE || {}), language };
     return language;
   }
-  const { error } = await sb.from("profiles").upsert(profilePrefsPayload({ language }));
-  if (error) throw error;
+  await saveProfilePrefs({ language });
   window.CURRENT_PROFILE = { ...(window.CURRENT_PROFILE || {}), language };
   return language;
 }
@@ -2821,6 +2948,13 @@ function renderProfile(acts, now) {
        ${renderYearStats(acts, now)}
        ${renderStreak(acts, now)}`;
   const showIdent = panel === "hub";
+  const danger = panel === "hub"
+    ? `<section class="danger-zone" aria-labelledby="account-danger-heading">
+        <h2 id="account-danger-heading">${tt("settings.dangerZone")}</h2>
+        <p class="muted small-text">${tt("settings.deleteLead")}</p>
+        <button class="button small danger" type="button" data-action="delete-account">${tt("settings.deleteAccount")}</button>
+      </section>`
+    : "";
   return `
     ${showIdent ? `
     <section class="hero compact profile-hero">
@@ -2833,7 +2967,8 @@ function renderProfile(acts, now) {
         </div>
       </div>
     </section>` : ""}
-    ${body}`;
+    ${body}
+    ${danger}`;
 }
 window.renderProfile = renderProfile;
 
@@ -4819,7 +4954,10 @@ async function applyAdaptationChange(changeId) {
     km: details.km != null ? details.km : weeks[idx].km,
     note: nextNote,
   };
-  const { error } = await sb.from("plans").update({ weeks }).eq("user_id", CURRENT_USER_ID);
+  const planId = window.CURRENT_PLAN?.id;
+  let planUpd = sb.from("plans").update({ weeks });
+  planUpd = planId ? planUpd.eq("id", planId) : planUpd.eq("user_id", CURRENT_USER_ID).eq("active", true);
+  const { error } = await planUpd;
   if (error) throw error;
   const { error: chErr } = await sb.from("changes").update({ status: "applied" }).eq("user_id", CURRENT_USER_ID).eq("id", changeId);
   if (chErr) throw chErr;
@@ -5303,7 +5441,7 @@ async function sendCoachChat(text, opts = {}) {
       const previousNote = currentReviewNote();
       if (typeof window.runPullToRefresh === "function") await window.runPullToRefresh();
       else {
-        const { data: plan } = await sb.from("plans").select("*").eq("user_id", CURRENT_USER_ID).maybeSingle();
+        const { data: plan } = await sb.from("plans").select("*").eq("user_id", CURRENT_USER_ID).eq("active", true).maybeSingle();
         if (plan) applyPlanRow(plan);
         [CHANGES, FEEDBACK, BUSY, COACH_MESSAGES] = await Promise.all([
           loadChanges(),
@@ -5418,7 +5556,7 @@ async function sendCoachRequest(opts = {}) {
       const previousNote = currentReviewNote();
       if (typeof window.runPullToRefresh === "function") await window.runPullToRefresh();
       else {
-        const { data: plan } = await sb.from("plans").select("*").eq("user_id", CURRENT_USER_ID).maybeSingle();
+        const { data: plan } = await sb.from("plans").select("*").eq("user_id", CURRENT_USER_ID).eq("active", true).maybeSingle();
         if (plan) applyPlanRow(plan);
         [CHANGES, FEEDBACK, BUSY] = await Promise.all([loadChanges(), loadFeedback(), loadBusy()]);
         render(true);
@@ -5465,7 +5603,7 @@ async function pollCoachJob(jobId, opts = {}) {
       const previousNote = currentReviewNote();
       if (typeof window.runPullToRefresh === "function") await window.runPullToRefresh();
       else {
-        const { data: plan } = await sb.from("plans").select("*").eq("user_id", CURRENT_USER_ID).maybeSingle();
+        const { data: plan } = await sb.from("plans").select("*").eq("user_id", CURRENT_USER_ID).eq("active", true).maybeSingle();
         if (plan) applyPlanRow(plan);
         [CHANGES, FEEDBACK, BUSY, COACH_MESSAGES] = await Promise.all([
           loadChanges(),
@@ -5708,6 +5846,7 @@ function toast(message, isError = false) {
   clearTimeout(el._t);
   el._t = setTimeout(() => (el.className = ""), 4500);
 }
+window.toast = toast;
 
 async function refreshState(reopen) {
   [BUSY, CHANGES, GEAR] = await Promise.all([loadBusy(), loadChanges(), loadGear()]);
@@ -5736,13 +5875,20 @@ function selectedActivityYear(now = today()) {
   return now.getFullYear();
 }
 
+function activitySports(acts = ACTS) {
+  if (typeof syncYearSports === "function") return syncYearSports(acts);
+  if (typeof window.activityYearSports === "function") return window.activityYearSports(acts);
+  return typeof YEAR_SPORTS !== "undefined" ? YEAR_SPORTS : ["run", "swim", "bike", "ebike", "walk", "ski"];
+}
+
 function selectedActivityFilter() {
   const parts = pathParts();
   if (parts[0] !== "activities") return "";
+  const sports = activitySports();
   const first = parts[1] || "";
   const second = parts[2] || "";
-  if (YEAR_SPORTS.includes(first)) return first;
-  if (YEAR_SPORTS.includes(second)) return second;
+  if (sports.includes(first)) return first;
+  if (sports.includes(second)) return second;
   return "";
 }
 
@@ -5778,12 +5924,19 @@ function formatHours(sec) {
 function weekVolumeBySport(acts, start) {
   const from = ymd(start);
   const to = ymd(addDays(start, 6));
-  // Keep keys in lockstep with YEAR_SPORTS — missing keys turn session totals into NaN.
-  const byCat = Object.fromEntries(YEAR_SPORTS.map((cat) => [cat, 0]));
-  const timeByCat = Object.fromEntries(YEAR_SPORTS.map((cat) => [cat, 0]));
-  const countByCat = Object.fromEntries(YEAR_SPORTS.map((cat) => [cat, 0]));
+  const sports = activitySports(acts);
+  // Keep keys in lockstep with sport list — missing keys turn session totals into NaN.
+  const byCat = Object.fromEntries(sports.map((cat) => [cat, 0]));
+  const timeByCat = Object.fromEntries(sports.map((cat) => [cat, 0]));
+  const countByCat = Object.fromEntries(sports.map((cat) => [cat, 0]));
   (acts || []).forEach((a) => {
-    if (!a.date || a.date < from || a.date > to || byCat[a.cat] == null) return;
+    if (!a.date || a.date < from || a.date > to || !a.cat) return;
+    if (byCat[a.cat] == null) {
+      byCat[a.cat] = 0;
+      timeByCat[a.cat] = 0;
+      countByCat[a.cat] = 0;
+      if (!sports.includes(a.cat)) sports.push(a.cat);
+    }
     byCat[a.cat] += chartDist(a.cat, a.dist || 0);
     timeByCat[a.cat] += durationSec(a.time);
     countByCat[a.cat] += 1;
@@ -5794,16 +5947,16 @@ function weekVolumeBySport(acts, start) {
     byCat,
     timeByCat,
     countByCat,
-    total: YEAR_SPORTS.reduce((sum, cat) => sum + (byCat[cat] || 0), 0),
-    count: YEAR_SPORTS.reduce((sum, cat) => sum + (countByCat[cat] || 0), 0),
-    timeSec: YEAR_SPORTS.reduce((sum, cat) => sum + (timeByCat[cat] || 0), 0),
+    total: sports.reduce((sum, cat) => sum + (byCat[cat] || 0), 0),
+    count: sports.reduce((sum, cat) => sum + (countByCat[cat] || 0), 0),
+    timeSec: sports.reduce((sum, cat) => sum + (timeByCat[cat] || 0), 0),
   };
 }
 
 function renderActivityWeekChart(acts, year, filter, now) {
   const weeks = yearWeekStarts(year);
   const rows = weeks.map((start) => weekVolumeBySport(acts, start));
-  const cats = filter ? [filter] : YEAR_SPORTS;
+  const cats = filter ? [filter] : activitySports(acts);
   const peak = Math.max(0, ...rows.map((r) => cats.reduce((sum, cat) => sum + (r.byCat[cat] || 0), 0)));
   const { max: maxVal, step } = chartAxis(peak);
   const W = Math.max(760, 46 + weeks.length * 16);
@@ -5951,10 +6104,14 @@ function renderActivities(acts, now) {
   const filter = selectedActivityFilter();
   const year = selectedActivityYear(now);
   const pool = acts || [];
+  const sports = activitySports(pool);
   const yearPool = yearActs(pool, year);
   const rows = yearPool.filter((a) => !filter || a.cat === filter);
-  const totals = Object.fromEntries(YEAR_SPORTS.map((cat) => [cat, 0]));
-  yearPool.forEach((a) => { if (totals[a.cat] != null) totals[a.cat] += 1; });
+  const totals = Object.fromEntries(sports.map((cat) => [cat, 0]));
+  yearPool.forEach((a) => {
+    if (totals[a.cat] == null) totals[a.cat] = 0;
+    totals[a.cat] += 1;
+  });
   const years = activityYears(pool, now);
   const groups = [];
   let monthKey = "";
@@ -5969,7 +6126,7 @@ function renderActivities(acts, now) {
   });
   const chips = [
     ["", tt("common.all"), yearPool.length],
-    ...YEAR_SPORTS.map((cat) => [cat, YEAR_SPORT_LABEL(cat), totals[cat]]),
+    ...sports.map((cat) => [cat, YEAR_SPORT_LABEL(cat), totals[cat]]),
   ];
   const volume = activityVolume(rows, filter);
   const summary = rows.length
@@ -6397,10 +6554,13 @@ async function cloudRequest(method, url, body) {
       }
       if (error) throw error;
       if (patch.name && isGoalRace(existing) && window.CURRENT_PLAN) {
-        await sb.from("plans").update({
+        const planId = window.CURRENT_PLAN.id;
+        let planUpd = sb.from("plans").update({
           event_name: patch.name,
           run_km: existing.sport === "run" || existing.sport === "triathlon" ? patch.km : window.CURRENT_PLAN.run_km,
-        }).eq("user_id", uid);
+        });
+        planUpd = planId ? planUpd.eq("id", planId) : planUpd.eq("user_id", uid).eq("active", true);
+        await planUpd;
         window.CURRENT_PLAN.event_name = patch.name;
         if (existing.sport === "run" || existing.sport === "triathlon") window.CURRENT_PLAN.run_km = patch.km;
       }
@@ -6553,19 +6713,95 @@ async function cloudRequest(method, url, body) {
     if (error) throw error;
     return { ok: true, gearId };
   }
+  if (url.match(/^\/api\/activity-types$/)) {
+    if (method === "GET") {
+      const { data, error } = await sb.from("activity_types")
+        .select("slug,name,family,metrics,user_id")
+        .order("name");
+      if (error) throw error;
+      return { types: data || [] };
+    }
+    if (method === "POST") {
+      const name = String(body.name || "").trim();
+      if (!(name.length >= 2 && name.length <= 80)) throw new Error("Type name should be 2–80 characters");
+      const familyRaw = String(body.family || "other");
+      const family = (typeof window.ACTIVITY_FAMILIES !== "undefined" && window.ACTIVITY_FAMILIES.includes(familyRaw))
+        ? familyRaw
+        : (typeof window.inferActivityFamily === "function" ? window.inferActivityFamily(name) : "other");
+      const metrics = body.metrics
+        || (typeof window.metricsForFamily === "function" ? window.metricsForFamily(family) : "duration");
+      let slug = String(body.slug || "").trim().toLowerCase().replace(/[\s-]+/g, "_").replace(/[^a-z0-9_]/g, "");
+      if (!slug) slug = name.toLowerCase().replace(/[\s-]+/g, "_").replace(/[^a-z0-9_]/g, "") || "custom";
+      // Ensure unique slug for this user
+      const base = slug;
+      let n = 0;
+      while (true) {
+        const trySlug = n === 0 ? base : `${base}_${n}`;
+        const { data: existing } = await sb.from("activity_types").select("slug").eq("slug", trySlug).maybeSingle();
+        if (!existing) {
+          slug = trySlug;
+          break;
+        }
+        n += 1;
+        if (n > 20) throw new Error("Could not create a unique type slug");
+      }
+      const row = {
+        slug,
+        name,
+        family,
+        metrics,
+        user_id: uid,
+      };
+      const { data, error } = await sb.from("activity_types").insert(row).select("slug,name,family,metrics,user_id").maybeSingle();
+      if (error) throw error;
+      if (typeof window.rememberActivityType === "function") window.rememberActivityType(data || row);
+      return data || row;
+    }
+    throw new Error("Method not allowed");
+  }
   if (url.match(/^\/api\/activities$/)) {
     if (method === "POST") {
       const ds = String(body.date || "").slice(0, 10);
-      const cat = LOG_TYPES[body.type] ? body.type : "";
       if (!/^\d{4}-\d{2}-\d{2}$/.test(ds)) throw new Error("Pick a valid date");
       if (parseDate(ds) > today()) throw new Error("You can only log today or an older day");
-      if (!cat) throw new Error("Choose run, bike, swim or walk");
-      const spec = LOG_TYPES[cat];
-      const dist = Number(body.distance);
-      if (cat === "swim") {
-        if (!(dist >= 25 && dist <= 20000)) throw new Error("Swim distance should be metres, between 25 and 20,000");
-      } else if (!(dist > 0 && dist < 400)) {
-        throw new Error("Distance should be a positive number");
+
+      let typeSlug = String(body.type || "").trim();
+      if (typeSlug === "__new__" || body.newTypeName) {
+        const name = String(body.newTypeName || body.typeName || "").trim();
+        if (!(name.length >= 2 && name.length <= 80)) throw new Error("Type name should be 2–80 characters");
+        const familyRaw = String(body.family || "other");
+        const family = (window.ACTIVITY_FAMILIES || []).includes(familyRaw)
+          ? familyRaw
+          : (typeof window.inferActivityFamily === "function" ? window.inferActivityFamily(name) : "other");
+        const metrics = typeof window.metricsForFamily === "function" ? window.metricsForFamily(family) : "duration";
+        let slug = name.toLowerCase().replace(/[\s-]+/g, "_").replace(/[^a-z0-9_]/g, "") || "custom";
+        const base = slug;
+        for (let n = 0; n <= 20; n += 1) {
+          const trySlug = n === 0 ? base : `${base}_${n}`;
+          const { data: existing } = await sb.from("activity_types").select("slug").eq("slug", trySlug).maybeSingle();
+          if (!existing) { slug = trySlug; break; }
+          if (n === 20) throw new Error("Could not create a unique type slug");
+        }
+        const created = { slug, name, family, metrics, user_id: uid };
+        const { data: saved, error: typeErr } = await sb.from("activity_types").insert(created)
+          .select("slug,name,family,metrics,user_id").maybeSingle();
+        if (typeErr) throw typeErr;
+        if (typeof window.rememberActivityType === "function") window.rememberActivityType(saved || created);
+        typeSlug = (saved || created).slug;
+      }
+      const spec = resolveLogSpec(typeSlug);
+      if (!spec?.slug) throw new Error("Choose an activity type");
+      const cat = spec.family;
+      const durationOnly = spec.metrics === "duration" || spec.unitKey === "none";
+      let dist = body.distance === "" || body.distance == null ? null : Number(body.distance);
+      if (!durationOnly) {
+        if (cat === "swim") {
+          if (!(dist >= 25 && dist <= 20000)) throw new Error("Swim distance should be metres, between 25 and 20,000");
+        } else if (!(dist > 0 && dist < 400)) {
+          throw new Error("Distance should be a positive number");
+        }
+      } else {
+        dist = dist != null && Number.isFinite(dist) && dist > 0 ? dist : null;
       }
       let hr = null;
       if (body.hr !== "" && body.hr != null) {
@@ -6573,6 +6809,7 @@ async function cloudRequest(method, url, body) {
         if (!(hr >= 40 && hr <= 220)) throw new Error("Average heart rate should be between 40 and 220");
       }
       const duration = parseDurationInput(body.duration);
+      if (durationOnly && !(duration.sec > 0)) throw new Error("Enter a session time");
       const pace = computeAvgPace(cat, dist, duration.sec);
       const started = uniqueStartedAt(ds);
       const plan = planFor(ds);
@@ -6586,10 +6823,12 @@ async function cloudRequest(method, url, body) {
       const title = plan && scoreActivityAgainstPlan(provisional, plan)
         ? plan.label
         : spec.title;
-      const distText = cat === "swim" ? String(Math.round(dist)) : String(Math.round(dist * 100) / 100);
+      const distText = dist == null
+        ? ""
+        : (cat === "swim" ? String(Math.round(dist)) : String(Math.round(dist * 100) / 100));
       const row = {
         user_id: uid,
-        activity_type: spec.type,
+        activity_type: spec.slug,
         started_at: started,
         title,
         distance: dist,
@@ -6598,7 +6837,7 @@ async function cloudRequest(method, url, body) {
         max_hr: null,
         avg_pace: pace,
         raw: {
-          "Activity Type": spec.type,
+          "Activity Type": spec.type || spec.title,
           Date: started,
           Title: title,
           Distance: distText,
@@ -6607,6 +6846,8 @@ async function cloudRequest(method, url, body) {
           "Max HR": "",
           "Avg Pace": pace || "",
           Source: "manual",
+          typeSlug: spec.slug,
+          typeFamily: cat,
         },
       };
       const { error } = await sb.from("activities").insert(row);
@@ -6685,7 +6926,10 @@ async function syncPlanWithAgendaEvents(events = EVENTS) {
   }
   if (!changed) return false;
   if (JSON.stringify(weeks) === JSON.stringify(window.WEEKS)) return true;
-  const { error } = await sb.from("plans").update({ weeks }).eq("user_id", CURRENT_USER_ID);
+  const planId = window.CURRENT_PLAN?.id;
+  let planUpd = sb.from("plans").update({ weeks });
+  planUpd = planId ? planUpd.eq("id", planId) : planUpd.eq("user_id", CURRENT_USER_ID).eq("active", true);
+  const { error } = await planUpd;
   if (error) throw error;
   window.WEEKS = weeks;
   if (window.CURRENT_PLAN) window.CURRENT_PLAN.weeks = weeks;
@@ -7129,6 +7373,32 @@ document.addEventListener("click", async (e) => {
     }
     return;
   }
+  if (btn.dataset.action === "delete-account") {
+    if (!confirm(tt("settings.deleteConfirm"))) return;
+    if (!confirm(tt("settings.deleteConfirmAgain"))) return;
+    btn.disabled = true;
+    try {
+      const { data, error } = await sb.functions.invoke("account-deletion", {
+        body: { action: "request" },
+      });
+      if (error) throw error;
+      if (data?.error) throw new Error(data.error);
+      toast(tt("settings.deleteScheduled"));
+      if (typeof window.resetAuthEntry === "function") window.resetAuthEntry();
+      if (typeof window.resetApp === "function") window.resetApp();
+      else {
+        window.CURRENT_USER_ID = null;
+        window.CURRENT_PROFILE = null;
+        window.CURRENT_USER_EMAIL = "";
+      }
+      window.IS_ADMIN = false;
+      await sb.auth.signOut();
+    } catch (err) {
+      btn.disabled = false;
+      toast(err.message || tt("settings.deleteFailed"), true);
+    }
+    return;
+  }
   if (btn.dataset.action === "cancel-create-plan" || btn.dataset.action === "skip-setup") {
     e.preventDefault();
     if (typeof window.leaveSetupToHome === "function") await window.leaveSetupToHome();
@@ -7542,7 +7812,7 @@ document.addEventListener("click", async (e) => {
       toast("This event is already your plan.");
       return;
     }
-    if (window.CURRENT_PLAN && !confirm(`Create a plan for ${ev.name}? This replaces your ${eventLabel()} plan.`)) return;
+    if (window.CURRENT_PLAN && !confirm(`Create a plan for ${ev.name}? Your current ${eventLabel()} plan will be kept but no longer active.`)) return;
     const errorEl = form?.querySelector(".form-error");
     if (errorEl) errorEl.textContent = "";
     btn.disabled = true;
@@ -7936,12 +8206,18 @@ document.addEventListener("submit", async (e) => {
     const dialogForm = logForm.classList.contains("log-form-dialog");
     const date = (dialogForm && logForm.date?.value) ? logForm.date.value : (logForm.dataset.date || logForm.date?.value);
     const sport = logForm.type.value;
-    const rawDist = logForm.distance.value;
-    const distance = sport === "swim" ? rawDist : String(parseDistInput(rawDist));
+    const newTypeName = logForm.newTypeName?.value || "";
+    const spec = resolveLogSpec(sport === "__new__" ? "other" : sport);
+    const rawDist = logForm.distance?.value;
+    const distance = !rawDist && rawDist !== 0
+      ? ""
+      : (spec.family === "swim" ? rawDist : String(parseDistInput(rawDist)));
     try {
       await apiRequest("POST", "/api/activities", {
         date,
         type: sport,
+        newTypeName: sport === "__new__" ? newTypeName : undefined,
+        family: sport === "__new__" ? "other" : spec.family,
         distance,
         duration: logForm.duration.value,
         hr: logForm.hr.value,
@@ -8443,6 +8719,9 @@ window.bootApp = function bootApp() {
   showAppLoading();
   APP_BOOTING = (async () => {
     if (hasPlan() && typeof window.syncPlanDates === "function") window.syncPlanDates();
+    if (typeof window.loadActivityTypes === "function") {
+      try { await window.loadActivityTypes(sb); } catch { /* seed fallback */ }
+    }
     const [acts, events, feedback, busy, changes, gear, messages] = await Promise.all([
       loadActivities(),
       loadEvents(),
@@ -8453,6 +8732,7 @@ window.bootApp = function bootApp() {
       hasPlan() ? loadCoachMessages() : Promise.resolve([]),
     ]);
     if (gen !== APP_BOOT_GEN || window.CURRENT_USER_ID !== bootUserId) return;
+    if (typeof syncYearSports === "function") syncYearSports(acts);
     ACTS = acts;
     EVENTS = events;
     FEEDBACK = feedback;
@@ -8552,6 +8832,7 @@ window.resetApp = function resetApp() {
     app.dataset.route = "";
     app.dataset.sport = "";
   }
+  if (typeof syncCoachChatUi === "function") syncCoachChatUi();
 };
 
 let COACH_CHAT_RESIZE_T = null;

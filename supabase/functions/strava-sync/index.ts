@@ -1,5 +1,10 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "jsr:@supabase/supabase-js@2";
+import {
+  categorizeLocal,
+  resolveActivityType,
+  type ActivityFamily,
+} from "./activity-types.ts";
 
 const CORS = {
   "Access-Control-Allow-Origin": "*",
@@ -236,10 +241,10 @@ async function handleSync(admin: Sb, userId: string, full = false, deep = false)
 
     let splitsAdded = 0;
     for (const summary of summaries) {
-      const preview = mapStravaToRow(userId, summary, null);
+      const preview = await mapStravaToRow(admin, userId, summary, null);
       if (!preview) continue;
       total += 1;
-      const cat = categorize(String(summary.sport_type || summary.type || preview.activity_type));
+      const cat = categorizeLocal(String(summary.sport_type || summary.type || preview.activity_type));
       const exactKey = `${preview.activity_type}|${preview.started_at}`;
       const twin = findCrossSourceTwin(index, cat, preview.started_at, preview.distance, "garmin-api");
       if (twin) {
@@ -294,7 +299,7 @@ async function handleSync(admin: Sb, userId: string, full = false, deep = false)
           }
         }
       }
-      const row = mapStravaToRow(userId, summary, detail);
+      const row = await mapStravaToRow(admin, userId, summary, detail);
       if (!row) continue;
       if (!hasStoredSplits(row.raw as Record<string, unknown>) && hasStoredSplits(existing?.raw)) {
         (row.raw as Record<string, unknown>).splits = existing!.raw.splits;
@@ -668,7 +673,7 @@ function distanceClose(a: number | null, b: number | null) {
 
 function findCrossSourceTwin(
   index: ActIndex,
-  cat: string | null,
+  cat: ActivityFamily | string | null,
   startedAt: string,
   distance: number | null,
   source: string,
@@ -680,7 +685,7 @@ function findCrossSourceTwin(
   let bestDelta = Infinity;
   for (const row of index.rows) {
     if (row.source !== source) continue;
-    if (categorize(row.activity_type) !== cat) continue;
+    if (categorizeLocal(row.activity_type) !== cat) continue;
     if (!distanceClose(row.distance, distance)) continue;
     const got = startedMs(row.started_at);
     if (!Number.isFinite(got)) continue;
@@ -739,9 +744,10 @@ function stravaGearName(gear: Record<string, unknown>, fallbackId: string) {
 }
 
 function gearFitsActivity(type: string, activityType: string) {
-  const cat = categorize(activityType);
+  const cat = categorizeLocal(activityType);
   if (type === "shoes") return cat === "run" || cat === "walk";
   if (type === "bike") return cat === "bike" || cat === "ebike";
+  if (type === "swimsuit" || type === "wetsuit") return cat === "swim";
   return false;
 }
 
@@ -893,15 +899,16 @@ function syncAfterEpoch(lastSyncAt: string | null): number {
   return Math.floor(d.getTime() / 1000);
 }
 
-function mapStravaToRow(
+async function mapStravaToRow(
+  sb: Sb,
   userId: string,
   summary: Record<string, unknown>,
   detail: Record<string, unknown> | null,
 ) {
   const src = detail || summary;
   const typeKey = String(src.sport_type || src.type || summary.sport_type || summary.type || "");
-  const cat = categorize(typeKey);
-  if (!cat) return null;
+  const resolved = await resolveActivityType(sb, "strava", typeKey);
+  const cat = resolved.family;
 
   const startedRaw = src.start_date_local || summary.start_date_local || src.start_date || summary.start_date;
   const started = formatStarted(startedRaw);
@@ -926,14 +933,14 @@ function mapStravaToRow(
   if (Number.isFinite(avgSpeed) && avgSpeed > 0) {
     if (cat === "run" || cat === "walk") avgPace = formatPace(1000 / avgSpeed);
     else if (cat === "swim") avgPace = formatPace(100 / avgSpeed);
-    else if (cat === "bike" || cat === "ebike") {
+    else if (cat === "bike" || cat === "ebike" || cat === "water" || cat === "ski") {
       const kmh = avgSpeed * 3.6;
       avgPace = Number.isFinite(kmh) ? kmh.toFixed(1) : null;
     }
   }
 
-  const activityType = displayTypeName(typeKey);
-  const title = String(src.name || summary.name || activityType);
+  const activityType = resolved.slug;
+  const title = String(src.name || summary.name || resolved.name);
   const id = Number(src.id ?? summary.id);
   const calories = src.calories ?? summary.calories;
   const ascent = src.total_elevation_gain ?? summary.total_elevation_gain;
@@ -946,7 +953,7 @@ function mapStravaToRow(
     : String(cat === "swim" ? Math.round(distance) : Number(distance.toFixed(2)));
 
   const raw: Record<string, unknown> = {
-    "Activity Type": activityType,
+    "Activity Type": resolved.name,
     Date: started,
     Title: title,
     Distance: distDisplay,
@@ -962,6 +969,8 @@ function mapStravaToRow(
     Source: "strava-api",
     stravaActivityId: Number.isFinite(id) ? id : null,
     stravaTypeKey: typeKey,
+    typeSlug: resolved.slug,
+    typeFamily: resolved.family,
   };
   if (workoutType != null && workoutType !== "") raw.stravaWorkoutType = workoutType;
   const splits = extractStravaSplits(detail, cat);
@@ -1031,31 +1040,6 @@ function extractStravaSplits(detail: Record<string, unknown> | null, cat: string
     }
   }
   return out.length >= 3 ? out.slice(0, 80) : [];
-}
-
-function categorize(type: string) {
-  const t = String(type || "").toLowerCase();
-  if (t.includes("run") || t.includes("track") || t.includes("trail") || t.includes("treadmill")) {
-    return "run";
-  }
-  if (t.includes("swim") || t.includes("lap_swimming") || t.includes("open_water")) return "swim";
-  // E-bike before bike: "ebike" / "e_bike" also match the generic "bik" check.
-  if (/e[\s_-]*bike|electric[\s_-]*bike|ebiking/.test(t)) return "ebike";
-  if (
-    t.includes("cycl") || t.includes("bik") || t.includes("ride") ||
-    t.includes("virtualride") || t.includes("gravel")
-  ) return "bike";
-  if (t.includes("ski") || t.includes("snowboard") || t.includes("piste")) return "ski";
-  if (t.includes("walk") || t.includes("hik")) return "walk";
-  return null;
-}
-
-function displayTypeName(typeKey: string) {
-  const raw = String(typeKey || "Activity");
-  return raw
-    .replace(/_/g, " ")
-    .replace(/([a-z])([A-Z])/g, "$1 $2")
-    .replace(/\b\w/g, (c) => c.toUpperCase());
 }
 
 function formatStarted(value: unknown) {

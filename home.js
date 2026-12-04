@@ -907,7 +907,10 @@ async function moveTodaySession(fromDs, toDs) {
   days[to.i] = tmp;
   weeks[idx] = { ...weeks[idx], days };
 
-  const { error } = await sb.from("plans").update({ weeks }).eq("user_id", CURRENT_USER_ID);
+  const planId = window.CURRENT_PLAN?.id;
+  let planUpd = sb.from("plans").update({ weeks });
+  planUpd = planId ? planUpd.eq("id", planId) : planUpd.eq("user_id", CURRENT_USER_ID).eq("active", true);
+  const { error } = await planUpd;
   if (error) throw error;
   window.WEEKS = weeks;
   if (window.CURRENT_PLAN) window.CURRENT_PLAN.weeks = weeks;

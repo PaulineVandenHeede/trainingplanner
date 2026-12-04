@@ -1,6 +1,7 @@
 // Progress stats, charts, race prediction, and /progress page (extracted from app.js).
 function fmtSportDist(cat, dist) {
   const n = Number(dist) || 0;
+  if (cat === "strength" || cat === "other") return "";
   if (cat === "swim") {
     return n >= 1000 ? fmtDistWithUnit(n / 1000, 1) : `${Math.round(n)} m`;
   }
@@ -11,19 +12,31 @@ function yearActs(acts, year) {
   return (acts || []).filter((a) => a.date && a.date.startsWith(String(year)));
 }
 
-const YEAR_SPORTS = ["run", "swim", "bike", "ebike", "walk", "ski"];
+function YEAR_SPORTS_LIST(acts) {
+  if (typeof window.activityYearSports === "function") return window.activityYearSports(acts);
+  return ["run", "swim", "bike", "ebike", "walk", "ski", "strength", "water", "other"];
+}
+/** @deprecated Prefer YEAR_SPORTS_LIST(ACTS) — kept as a getter-like array for older call sites. */
+let YEAR_SPORTS = ["run", "swim", "bike", "ebike", "walk", "ski", "strength", "water", "other"];
+
+function syncYearSports(acts) {
+  YEAR_SPORTS = YEAR_SPORTS_LIST(acts || (typeof ACTS !== "undefined" ? ACTS : []));
+  return YEAR_SPORTS;
+}
 
 function yearSportStats(acts, year) {
+  const sports = syncYearSports(acts);
   const rows = yearActs(acts, year);
-  const totals = Object.fromEntries(YEAR_SPORTS.map((cat) => [cat, { dist: 0, count: 0 }]));
+  const totals = Object.fromEntries(sports.map((cat) => [cat, { dist: 0, count: 0 }]));
   rows.forEach((a) => {
-    if (!totals[a.cat]) return;
+    if (!totals[a.cat]) totals[a.cat] = { dist: 0, count: 0 };
     totals[a.cat].dist += a.dist || 0;
     totals[a.cat].count += 1;
   });
   return { year, rows, totals, count: rows.length };
 }
 function YEAR_SPORT_LABEL(cat) {
+  if (typeof window.activityFamilyLabel === "function") return window.activityFamilyLabel(cat);
   const key = `sport.${cat}`;
   const value = tt(key);
   return value === key ? String(cat || "") : value;
@@ -33,14 +46,15 @@ const PROFILE_PANELS = new Set(["plan", "year", "streak"]);
 
 function selectedYearSport() {
   const sport = routeExtra();
-  return YEAR_SPORTS.includes(sport) ? sport : "run";
+  const sports = syncYearSports();
+  return sports.includes(sport) ? sport : "run";
 }
 
 /** Hub | plan | year | streak — sports route into the year panel. */
 function profilePanel() {
   const extra = typeof routeExtra === "function" ? routeExtra() : "";
   if (PROFILE_PANELS.has(extra)) return extra;
-  if (YEAR_SPORTS.includes(extra)) return "year";
+  if (syncYearSports().includes(extra)) return "year";
   return "hub";
 }
 
@@ -71,12 +85,24 @@ function chartDist(cat, dist) {
 }
 
 function activityVolume(rows, filter) {
+  const list = rows || [];
+  const durationOnly = filter === "strength" || filter === "other"
+    || (list.length && list.every((a) => a.metrics === "duration" || a.cat === "strength" || a.cat === "other"));
+  if (durationOnly) {
+    const sec = list.reduce((s, a) => s + (typeof durationSec === "function" ? durationSec(a.time) : 0), 0);
+    if (sec > 0) {
+      const h = Math.floor(sec / 3600);
+      const m = Math.round((sec % 3600) / 60);
+      return { value: h ? `${h}h ${m}m` : `${m}m`, unit: "" };
+    }
+    return { value: String(list.length), unit: list.length === 1 ? "session" : "sessions" };
+  }
   if (filter === "swim") {
-    const dist = (rows || []).reduce((s, a) => s + (Number(a.dist) || 0), 0);
+    const dist = list.reduce((s, a) => s + (Number(a.dist) || 0), 0);
     if (dist >= 1000) return { value: fmtDist(dist / 1000, 1), unit: distUnit() };
     return { value: String(Math.round(dist)), unit: "m" };
   }
-  const km = (rows || []).reduce((s, a) => s + chartDist(a.cat, a.dist || 0), 0);
+  const km = list.reduce((s, a) => s + chartDist(a.cat, a.dist || 0), 0);
   return { value: fmtDist(km, 1), unit: distUnit() };
 }
 
@@ -180,6 +206,7 @@ function weekSportStats(acts, start) {
   const from = ymd(start);
   const to = ymd(addDays(start, 6));
   const weekActs = (acts || []).filter((a) => a.date >= from && a.date <= to);
+  syncYearSports(acts);
   const byCat = Object.fromEntries(YEAR_SPORTS.map((cat) => [cat, 0]));
   weekActs.forEach((a) => {
     if (byCat[a.cat] != null) byCat[a.cat] += 1;
@@ -421,13 +448,19 @@ function renderYearStatsDetail(acts, now) {
   const year = now.getFullYear();
   const stats = yearSportStats(acts, year);
   const selected = selectedYearSport();
-  const cards = YEAR_SPORTS.map((cat) => {
-    const row = stats.totals[cat];
+  const cards = syncYearSports(acts).map((cat) => {
+    const row = stats.totals[cat] || { dist: 0, count: 0 };
     const on = cat === selected;
+    const distLabel = row.count
+      ? (fmtSportDist(cat, row.dist) || activityVolume(
+        yearActs(acts, year).filter((a) => a.cat === cat),
+        cat,
+      ).value)
+      : "—";
     return `
       <a class="year-stat k-${cat}${on ? " active" : ""}" href="/profile/${cat}"${on ? ' aria-current="true"' : ""}>
         <span>${YEAR_SPORT_LABEL(cat)}</span>
-        <strong>${row.count ? fmtSportDist(cat, row.dist) : "—"}</strong>
+        <strong>${distLabel}</strong>
         <em>${row.count ? `${row.count} session${row.count === 1 ? "" : "s"}` : "No sessions yet"}</em>
       </a>`;
   }).join("");
@@ -518,7 +551,7 @@ function monthDayActivityVisual(acts, now = new Date()) {
   const counts = Array.from({ length: daysInMonth + 1 }, () => 0);
   (acts || []).forEach((a) => {
     if (!a?.date || !String(a.date).startsWith(prefix)) return;
-    if (a.cat && YEAR_SPORTS.includes(a.cat) === false) return;
+    if (a.cat && syncYearSports().includes(a.cat) === false) return;
     const day = Number(String(a.date).slice(8, 10));
     if (day >= 1 && day <= daysInMonth) counts[day] += 1;
   });

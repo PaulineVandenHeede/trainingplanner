@@ -59,6 +59,7 @@ let ADMIN_STATE = {
   syncBusyUserId: null,
   progressBusy: false,
   progressBusyUserId: null,
+  deleteBusyUserId: null,
   message: "",
   error: "",
 };
@@ -114,12 +115,21 @@ function adminSpark(days) {
   return `<div class="admin-spark" aria-hidden="true">${bars}</div>`;
 }
 
-function adminSyncButtons(userId, { strava = false, garmin = false, progress = true, hasPlan = true } = {}) {
+function adminSyncButtons(userId, {
+  strava = false,
+  garmin = false,
+  progress = true,
+  hasPlan = true,
+  allowDelete = false,
+  label = "",
+} = {}) {
   const syncBusy = !!ADMIN_STATE.syncBusyUserId;
   const progressBusy = !!ADMIN_STATE.progressBusyUserId;
-  const busy = syncBusy || progressBusy;
+  const deleteBusy = !!ADMIN_STATE.deleteBusyUserId;
+  const busy = syncBusy || progressBusy || deleteBusy;
   const thisSyncBusy = ADMIN_STATE.syncBusyUserId === userId;
   const thisProgressBusy = ADMIN_STATE.progressBusyUserId === userId;
+  const thisDeleteBusy = ADMIN_STATE.deleteBusyUserId === userId;
   const parts = [];
   if (strava) {
     parts.push(`
@@ -148,6 +158,16 @@ function adminSyncButtons(userId, { strava = false, garmin = false, progress = t
         data-user-id="${adminEsc(userId)}"
         ${busy ? "disabled" : ""}>
         ${thisProgressBusy ? "Writing…" : "Force progress report"}
+      </button>`);
+  }
+  if (allowDelete && userId !== CURRENT_USER_ID) {
+    parts.push(`
+      <button class="button ghost" type="button"
+        data-action="admin-delete-user"
+        data-user-id="${adminEsc(userId)}"
+        data-user-label="${adminEsc(label || userId)}"
+        ${busy ? "disabled" : ""}>
+        ${thisDeleteBusy ? "Deleting…" : "Delete user"}
       </button>`);
   }
   if (!parts.length) return "";
@@ -234,6 +254,8 @@ function adminUsersTable(users) {
                     garmin: !!u.garminConnected,
                     progress: true,
                     hasPlan: !!u.hasPlan,
+                    allowDelete: true,
+                    label: u.email || u.username || u.userId,
                   })}
                 </td>
               </tr>`;
@@ -290,7 +312,7 @@ function renderAdmin() {
       <div>
         <div class="eyebrow">Operator</div>
         <h1>Admin</h1>
-        <p class="muted">Sync health, usage, and controlled Strava / Garmin full syncs. All actions are audited server-side.</p>
+        <p class="muted">Sync health, usage, user deletion, and controlled Strava / Garmin full syncs. All actions are audited server-side.</p>
       </div>
       <div class="hero-actions">
         <button class="button" type="button" data-action="admin-refresh" ${ADMIN_STATE.busy || ADMIN_STATE.syncBusyUserId ? "disabled" : ""}>
@@ -332,7 +354,7 @@ function renderAdmin() {
 
     <section class="admin-panel">
       <h2>Users</h2>
-      <p class="muted" style="margin:0 0 12px">Each user with a plan has <strong>Force progress report</strong> — always rewrites, ignoring the fingerprint cache.</p>
+      <p class="muted" style="margin:0 0 12px">Each user with a plan has <strong>Force progress report</strong> — always rewrites, ignoring the fingerprint cache. <strong>Delete user</strong> permanently removes the account and cascaded data after revoking Strava.</p>
       ${adminUsersTable(ADMIN_STATE.users?.users)}
     </section>
 
@@ -504,7 +526,7 @@ document.addEventListener("click", (e) => {
   const stravaBtn = e.target.closest("[data-action=admin-strava-sync]");
   if (stravaBtn) {
     e.preventDefault();
-    if (!isAdminUser() || ADMIN_STATE.syncBusyUserId) return;
+    if (!isAdminUser() || ADMIN_STATE.syncBusyUserId || ADMIN_STATE.deleteBusyUserId) return;
     const userId = stravaBtn.dataset.userId;
     if (!userId) return;
     if (!confirm(`Run a full Strava sync for this user?\n\n${userId}\n\nThis uses the shared Strava API quota.`)) return;
@@ -515,7 +537,7 @@ document.addEventListener("click", (e) => {
   const garminBtn = e.target.closest("[data-action=admin-garmin-sync]");
   if (garminBtn) {
     e.preventDefault();
-    if (!isAdminUser() || ADMIN_STATE.syncBusyUserId) return;
+    if (!isAdminUser() || ADMIN_STATE.syncBusyUserId || ADMIN_STATE.deleteBusyUserId) return;
     const userId = garminBtn.dataset.userId;
     if (!userId) return;
     if (!confirm(`Run a full Garmin sync for this user?\n\n${userId}\n\nImports history and backfills pace splits. Respects Garmin rate limits.`)) return;
@@ -526,13 +548,68 @@ document.addEventListener("click", (e) => {
   const progressBtn = e.target.closest("[data-action=admin-force-progress]");
   if (progressBtn) {
     e.preventDefault();
-    if (!isAdminUser() || ADMIN_STATE.progressBusyUserId || ADMIN_STATE.syncBusyUserId) return;
+    if (!isAdminUser() || ADMIN_STATE.progressBusyUserId || ADMIN_STATE.syncBusyUserId || ADMIN_STATE.deleteBusyUserId) return;
     const userId = progressBtn.dataset.userId || CURRENT_USER_ID;
     if (!userId) return;
     if (!confirm(`Force a fresh progress report for this user?\n\n${userId}`)) return;
     runAdminForceProgress(userId);
+    return;
+  }
+
+  const deleteBtn = e.target.closest("[data-action=admin-delete-user]");
+  if (deleteBtn) {
+    e.preventDefault();
+    if (!isAdminUser() || ADMIN_STATE.deleteBusyUserId || ADMIN_STATE.syncBusyUserId || ADMIN_STATE.progressBusyUserId) return;
+    const userId = deleteBtn.dataset.userId;
+    const label = deleteBtn.dataset.userLabel || userId;
+    if (!userId) return;
+    if (userId === CURRENT_USER_ID) {
+      ADMIN_STATE.error = "You cannot delete your own account from Admin.";
+      if (currentRoute() === "admin") render(true);
+      return;
+    }
+    const prompt = [
+      "Permanently delete this user?",
+      "",
+      label,
+      userId,
+      "",
+      "This revokes Strava access, removes the Garmin key from the app, and deletes all cascaded training data. This cannot be undone.",
+    ].join("\n");
+    if (!confirm(prompt)) return;
+    const typed = window.prompt(`Type DELETE to confirm deleting:\n${label}`);
+    if (typed !== "DELETE") {
+      ADMIN_STATE.message = "Deletion cancelled.";
+      if (currentRoute() === "admin") render(true);
+      return;
+    }
+    runAdminDeleteUser(userId, label);
   }
 });
+
+async function runAdminDeleteUser(userId, label = "") {
+  if (!isAdminUser()) throw new Error("Forbidden");
+  if (!userId) throw new Error("Missing user id");
+  ADMIN_STATE.deleteBusyUserId = userId;
+  ADMIN_STATE.message = `Deleting ${label || userId.slice(0, 8)}…`;
+  ADMIN_STATE.error = "";
+  if (currentRoute() === "admin") render(true);
+
+  try {
+    const data = await invokeAdmin({ action: "delete_user", userId });
+    const bits = [];
+    if (data.hadStrava) bits.push(data.stravaDeauthorized ? "Strava revoked" : "Strava revoke attempted");
+    if (data.hadGarmin) bits.push("Garmin key removed");
+    ADMIN_STATE.message = `Deleted ${data.email || label || userId.slice(0, 8)}${bits.length ? ` (${bits.join(", ")})` : ""}.`;
+  } catch (err) {
+    ADMIN_STATE.error = err.message || "Admin delete failed.";
+    ADMIN_STATE.message = "";
+  } finally {
+    ADMIN_STATE.deleteBusyUserId = null;
+    try { await loadAdminDashboard(); } catch { /* keep message */ }
+    if (currentRoute() === "admin") render(true);
+  }
+}
 
 async function runAdminForceProgress(userId) {
   if (!isAdminUser()) throw new Error("Forbidden");

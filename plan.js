@@ -80,14 +80,26 @@ window.clearPlanRow = clearPlanRow;
 async function removeCurrentPlan() {
   const userId = window.CURRENT_USER_ID;
   if (!userId) throw new Error("Sign in required");
-  const { data, error } = await sb.from("plans").delete().eq("user_id", userId).select("user_id");
+  const planId = window.CURRENT_PLAN?.id;
+  const raceDate = window.CURRENT_PLAN?.event_date;
+  let del = sb.from("plans").delete().eq("user_id", userId);
+  if (planId) del = del.eq("id", planId);
+  else del = del.eq("active", true);
+  const { data, error } = await del.select("id");
   if (error) throw error;
   if (!data?.length) {
-    const { data: stillThere, error: checkErr } = await sb.from("plans").select("user_id").eq("user_id", userId).maybeSingle();
+    const { data: stillThere, error: checkErr } = await sb.from("plans")
+      .select("id")
+      .eq("user_id", userId)
+      .eq("active", true)
+      .maybeSingle();
     if (checkErr) throw checkErr;
     if (stillThere) throw new Error("Could not remove the plan. Try signing out and back in.");
   }
-  const { error: evErr } = await sb.from("events").delete().eq("user_id", userId).eq("race", true);
+  // Only drop this plan's goal race; keep historical races from earlier plans.
+  let evDel = sb.from("events").delete().eq("user_id", userId).eq("race", true);
+  if (raceDate) evDel = evDel.eq("date", raceDate);
+  const { error: evErr } = await evDel;
   if (evErr) throw evErr;
   // Without this, ensurePlan treats "no plan" as first-time setup and reopens onboarding.
   markSkipped(userId);
@@ -167,21 +179,39 @@ function prepareSetupShell({ path = "/setup", hideNav = true } = {}) {
     app.dataset.route = path.replace(/^\//, "") || "setup";
     app.hidden = false;
   }
+  if (typeof syncCoachChatUi === "function") syncCoachChatUi();
   window.scrollTo(0, 0);
+}
+
+function stashSetupIdentityDraft() {
+  try {
+    const name = document.querySelector(".setup-identity-form [name=username]")?.value || "";
+    const units = document.querySelector(".setup-identity-form [name=units]")?.value || "";
+    if (name.trim()) sessionStorage.setItem("setup-username-draft", name.trim());
+    if (units === "metric" || units === "imperial") sessionStorage.setItem("setup-units-draft", units);
+  } catch { /* ignore */ }
+}
+
+function readSetupIdentityDraft() {
+  let username = "";
+  let units = "";
+  try {
+    username = sessionStorage.getItem("setup-username-draft") || "";
+    units = sessionStorage.getItem("setup-units-draft") || "";
+    sessionStorage.removeItem("setup-username-draft");
+    sessionStorage.removeItem("setup-units-draft");
+  } catch { /* ignore */ }
+  return { username, units };
 }
 
 function renderSetupConnectStep() {
   prepareSetupShell();
-  let username = window.CURRENT_PROFILE?.username || "";
-  try {
-    const draft = sessionStorage.getItem("setup-username-draft");
-    if (!username && draft) username = draft;
-    sessionStorage.removeItem("setup-username-draft");
-  } catch { /* ignore */ }
+  const draft = readSetupIdentityDraft();
+  let username = window.CURRENT_PROFILE?.username || draft.username || "";
   const guessed = typeof window.guessUnitsFromLocale === "function" ? window.guessUnitsFromLocale() : "metric";
   const units = window.CURRENT_PROFILE?.units === "imperial" || window.CURRENT_PROFILE?.units === "metric"
     ? window.CURRENT_PROFILE.units
-    : guessed;
+    : (draft.units === "imperial" || draft.units === "metric" ? draft.units : guessed);
   const unitsRow = typeof window.unitsChoiceRow === "function"
     ? window.unitsChoiceRow(units)
     : `<input type="hidden" name="units" value="${escAttr(units)}" />`;
@@ -217,6 +247,7 @@ function renderSetupConnectStep() {
       .catch(() => paintSetupConnect());
   }
 }
+window.stashSetupIdentityDraft = stashSetupIdentityDraft;
 
 async function finishSetupConnectStep() {
   const input = document.querySelector(".setup-identity-form [name=username]");
@@ -2574,7 +2605,13 @@ async function saveGeneratedPlan(userId, input) {
     event_end_date, event_kind, event_legs, run2_km,
     ...persisted
   } = generated;
-  const row = { user_id: userId, ...persisted };
+  // Keep prior plans; deactivate the current active one so the new plan becomes the live plan.
+  const { error: deactivateErr } = await sb.from("plans")
+    .update({ active: false })
+    .eq("user_id", userId)
+    .eq("active", true);
+  if (deactivateErr) throw deactivateErr;
+  const row = { user_id: userId, active: true, ...persisted };
   const { data, error } = await sb.from("plans").insert(row).select("*").single();
   if (error) throw error;
   if (data) {
@@ -2667,10 +2704,32 @@ function leaveSetupRouteIfNeeded() {
 }
 window.leaveSetupRouteIfNeeded = leaveSetupRouteIfNeeded;
 
+async function loadActivePlanRow(userId) {
+  const { data, error } = await sb.from("plans")
+    .select("*")
+    .eq("user_id", userId)
+    .eq("active", true)
+    .maybeSingle();
+  if (error) throw error;
+  if (data) return data;
+  // Fallback for older rows or if active flag was cleared somehow.
+  const { data: latest, error: latestErr } = await sb.from("plans")
+    .select("*")
+    .eq("user_id", userId)
+    .order("created_at", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  if (latestErr) throw latestErr;
+  if (latest && latest.active !== true) {
+    await sb.from("plans").update({ active: true }).eq("id", latest.id);
+    latest.active = true;
+  }
+  return latest || null;
+}
+
 async function loadOrCreatePlan(user) {
   window.CURRENT_USER_ID = user.id;
-  const { data, error } = await sb.from("plans").select("*").eq("user_id", user.id).maybeSingle();
-  if (error) throw error;
+  const data = await loadActivePlanRow(user.id);
   // Ignore stale fetches after logout / account switch.
   if (window.CURRENT_USER_ID !== user.id) return false;
   if (data) {
@@ -2687,7 +2746,12 @@ async function loadOrCreatePlan(user) {
     return true;
   }
   clearPlanRow();
-  renderOnboarding();
+  // Auth refresh / Strava return must not wipe an in-progress setup form.
+  const hasSetupUi = !!document.querySelector(".setup-form, .setup-connect-step, .setup-creating");
+  if (!hasSetupUi) renderOnboarding();
+  else if (document.querySelector(".setup-connect-step") && typeof paintSetupConnect === "function") {
+    paintSetupConnect();
+  }
   return false;
 }
 
@@ -2911,10 +2975,12 @@ window.startPlanForAgendaEvent = async function startPlanForAgendaEvent(ev, { re
   if (!userId) throw new Error("Sign in required");
   if (!ev?.id || !ev.date || !ev.name) throw new Error("Pick an event first.");
   if (replace && window.CURRENT_PLAN) {
-    const { error } = await sb.from("plans").delete().eq("user_id", userId);
+    // Keep prior plans; only deactivate the live one. Race events for other goals stay.
+    const { error } = await sb.from("plans")
+      .update({ active: false })
+      .eq("user_id", userId)
+      .eq("active", true);
     if (error) throw error;
-    const { error: evErr } = await sb.from("events").delete().eq("user_id", userId).eq("race", true).neq("id", ev.id);
-    if (evErr) throw evErr;
     clearPlanRow();
   }
   clearSkipped(userId);

@@ -1,5 +1,9 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "jsr:@supabase/supabase-js@2";
+import {
+  categorizeLocal,
+  resolveActivityType,
+} from "./activity-types.ts";
 
 /**
  * Strava push subscription endpoint (no JWT — Strava calls this directly).
@@ -93,7 +97,7 @@ async function handleEvent(event: Record<string, unknown>) {
 
   const access = await ensureAccessToken(admin, conn);
   const detail = await getActivity(access, objectId);
-  const row = mapStravaToRow(conn.user_id, detail, detail);
+  const row = await mapStravaToRow(admin, conn.user_id, detail, detail);
   if (!row) return;
 
   const twin = await findGarminTwin(admin, conn.user_id, row);
@@ -211,8 +215,7 @@ async function findGarminTwin(
   userId: string,
   row: { activity_type: string; started_at: string; distance: number | null },
 ) {
-  const cat = categorize(row.activity_type);
-  if (!cat) return null;
+  const cat = categorizeLocal(row.activity_type);
   const { data, error } = await admin
     .from("activities")
     .select("activity_type,started_at,distance,raw")
@@ -224,7 +227,7 @@ async function findGarminTwin(
   let best: { activity_type: string; started_at: string; raw: Record<string, unknown> } | null = null;
   let bestDelta = Infinity;
   for (const item of data || []) {
-    if (categorize(String(item.activity_type || "")) !== cat) continue;
+    if (categorizeLocal(String(item.activity_type || "")) !== cat) continue;
     const started = formatStarted(item.started_at);
     const got = Date.parse(started.replace(" ", "T"));
     if (!Number.isFinite(got)) continue;
@@ -266,7 +269,7 @@ async function assignStravaGearIfNeeded(
   if (existing) return;
 
   const type = gearId.startsWith("b") ? "bike" : "shoes";
-  const cat = categorize(activityType);
+  const cat = categorizeLocal(activityType);
   if (type === "shoes" && cat !== "run" && cat !== "walk") return;
   if (type === "bike" && cat !== "bike" && cat !== "ebike") return;
 
@@ -315,15 +318,16 @@ async function assignStravaGearIfNeeded(
   });
 }
 
-function mapStravaToRow(
+async function mapStravaToRow(
+  sb: Sb,
   userId: string,
   summary: Record<string, unknown>,
   detail: Record<string, unknown> | null,
 ) {
   const src = detail || summary;
   const typeKey = String(src.sport_type || src.type || "");
-  const cat = categorize(typeKey);
-  if (!cat) return null;
+  const resolved = await resolveActivityType(sb, "strava", typeKey);
+  const cat = resolved.family;
   const started = formatStarted(src.start_date_local || src.start_date);
   if (!started) return null;
 
@@ -341,10 +345,12 @@ function mapStravaToRow(
   if (Number.isFinite(avgSpeed) && avgSpeed > 0) {
     if (cat === "run" || cat === "walk") avgPace = formatPace(1000 / avgSpeed);
     else if (cat === "swim") avgPace = formatPace(100 / avgSpeed);
-    else if (cat === "bike" || cat === "ebike") avgPace = (avgSpeed * 3.6).toFixed(1);
+    else if (cat === "bike" || cat === "ebike" || cat === "water" || cat === "ski") {
+      avgPace = (avgSpeed * 3.6).toFixed(1);
+    }
   }
-  const activityType = displayTypeName(typeKey);
-  const title = String(src.name || activityType);
+  const activityType = resolved.slug;
+  const title = String(src.name || resolved.name);
   const id = Number(src.id);
   const workoutType = src.workout_type;
   const distDisplay = distance == null
@@ -352,7 +358,7 @@ function mapStravaToRow(
     : String(cat === "swim" ? Math.round(distance) : Number(distance.toFixed(2)));
 
   const raw: Record<string, unknown> = {
-    "Activity Type": activityType,
+    "Activity Type": resolved.name,
     Date: started,
     Title: title,
     Distance: distDisplay,
@@ -363,6 +369,8 @@ function mapStravaToRow(
     Source: "strava-api",
     stravaActivityId: Number.isFinite(id) ? id : null,
     stravaTypeKey: typeKey,
+    typeSlug: resolved.slug,
+    typeFamily: resolved.family,
   };
   if (workoutType != null && workoutType !== "") raw.stravaWorkoutType = workoutType;
   const splits = extractStravaSplits(detail || summary, cat);
@@ -427,27 +435,6 @@ function extractStravaSplits(src: Record<string, unknown> | null, cat: string | 
     }
   }
   return out.length >= 3 ? out.slice(0, 80) : [];
-}
-
-function categorize(type: string) {
-  const t = String(type || "").toLowerCase();
-  if (t.includes("run") || t.includes("track") || t.includes("trail") || t.includes("treadmill")) return "run";
-  if (t.includes("swim")) return "swim";
-  // E-bike before bike: "ebike" / "e_bike" also match the generic "bik" check.
-  if (/e[\s_-]*bike|electric[\s_-]*bike|ebiking/.test(t)) return "ebike";
-  if (t.includes("cycl") || t.includes("bik") || t.includes("ride") || t.includes("gravel")) {
-    return "bike";
-  }
-  if (t.includes("ski") || t.includes("snowboard") || t.includes("piste")) return "ski";
-  if (t.includes("walk") || t.includes("hik")) return "walk";
-  return null;
-}
-
-function displayTypeName(typeKey: string) {
-  return String(typeKey || "Activity")
-    .replace(/_/g, " ")
-    .replace(/([a-z])([A-Z])/g, "$1 $2")
-    .replace(/\b\w/g, (c) => c.toUpperCase());
 }
 
 function formatStarted(value: unknown) {

@@ -1980,7 +1980,10 @@ async function maybeSeedPlanPacesFromFitness(acts) {
   if (!zones) return false;
   const next = personalizePlanPaces(current, acts, window.CURRENT_PLAN);
   if (!next?.length || !pacesDiffer(next, current)) return false;
-  const { error } = await sb.from("plans").update({ paces: next }).eq("user_id", window.CURRENT_USER_ID);
+  const planId = window.CURRENT_PLAN?.id;
+  let planUpd = sb.from("plans").update({ paces: next });
+  planUpd = planId ? planUpd.eq("id", planId) : planUpd.eq("user_id", window.CURRENT_USER_ID).eq("active", true);
+  const { error } = await planUpd;
   if (error) throw error;
   window.PACES = next;
   if (window.CURRENT_PLAN) window.CURRENT_PLAN.paces = next;

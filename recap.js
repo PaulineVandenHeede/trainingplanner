@@ -109,6 +109,7 @@
   }
 
   function sportLabel(cat) {
+    if (typeof window.activityFamilyLabel === "function") return window.activityFamilyLabel(cat);
     if (typeof YEAR_SPORT_LABEL === "function") return YEAR_SPORT_LABEL(cat);
     if (typeof tt === "function") {
       const v = tt(`sport.${cat}`);
@@ -128,12 +129,14 @@
   }
 
   function buildSportMix(acts) {
-    const cats = ["run", "bike", "swim", "walk", "ski", "ebike"];
+    const cats = typeof window.activityYearSports === "function"
+      ? window.activityYearSports(acts)
+      : ["run", "bike", "swim", "walk", "ski", "ebike", "strength", "water", "other"];
     const totals = {};
     let totalSec = 0;
     let totalSessions = 0;
     (acts || []).forEach((a) => {
-      if (!cats.includes(a.cat)) return;
+      if (!a.cat) return;
       if (!totals[a.cat]) totals[a.cat] = { cat: a.cat, sec: 0, sessions: 0, rawDist: 0 };
       const sec = typeof durationSec === "function" ? durationSec(a.time) : 0;
       totals[a.cat].sec += sec;

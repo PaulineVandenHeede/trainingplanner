@@ -18,6 +18,10 @@
   --bike: #8e6bbf;
   --ebike: #3d9a8b;
   --walk: #9a9a9f;
+  --ski: #5b8fa8;
+  --strength: #c47a4a;
+  --water: #2a9d8f;
+  --other: #7a7a80;
   --rest: #c8c6bf;
   --radius: 14px;
 }
@@ -497,6 +501,10 @@ button.countdown:focus-visible { outline: 2px solid var(--accent); outline-offse
 .chip.k-ebike { background: var(--ebike); }
 .chip.k-brick { background: linear-gradient(90deg, var(--bike), var(--run)); }
 .chip.k-walk { background: var(--walk); }
+.chip.k-ski { background: var(--ski); }
+.chip.k-strength { background: var(--strength); }
+.chip.k-water { background: var(--water); }
+.chip.k-other { background: var(--other); }
 .chip.k-rest, .chip.k-travel { background: var(--rest); color: var(--text); }
 
 .status { font-size: 13px; font-weight: 700; width: 20px; height: 20px; border-radius: 50%; display: inline-grid; place-items: center; }
@@ -510,6 +518,11 @@ button.countdown:focus-visible { outline: 2px solid var(--accent); outline-offse
 .actual.k-swim { border-color: var(--swim); }
 .actual.k-bike { border-color: var(--bike); }
 .actual.k-ebike { border-color: var(--ebike); }
+.actual.k-walk { border-color: var(--walk); }
+.actual.k-ski { border-color: var(--ski); }
+.actual.k-strength { border-color: var(--strength); }
+.actual.k-water { border-color: var(--water); }
+.actual.k-other { border-color: var(--other); }
 .actual.is-matched { color: var(--text); border-left-width: 3px; }
 .actual.is-unmatched { opacity: 0.78; }
 .match-tag {
@@ -2992,6 +3005,10 @@ a.year-stat:focus-visible { outline: 2px solid var(--text); outline-offset: 2px;
 .year-stat.k-bike { border-left-color: var(--bike); }
 .year-stat.k-ebike { border-left-color: var(--ebike); }
 .year-stat.k-walk { border-left-color: var(--walk); }
+.year-stat.k-ski { border-left-color: var(--ski); }
+.year-stat.k-strength { border-left-color: var(--strength); }
+.year-stat.k-water { border-left-color: var(--water); }
+.year-stat.k-other { border-left-color: var(--other); }
 .year-stat.active.k-run { box-shadow: 0 0 0 2px var(--run); }
 .year-stat.active.k-swim { box-shadow: 0 0 0 2px var(--swim); }
 .year-stat.active.k-bike { box-shadow: 0 0 0 2px var(--bike); }
@@ -3032,10 +3049,18 @@ details.act-month > summary.act-month-head .muted { margin-left: auto; }
 .week-vol-chart .b-bike { fill: var(--bike); }
 .week-vol-chart .b-ebike { fill: var(--ebike); }
 .week-vol-chart .b-walk { fill: var(--walk); }
+.week-vol-chart .b-ski { fill: var(--ski); }
+.week-vol-chart .b-strength { fill: var(--strength); }
+.week-vol-chart .b-water { fill: var(--water); }
+.week-vol-chart .b-other { fill: var(--other); }
 .week-vol-chart .wkbar.cur .b-run,
 .week-vol-chart .wkbar.cur .b-swim,
 .week-vol-chart .wkbar.cur .b-bike,
-.week-vol-chart .wkbar.cur .b-walk { filter: brightness(1.08); }
+.week-vol-chart .wkbar.cur .b-walk,
+.week-vol-chart .wkbar.cur .b-ski,
+.week-vol-chart .wkbar.cur .b-strength,
+.week-vol-chart .wkbar.cur .b-water,
+.week-vol-chart .wkbar.cur .b-other { filter: brightness(1.08); }
 .week-vol-chart .wkbar.cur text { fill: var(--text); font-weight: 700; }
 .week-vol-chart .wkbar.future { opacity: 0.28; }
 .week-vol-legend { flex-wrap: wrap; margin-top: 10px; }
@@ -3044,6 +3069,10 @@ details.act-month > summary.act-month-head .muted { margin-left: auto; }
 .lg-bike { background: var(--bike); }
 .lg-ebike { background: var(--ebike); }
 .lg-walk { background: var(--walk); }
+.lg-ski { background: var(--ski); }
+.lg-strength { background: var(--strength); }
+.lg-water { background: var(--water); }
+.lg-other { background: var(--other); }
 .act-month-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; margin-bottom: 4px; }
 .act-month-head h2 { font-size: 15px; margin: 0; }
 .year-month { margin-top: 18px; }
@@ -3058,6 +3087,10 @@ details.act-month > summary.act-month-head .muted { margin-left: auto; }
 .month-chart.k-bike .mbar { fill: var(--bike); }
 .month-chart.k-ebike .mbar { fill: var(--ebike); }
 .month-chart.k-walk .mbar { fill: var(--walk); }
+.month-chart.k-ski .mbar { fill: var(--ski); }
+.month-chart.k-strength .mbar { fill: var(--strength); }
+.month-chart.k-water .mbar { fill: var(--water); }
+.month-chart.k-other .mbar { fill: var(--other); }
 .month-chart .mbar-wrap.cur .mbar { filter: brightness(1.08); }
 .month-chart .mbar-wrap.cur text { fill: var(--text); font-weight: 700; }
 .month-chart .mbar-wrap.future { opacity: 0.28; }
@@ -4632,9 +4665,11 @@ body.recap-open {
 .recap-sport-row .k-bike { background: var(--bike); }
 .recap-sport-row .k-swim { background: var(--swim); }
 .recap-sport-row .k-walk { background: var(--walk); }
-.recap-sport-row .k-ski { background: #6b8cae; }
+.recap-sport-row .k-ski { background: var(--ski); }
 .recap-sport-row .k-ebike { background: var(--ebike); }
-.recap-sport-row .k-other { background: color-mix(in srgb, #fff 35%, #6e6e73); }
+.recap-sport-row .k-strength { background: var(--strength); }
+.recap-sport-row .k-water { background: var(--water); }
+.recap-sport-row .k-other { background: var(--other); }
 
 .recap-month-events {
   margin-top: 28px;

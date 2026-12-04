@@ -168,6 +168,11 @@ async function returnAfterStrava(returnTo) {
       localStorage.removeItem(`setup-connect-done:${CURRENT_USER_ID || "anon"}`);
     } catch { /* ignore */ }
     history.replaceState(null, "", "/setup");
+    // Prefer refreshing connection status over wiping name/units the user already typed.
+    if (document.querySelector(".setup-connect-step")) {
+      if (typeof window.paintSetupConnect === "function") window.paintSetupConnect();
+      return;
+    }
     if (typeof window.renderSetupConnectStep === "function") window.renderSetupConnectStep();
     else if (typeof window.renderOnboarding === "function") window.renderOnboarding();
     return;
@@ -361,9 +366,12 @@ window.startStravaConnect = async function startStravaConnect({ fromSetup = fals
     if (fromSetup) {
       sessionStorage.setItem("setup-after-strava", "1");
       sessionStorage.setItem("setup-pending-connect", "1");
-      // Keep username draft across the Strava redirect.
-      const draft = document.querySelector(".setup-identity-form [name=username]")?.value || "";
-      if (draft) sessionStorage.setItem("setup-username-draft", draft);
+      // Keep name + units across the Strava redirect / auth refresh.
+      if (typeof window.stashSetupIdentityDraft === "function") window.stashSetupIdentityDraft();
+      else {
+        const draft = document.querySelector(".setup-identity-form [name=username]")?.value || "";
+        if (draft) sessionStorage.setItem("setup-username-draft", draft);
+      }
     } else {
       sessionStorage.removeItem("setup-after-strava");
     }
@@ -608,7 +616,7 @@ async function runNavSync() {
 async function runPullToRefresh() {
   if (typeof hasPlan === "function" && hasPlan() && typeof CURRENT_USER_ID !== "undefined" && CURRENT_USER_ID) {
     try {
-      const { data: plan } = await sb.from("plans").select("*").eq("user_id", CURRENT_USER_ID).maybeSingle();
+      const { data: plan } = await sb.from("plans").select("*").eq("user_id", CURRENT_USER_ID).eq("active", true).maybeSingle();
       if (plan && typeof applyPlanRow === "function") applyPlanRow(plan);
     } catch { /* keep existing plan */ }
   }

@@ -1,5 +1,10 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "jsr:@supabase/supabase-js@2";
+import {
+  categorizeLocal,
+  resolveActivityType,
+  type ActivityFamily,
+} from "./activity-types.ts";
 
 const CORS = {
   "Access-Control-Allow-Origin": "*",
@@ -166,24 +171,25 @@ async function handleSync(sb: Sb, admin: Sb, userId: string, full = false, today
     let detailBudget = DETAIL_FETCH_BUDGET;
 
     // Prefer fetching full detail for new activities first (richer raw), then fill from list summaries.
-    const ordered = [...summaries].sort((a, b) => {
-      const rowA = mapGarminToRow(userId, a, a, null);
-      const rowB = mapGarminToRow(userId, b, b, null);
-      const knownA = rowA ? index.exact.has(`${rowA.activity_type}|${rowA.started_at}`) : true;
-      const knownB = rowB ? index.exact.has(`${rowB.activity_type}|${rowB.started_at}`) : true;
+    const previewRows: { summary: Record<string, unknown>; preview: Awaited<ReturnType<typeof mapGarminToRow>> }[] = [];
+    for (const summary of summaries) {
+      const preview = await mapGarminToRow(sb, userId, summary, summary, null);
+      if (preview) previewRows.push({ summary, preview });
+    }
+    const ordered = previewRows.sort((a, b) => {
+      const knownA = index.exact.has(`${a.preview.activity_type}|${a.preview.started_at}`);
+      const knownB = index.exact.has(`${b.preview.activity_type}|${b.preview.started_at}`);
       if (knownA === knownB) return 0;
       return knownA ? 1 : -1;
     });
 
-    for (const summary of ordered) {
+    for (const { summary, preview } of ordered) {
       const id = activityIdOf(summary);
       if (!id) continue;
 
-      const preview = mapGarminToRow(userId, summary, summary, null);
-      if (!preview) continue;
       const key = `${preview.activity_type}|${preview.started_at}`;
       const existed = index.exact.has(key);
-      const cat = categorize(preview.activity_type) || categorize(String(preview.title || ""));
+      const cat = categorizeLocal(preview.activity_type);
       const stravaTwin = !existed
         ? findStravaTwin(index, cat, preview.started_at, preview.distance)
         : null;
@@ -219,7 +225,7 @@ async function handleSync(sb: Sb, admin: Sb, userId: string, full = false, today
         }
       }
 
-      const row = mapGarminToRow(userId, summary, detail, workouts);
+      const row = await mapGarminToRow(sb, userId, summary, detail, workouts);
       if (!row) continue;
       if (stravaTwin) {
         const stravaId = Number(stravaTwin.raw.stravaActivityId);
@@ -491,7 +497,7 @@ function distanceClose(a: number | null, b: number | null) {
 
 function findStravaTwin(
   index: CrossSourceIndex,
-  cat: string | null,
+  cat: ActivityFamily,
   startedAt: string,
   distance: number | null,
 ): CrossSourceRow | null {
@@ -502,7 +508,7 @@ function findStravaTwin(
   let bestDelta = Infinity;
   for (const row of index.rows) {
     if (row.source !== "strava-api") continue;
-    if (categorize(row.activity_type) !== cat) continue;
+    if (categorizeLocal(row.activity_type) !== cat) continue;
     if (!distanceClose(row.distance, distance)) continue;
     const got = startedMs(row.started_at);
     if (!Number.isFinite(got)) continue;
@@ -667,18 +673,6 @@ function pick(...vals: unknown[]) {
   return null;
 }
 
-function categorize(type: string) {
-  const t = String(type || "").toLowerCase();
-  if (t.includes("run") || t.includes("track") || t.includes("trail") || t.includes("treadmill")) return "run";
-  if (t.includes("swim") || t.includes("lap_swimming") || t.includes("open_water")) return "swim";
-  // E-bike before bike: "ebike" / "e_bike" also match the generic "bik" check.
-  if (/e[\s_-]*bike|electric[\s_-]*bike|ebiking/.test(t)) return "ebike";
-  if (t.includes("cycl") || t.includes("bik") || t.includes("ride") || t.includes("virtual_ride")) return "bike";
-  if (t.includes("ski") || t.includes("snowboard") || t.includes("piste")) return "ski";
-  if (t.includes("walk") || t.includes("hik")) return "walk";
-  return null;
-}
-
 function formatStarted(value: unknown) {
   if (!value) return "";
   return String(value).replace("T", " ").slice(0, 19);
@@ -718,18 +712,8 @@ function typeLabel(summary: Record<string, unknown>, detail: Record<string, unkn
   return String(pick(summary.activityTypeKey, detail.activityTypeKey) || "");
 }
 
-function displayTypeName(typeKey: string, summary: Record<string, unknown>, detail: Record<string, unknown>) {
-  const typeObj = pick(summary.activityType, detail.activityType, detail.activityTypeDTO) as Record<string, unknown> | null;
-  const pretty = typeObj && typeof typeObj === "object"
-    ? pick(typeObj.typeKey, typeObj.display)
-    : null;
-  const raw = String(pretty || typeKey || "Activity");
-  return raw
-    .replace(/_/g, " ")
-    .replace(/\b\w/g, (c) => c.toUpperCase());
-}
-
-function mapGarminToRow(
+async function mapGarminToRow(
+  sb: Sb,
   userId: string,
   summary: Record<string, unknown>,
   detail: Record<string, unknown>,
@@ -737,8 +721,9 @@ function mapGarminToRow(
 ) {
   const summaryDto = (dig(detail, ["summaryDTO"]) || dig(detail, ["summary"]) || {}) as Record<string, unknown>;
   const typeKey = typeLabel(summary, detail);
-  const cat = categorize(typeKey) || categorize(String(pick(summary.activityName, detail.activityName) || ""));
-  if (!cat) return null;
+  const activityName = String(pick(summary.activityName, detail.activityName, summaryDto.activityName) || "");
+  const resolved = await resolveActivityType(sb, "garmin", typeKey, activityName);
+  const cat = resolved.family;
 
   const startedRaw = pick(
     summary.startTimeLocal,
@@ -757,7 +742,9 @@ function mapGarminToRow(
     summaryDto.distance,
   ));
   let distance: number | null = null;
-  if (Number.isFinite(meters)) {
+  if (Number.isFinite(meters) && resolved.metrics !== "duration") {
+    distance = cat === "swim" ? meters : meters / 1000;
+  } else if (Number.isFinite(meters) && meters > 0) {
     distance = cat === "swim" ? meters : meters / 1000;
   }
 
@@ -785,7 +772,7 @@ function mapGarminToRow(
   } else if (Number.isFinite(avgSpeed) && avgSpeed > 0) {
     if (cat === "run" || cat === "walk") avgPace = formatPace(1000 / avgSpeed);
     else if (cat === "swim") avgPace = formatPace(100 / avgSpeed);
-    else if (cat === "bike" || cat === "ebike") {
+    else if (cat === "bike" || cat === "ebike" || cat === "water" || cat === "ski") {
       const kmh = avgSpeed * 3.6;
       avgPace = Number.isFinite(kmh) ? kmh.toFixed(1) : null;
     }
@@ -795,8 +782,8 @@ function mapGarminToRow(
     if (mins < 60) avgPace = formatPace(mins * 60);
   }
 
-  const title = String(pick(summary.activityName, detail.activityName, summaryDto.activityName) || displayTypeName(typeKey, summary, detail));
-  const activityType = displayTypeName(typeKey, summary, detail);
+  const title = activityName || resolved.name;
+  const activityType = resolved.slug;
   const id = activityIdOf(summary) || activityIdOf(detail);
 
   const moving = formatDuration(pick(summary.movingDuration, summaryDto.movingDuration, detail.movingDuration));
@@ -812,7 +799,7 @@ function mapGarminToRow(
   const signals = activitySignals(summary, detail, summaryDto);
 
   const raw: Record<string, unknown> = {
-    "Activity Type": activityType,
+    "Activity Type": resolved.name,
     Date: started,
     Title: title,
     Distance: distDisplay,
@@ -835,6 +822,8 @@ function mapGarminToRow(
     Source: "garmin-api",
     garminActivityId: id,
     garminTypeKey: typeKey,
+    typeSlug: resolved.slug,
+    typeFamily: resolved.family,
     garmin: detail,
     garminSummary: summary,
     garminWorkouts: workouts,
@@ -1012,10 +1001,13 @@ function findLocalGear(
 }
 
 function gearFitsActivity(type: string, activityType: string): boolean {
-  const cat = categorize(activityType);
+  const cat = categorizeLocal(activityType);
   if (type === "shoes") return cat === "run" || cat === "walk";
   if (type === "bike") return cat === "bike" || cat === "ebike";
   if (type === "swimsuit" || type === "wetsuit") return cat === "swim";
+  if (type === "kettlebell" || type === "dumbbells" || type === "barbell" || type === "bands" || type === "pullup" || type === "gym") {
+    return cat === "strength";
+  }
   return false;
 }
 
@@ -1213,8 +1205,8 @@ function resolveGearActivity(
   if (!hits?.length) return null;
   if (hits.length === 1) return hits[0];
   const typeKey = typeLabel(item, item);
-  const wanted = displayTypeName(typeKey, item, item);
-  const typed = hits.filter((hit) => hit.activityType === wanted);
+  const wantedFamily = categorizeLocal(typeKey);
+  const typed = hits.filter((hit) => categorizeLocal(hit.activityType) === wantedFamily);
   return typed.length === 1 ? typed[0] : null;
 }
 

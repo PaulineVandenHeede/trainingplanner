@@ -205,6 +205,7 @@ function renderAuthLoading() {
   document.getElementById("day-dialog")?.close();
   const app = document.getElementById("app");
   if (app) app.innerHTML = `<p class="muted auth-loading">${tt("common.loading")}</p>`;
+  if (typeof syncCoachChatUi === "function") syncCoachChatUi();
 }
 
 function renderLogin(message = "", options = {}) {
@@ -257,6 +258,7 @@ function renderLogin(message = "", options = {}) {
     form.dataset.awaitConfirm = "1";
     startConfirmResendCooldown(form);
   }
+  if (typeof syncCoachChatUi === "function") syncCoachChatUi();
 }
 
 function renderPasswordReset(email = "", message = "") {
@@ -303,6 +305,7 @@ function renderPasswordReset(email = "", message = "") {
     if (message) form.querySelector(".form-error").textContent = message;
     paintPasswordRules(form);
   }
+  if (typeof syncCoachChatUi === "function") syncCoachChatUi();
 }
 
 function setAuthMode(mode) {
@@ -447,6 +450,18 @@ async function enterApp(session) {
     if (!hasSetupUi) renderAuthLoading();
     window.CURRENT_USER_ID = uid;
     await loadProfile(uid);
+    if (!stillCurrent()) return;
+    // Signing in during a pending deletion cancels it (30-day grace period).
+    try {
+      const { data: cancelData } = await sb.functions.invoke("account-deletion", {
+        body: { action: "cancel_if_pending" },
+      });
+      if (cancelData?.cancelled && typeof window.toast === "function") {
+        window.toast(tt("settings.deleteCancelled"));
+      }
+    } catch {
+      // Non-fatal: app still loads if the cancel call fails.
+    }
     if (!stillCurrent()) return;
     showUser(session.user);
     try {

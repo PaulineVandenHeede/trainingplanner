@@ -118,7 +118,16 @@ function compactWeeks(weeks: Record<string, unknown>[]) {
 }
 
 const PLAN_FIELDS =
-  "sport, distance_preset, event_name, event_date, start_date, run_days, weekly_km, paces, weeks, notes, swim_m, bike_km, run_km, swim_weekdays, bike_weekdays, run_weekdays, include_strength, experience";
+  "id, sport, distance_preset, event_name, event_date, start_date, run_days, weekly_km, paces, weeks, notes, swim_m, bike_km, run_km, swim_weekdays, bike_weekdays, run_weekdays, include_strength, experience";
+
+/** One live plan per user (historical rows stay with active=false). */
+function activePlanQuery(
+  userClient: ReturnType<typeof createClient>,
+  userId: string,
+  fields: string,
+) {
+  return userClient.from("plans").select(fields).eq("user_id", userId).eq("active", true).maybeSingle();
+}
 
 function compactWellness(rows: Record<string, unknown>[] | null) {
   return (rows || []).slice(0, 14).map((row) => ({
@@ -503,7 +512,7 @@ async function applyStructuredBusyText(
   userId: string,
   texts: { id?: string; summary: string }[],
 ) {
-  const { data: plan } = await userClient.from("plans").select("start_date, event_date, weeks").eq("user_id", userId).maybeSingle();
+  const { data: plan } = await activePlanQuery(userClient, userId, "id, start_date, event_date, weeks");
   const notes = texts.filter((c) => /busy|ski|holiday|remove|rest/i.test(c.summary || ""));
   if (!plan || !notes.length) return null;
 
@@ -540,7 +549,9 @@ async function applyStructuredBusyText(
   }
   if (!dates.length) return null;
 
-  const { error: planErr } = await userClient.from("plans").update({ weeks }).eq("user_id", userId);
+  let planUpd = userClient.from("plans").update({ weeks });
+  planUpd = plan.id ? planUpd.eq("id", plan.id) : planUpd.eq("user_id", userId).eq("active", true);
+  const { error: planErr } = await planUpd;
   if (planErr) throw planErr;
   if (appliedIds.length) {
     const { error: chErr } = await userClient.from("changes").update({ status: "applied" }).eq("user_id", userId).in("id", appliedIds);
@@ -592,7 +603,7 @@ async function handleStart(userClient: ReturnType<typeof createClient>, userId: 
   if (open?.[0]) return json({ jobId: open[0].id, status: open[0].status, existing: true });
 
   const [{ data: plan }, { data: changes }, { data: acts }, recovery, lang] = await Promise.all([
-    userClient.from("plans").select(PLAN_FIELDS).eq("user_id", userId).maybeSingle(),
+    activePlanQuery(userClient, userId, PLAN_FIELDS),
     userClient.from("changes").select("id, type, summary, details, status, created_at").eq("user_id", userId).eq("status", "pending").order("created_at", { ascending: false }),
     userClient.from("activities").select("started_at, activity_type, distance, avg_pace, avg_hr, title").eq("user_id", userId).order("started_at", { ascending: false }).limit(200),
     loadRecovery(userClient, userId),
@@ -750,7 +761,7 @@ async function handleChat(userClient: ReturnType<typeof createClient>, userId: s
   if (open?.[0]) return json({ jobId: open[0].id, status: open[0].status, existing: true, kind: "chat" });
 
   const [{ data: plan }, { data: changes }, { data: acts }, recovery, lang] = await Promise.all([
-    userClient.from("plans").select(PLAN_FIELDS).eq("user_id", userId).maybeSingle(),
+    activePlanQuery(userClient, userId, PLAN_FIELDS),
     userClient.from("changes").select("id, type, summary, details, status, created_at").eq("user_id", userId).eq("status", "pending").order("created_at", { ascending: false }),
     userClient.from("activities").select("started_at, activity_type, distance, avg_pace, avg_hr, title").eq("user_id", userId).order("started_at", { ascending: false }).limit(200),
     loadRecovery(userClient, userId),
@@ -918,7 +929,7 @@ async function handleProgress(
   }
 
   const [{ data: plan }, { data: acts }, recovery, lang] = await Promise.all([
-    userClient.from("plans").select(PLAN_FIELDS).eq("user_id", userId).maybeSingle(),
+    activePlanQuery(userClient, userId, PLAN_FIELDS),
     userClient.from("activities").select("started_at, activity_type, distance, avg_pace, avg_hr, title").eq("user_id", userId).order("started_at", { ascending: false }).limit(200),
     loadRecovery(userClient, userId),
     loadAthleteLanguage(userClient, userId),
@@ -1085,7 +1096,7 @@ async function handleFeedback(userClient: ReturnType<typeof createClient>, userI
   }
 
   const [{ data: plan }, recovery, lang] = await Promise.all([
-    userClient.from("plans").select(PLAN_FIELDS).eq("user_id", userId).maybeSingle(),
+    activePlanQuery(userClient, userId, PLAN_FIELDS),
     loadRecovery(userClient, userId),
     loadAthleteLanguage(userClient, userId),
   ]);
@@ -1467,7 +1478,7 @@ async function queueCoachAdaptations(
 }
 
 async function applyPatch(userClient: ReturnType<typeof createClient>, userId: string, patch: Record<string, unknown>) {
-  const { data: plan, error: planErr } = await userClient.from("plans").select("weeks, paces").eq("user_id", userId).maybeSingle();
+  const { data: plan, error: planErr } = await activePlanQuery(userClient, userId, "id, weeks, paces");
   if (planErr) throw planErr;
   if (!plan) throw new Error("No plan");
 
@@ -1482,7 +1493,9 @@ async function applyPatch(userClient: ReturnType<typeof createClient>, userId: s
     updates.weeks = weeks;
   }
   if (Object.keys(updates).length) {
-    const { error } = await userClient.from("plans").update(updates).eq("user_id", userId);
+    let planUpd = userClient.from("plans").update(updates);
+    planUpd = plan.id ? planUpd.eq("id", plan.id) : planUpd.eq("user_id", userId).eq("active", true);
+    const { error } = await planUpd;
     if (error) throw error;
   }
 

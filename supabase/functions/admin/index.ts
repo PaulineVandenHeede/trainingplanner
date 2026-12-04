@@ -1,5 +1,6 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "jsr:@supabase/supabase-js@2";
+import { resolveActivityType } from "./activity-types.ts";
 
 /**
  * Admin dashboard API.
@@ -9,6 +10,9 @@ import { createClient } from "jsr:@supabase/supabase-js@2";
  * - Service role only after allowlist passes
  * - Never returns OAuth tokens / API keys
  * - Mutating actions written to admin_audit_log
+ *
+ * Actions include overview/sync_health/users/audit, Strava/Garmin sync triggers,
+ * and delete_user (Strava deauth + auth.admin.deleteUser; app rows cascade).
  */
 
 const CORS = {
@@ -159,6 +163,14 @@ Deno.serve(async (req) => {
       });
       return json({ ok: true, ...result });
     }
+    if (action === "delete_user") {
+      const targetUserId = String(body.userId || "").trim().toLowerCase();
+      if (!/^[0-9a-f-]{36}$/.test(targetUserId)) {
+        return json({ error: "Valid userId required." }, 400);
+      }
+      const result = await handleDeleteUser(admin, user.id, targetUserId);
+      return json({ ok: true, ...result });
+    }
     return json({ error: "Unknown action" }, 400);
   } catch (err) {
     const message = err instanceof Error ? err.message : "Admin request failed";
@@ -211,6 +223,77 @@ async function runGarminAdminSync(
     rateLimited: data.rateLimited === true,
     retryAfterSec: data.retryAfterSec != null ? Number(data.retryAfterSec) : null,
     lastSyncStatus: data.lastSyncStatus || null,
+  };
+}
+
+async function deauthorizeStrava(admin: Sb, userId: string) {
+  const { data: conn } = await admin
+    .from("strava_connections")
+    .select("access_token")
+    .eq("user_id", userId)
+    .maybeSingle();
+  if (!conn?.access_token) return false;
+  try {
+    await fetch(`${STRAVA_API.replace("/api/v3", "")}/oauth/deauthorize`, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ access_token: conn.access_token }),
+    });
+    return true;
+  } catch {
+    // Continue with local delete even if Strava deauth fails.
+    return false;
+  }
+}
+
+async function handleDeleteUser(admin: Sb, actorId: string, targetUserId: string) {
+  if (targetUserId === String(actorId || "").toLowerCase()) {
+    throw new Error("You cannot delete your own admin account.");
+  }
+  if (isAdmin(targetUserId)) {
+    throw new Error("Refusing to delete another admin account.");
+  }
+
+  const { data: authUser, error: getErr } = await admin.auth.admin.getUserById(targetUserId);
+  if (getErr || !authUser?.user) {
+    throw new Error(getErr?.message || "User not found.");
+  }
+
+  const { data: strava } = await admin
+    .from("strava_connections")
+    .select("user_id")
+    .eq("user_id", targetUserId)
+    .maybeSingle();
+  const { data: garmin } = await admin
+    .from("garmin_connections")
+    .select("user_id")
+    .eq("user_id", targetUserId)
+    .maybeSingle();
+
+  const stravaDeauthorized = strava ? await deauthorizeStrava(admin, targetUserId) : false;
+
+  try {
+    await admin.auth.admin.signOut(targetUserId, "global");
+  } catch (err) {
+    console.warn("admin delete signOut failed", err);
+  }
+
+  const { error: delErr } = await admin.auth.admin.deleteUser(targetUserId);
+  if (delErr) throw new Error(delErr.message);
+
+  await audit(admin, actorId, "delete_user", targetUserId, {
+    email: authUser.user.email || null,
+    hadStrava: !!strava,
+    hadGarmin: !!garmin,
+    stravaDeauthorized,
+  });
+
+  return {
+    userId: targetUserId,
+    email: authUser.user.email || null,
+    hadStrava: !!strava,
+    hadGarmin: !!garmin,
+    stravaDeauthorized,
   };
 }
 
@@ -513,7 +596,7 @@ async function runStravaChunk(
   let detailBudget = DETAIL_BUDGET;
 
   for (const summary of summaries) {
-    const row = mapRow(userId, summary, null);
+    const row = await mapRow(admin, userId, summary, null);
     if (!row) continue;
     total += 1;
     const key = `${row.activity_type}|${row.started_at}`;
@@ -534,7 +617,7 @@ async function runStravaChunk(
         }
       }
     }
-    const finalRow = mapRow(userId, summary, detail) || row;
+    const finalRow = (await mapRow(admin, userId, summary, detail)) || row;
     const { error: upErr } = await admin.from("activities").upsert(finalRow, {
       onConflict: "user_id,activity_type,started_at",
     });
@@ -713,29 +796,16 @@ function formatPace(secPerUnit: number | null) {
   return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}`;
 }
 
-function categorize(type: string) {
-  const t = String(type || "").toLowerCase();
-  if (t.includes("run") || t.includes("track") || t.includes("trail") || t.includes("treadmill")) return "run";
-  if (t.includes("swim") || t.includes("lap_swimming") || t.includes("open_water")) return "swim";
-  if (/e[\s_-]*bike|electric[\s_-]*bike|ebiking/.test(t)) return "ebike";
-  if (t.includes("cycl") || t.includes("bik") || t.includes("ride") || t.includes("virtualride") || t.includes("gravel")) return "bike";
-  if (t.includes("ski") || t.includes("snowboard") || t.includes("piste")) return "ski";
-  if (t.includes("walk") || t.includes("hik")) return "walk";
-  return null;
-}
-
-function displayTypeName(typeKey: string) {
-  return String(typeKey || "Activity")
-    .replace(/_/g, " ")
-    .replace(/([a-z])([A-Z])/g, "$1 $2")
-    .replace(/\b\w/g, (c) => c.toUpperCase());
-}
-
-function mapRow(userId: string, summary: Record<string, unknown>, detail: Record<string, unknown> | null) {
+async function mapRow(
+  sb: ReturnType<typeof createClient>,
+  userId: string,
+  summary: Record<string, unknown>,
+  detail: Record<string, unknown> | null,
+) {
   const src = detail || summary;
   const typeKey = String(src.sport_type || src.type || summary.sport_type || summary.type || "");
-  const cat = categorize(typeKey);
-  if (!cat) return null;
+  const resolved = await resolveActivityType(sb, "strava", typeKey);
+  const cat = resolved.family;
   const started = formatStarted(src.start_date_local || summary.start_date_local || src.start_date || summary.start_date);
   if (!started) return null;
   const meters = Number(src.distance ?? summary.distance);
@@ -751,10 +821,12 @@ function mapRow(userId: string, summary: Record<string, unknown>, detail: Record
   if (Number.isFinite(avgSpeed) && avgSpeed > 0) {
     if (cat === "run" || cat === "walk") avgPace = formatPace(1000 / avgSpeed);
     else if (cat === "swim") avgPace = formatPace(100 / avgSpeed);
-    else if (cat === "bike" || cat === "ebike") avgPace = (avgSpeed * 3.6).toFixed(1);
+    else if (cat === "bike" || cat === "ebike" || cat === "water" || cat === "ski") {
+      avgPace = (avgSpeed * 3.6).toFixed(1);
+    }
   }
-  const activityType = displayTypeName(typeKey);
-  const title = String(src.name || summary.name || activityType);
+  const activityType = resolved.slug;
+  const title = String(src.name || summary.name || resolved.name);
   const id = Number(src.id ?? summary.id);
   return {
     user_id: userId,
@@ -767,7 +839,7 @@ function mapRow(userId: string, summary: Record<string, unknown>, detail: Record
     max_hr: Number.isFinite(maxHr) ? Math.round(maxHr) : null,
     avg_pace: avgPace || null,
     raw: {
-      "Activity Type": activityType,
+      "Activity Type": resolved.name,
       Date: started,
       Title: title,
       Distance: distance == null ? "" : String(cat === "swim" ? Math.round(distance) : Number(distance.toFixed(2))),
@@ -778,6 +850,8 @@ function mapRow(userId: string, summary: Record<string, unknown>, detail: Record
       Source: "strava-api",
       stravaActivityId: Number.isFinite(id) ? id : null,
       stravaTypeKey: typeKey,
+      typeSlug: resolved.slug,
+      typeFamily: resolved.family,
     },
   };
 }
