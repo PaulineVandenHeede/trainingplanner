@@ -60,14 +60,28 @@ function matchedActsForDay(dayMatch, dayActs) {
 }
 
 function dayRow(week, i, acts, now) {
-  const [kind, rawLabel, km] = week.days[i];
+  const day = week.days[i];
+  const kind = typeof dayKind === "function" ? dayKind(day) : (day?.kind || day?.[0]);
+  const rawLabel = typeof dayLabel === "function" ? dayLabel(day) : (day?.label || day?.[1] || "");
+  const km = typeof dayKm === "function" ? dayKm(day) : (Number(day?.km ?? day?.[2]) || null);
+  const hours = typeof dayHours === "function" ? dayHours(day) : (Number(day?.hours) || null);
+  const legs = typeof dayLegs === "function" ? dayLegs(day) : (day?.legs || null);
   const label = fmtPlanLabel(rawLabel);
   const date = addDays(weekStart(week.wk), i);
   const ds = ymd(date);
   const dayActs = acts.filter((a) => a.date === ds);
   const isToday = ds === ymd(now);
   const isPast = date < now;
-  const plan = { week, i, kind, label, km };
+  const plan = {
+    week,
+    i,
+    kind,
+    label,
+    km: km > 0 ? km : null,
+    hours: hours > 0 ? hours : null,
+    legs: legs?.length ? legs : null,
+    day,
+  };
   const dayMatch = matchPlanDay(plan, dayActs, acts);
   const wanted = plannedSportCats(kind);
   const done = dayMatch.done;
@@ -626,7 +640,10 @@ function todayMoveCandidates(plan) {
   if (!plan || typeof freeDaysInWeek !== "function") return [];
   const free = freeDaysInWeek(plan.week, plan.i);
   if (!free.length) return [];
-  const longIdx = plan.week.days.findIndex(([k], j) => j !== plan.i && ["long", "event", "race", "brick"].includes(k));
+  const longIdx = plan.week.days.findIndex((d, j) => {
+    const k = typeof dayKind === "function" ? dayKind(d) : (d?.kind || d?.[0]);
+    return j !== plan.i && ["long", "event", "race", "brick"].includes(k);
+  });
   const notNextToLong = free.filter((d) => longIdx === -1 || Math.abs(d.i - longIdx) > 1);
   let order = free;
   if (plan.kind === "long" || plan.kind === "event" || plan.kind === "brick") {
@@ -898,7 +915,10 @@ async function moveTodaySession(fromDs, toDs) {
   if (from.week.wk !== to.week.wk) throw new Error(tt("home.todayMoveSameWeek"));
   if (from.i === to.i) return;
 
-  const weeks = WEEKS.map((w) => ({ ...w, days: (w.days || []).map((d) => (Array.isArray(d) ? d.slice() : d)) }));
+  const weeks = WEEKS.map((w) => ({
+    ...w,
+    days: (w.days || []).map((d) => (typeof normalizePlanDay === "function" ? normalizePlanDay(d) : d)),
+  }));
   const idx = weeks.findIndex((w) => Number(w.wk) === Number(from.week.wk));
   if (idx < 0) throw new Error(tt("home.todayMoveMissing"));
   const days = weeks[idx].days;
@@ -906,14 +926,15 @@ async function moveTodaySession(fromDs, toDs) {
   days[from.i] = days[to.i];
   days[to.i] = tmp;
   weeks[idx] = { ...weeks[idx], days };
+  const normalizedWeeks = typeof normalizePlanWeeks === "function" ? normalizePlanWeeks(weeks) : weeks;
 
   const planId = window.CURRENT_PLAN?.id;
-  let planUpd = sb.from("plans").update({ weeks });
+  let planUpd = sb.from("plans").update({ weeks: normalizedWeeks });
   planUpd = planId ? planUpd.eq("id", planId) : planUpd.eq("user_id", CURRENT_USER_ID).eq("active", true);
   const { error } = await planUpd;
   if (error) throw error;
-  window.WEEKS = weeks;
-  if (window.CURRENT_PLAN) window.CURRENT_PLAN.weeks = weeks;
+  window.WEEKS = normalizedWeeks;
+  if (window.CURRENT_PLAN) window.CURRENT_PLAN.weeks = normalizedWeeks;
 
   const summary = `Moved “${from.label}” from ${fromDs} to ${toDs}`;
   try {

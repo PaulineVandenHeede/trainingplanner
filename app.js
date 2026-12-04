@@ -262,19 +262,25 @@ function matchActsOnSameDay(plan, dayActs) {
   }
 
   if (plan.kind === "brick") {
-    const byCat = { bike: null, run: null };
-    for (const cat of ["bike", "run"]) {
+    const wantedCats = (Array.isArray(plan.legs) && plan.legs.length
+      ? plan.legs.map((leg) => leg.sport)
+      : ["bike", "run"]
+    ).filter((cat, i, arr) => cat && arr.indexOf(cat) === i);
+    const cats = wantedCats.length ? wantedCats : ["bike", "run"];
+    const byCat = {};
+    for (const cat of cats) {
+      const planKind = cat === "bike" || cat === "swim" || cat === "run" ? cat : "run";
       const scored = acts
         .filter((a) => a.cat === cat)
-        .map((a) => ({ a, m: scoreActivityAgainstPlan(a, { ...plan, kind: cat === "bike" ? "bike" : "run" }) }))
+        .map((a) => ({ a, m: scoreActivityAgainstPlan(a, { ...plan, kind: planKind, km: null, legs: null }) }))
         .filter((row) => row.m)
         .sort((x, y) => y.m.score - x.m.score);
       if (scored[0]) byCat[cat] = scored[0];
     }
-    const parts = [byCat.bike, byCat.run].filter(Boolean);
+    const parts = cats.map((cat) => byCat[cat]).filter(Boolean);
     if (!parts.length) return null;
-    const done = parts.length >= 2;
-    const primary = byCat.bike || byCat.run;
+    const done = parts.length >= Math.min(2, cats.length);
+    const primary = parts[0];
     const confidence = done
       ? (parts.every((p) => p.m.confidence === "high") ? "high" : "medium")
       : "low";
@@ -290,7 +296,7 @@ function matchActsOnSameDay(plan, dayActs) {
         brickLegs: parts.length,
       },
       done,
-      partial: parts.length === 1,
+      partial: parts.length > 0 && parts.length < cats.length,
       datetimes: parts.map((p) => p.a.datetime),
     };
   }
@@ -318,14 +324,21 @@ function collectTrainablePlanDays() {
   const out = [];
   for (const week of WEEKS) {
     (week.days || []).forEach((day, i) => {
-      const [kind, label, km] = day || [];
+      const kind = typeof dayKind === "function" ? dayKind(day) : (day?.kind || day?.[0]);
+      const label = typeof dayLabel === "function" ? dayLabel(day) : (day?.label || day?.[1] || "");
+      const km = typeof dayKm === "function" ? dayKm(day) : (Number(day?.km ?? day?.[2]) || null);
+      const hours = typeof dayHours === "function" ? dayHours(day) : (Number(day?.hours) || null);
+      const legs = typeof dayLegs === "function" ? dayLegs(day) : (day?.legs || null);
       if (!plannedSportCats(kind).length) return;
       const plan = {
         week,
         i,
         kind,
         label: typeof fmtPlanLabel === "function" ? fmtPlanLabel(label) : label,
-        km,
+        km: km > 0 ? km : null,
+        hours: hours > 0 ? hours : null,
+        legs: legs?.length ? legs : null,
+        day,
       };
       const ds = planDayDate(plan);
       if (ds) out.push({ plan, ds });
@@ -443,7 +456,12 @@ function planMatchIndexKey(acts) {
   const tail = list.length ? list[list.length - 1]?.datetime || "" : "";
   const weeks = typeof WEEKS !== "undefined" && Array.isArray(WEEKS) ? WEEKS : [];
   const start = typeof START !== "undefined" && START ? ymd(START) : "";
-  const fingerprint = weeks.map((w) => (w.days || []).map((d) => `${d?.[0] || ""}:${d?.[2] || ""}`).join(",")).join("|");
+  const fingerprint = weeks.map((w) => (w.days || []).map((d) => {
+    const kind = typeof dayKind === "function" ? dayKind(d) : (d?.kind || d?.[0] || "");
+    const km = typeof dayKm === "function" ? dayKm(d) : (d?.km ?? d?.[2] ?? "");
+    const hours = typeof dayHours === "function" ? dayHours(d) : (d?.hours ?? "");
+    return `${kind}:${km}:${hours}`;
+  }).join(",")).join("|");
   return `${list.length}:${head}:${mid}:${tail}:${weeks.length}:${start}:${fingerprint}`;
 }
 
@@ -1382,14 +1400,19 @@ function isGoalRace(ev) {
 // An added event that the plan doesn't account for yet: flag when the same week already has a long run.
 function eventConflict(week, dayIndex, ev) {
   if (ev.km < 8) return "";
-  const otherLong = week.days.findIndex((d, i) => i !== dayIndex && LONG_KINDS.includes(d[0]));
+  const otherLong = week.days.findIndex((d, i) => {
+    const kind = typeof dayKind === "function" ? dayKind(d) : (d?.kind || d?.[0]);
+    return i !== dayIndex && LONG_KINDS.includes(kind);
+  });
   if (otherLong === -1) return "";
-  const [, label] = week.days[otherLong];
+  const label = typeof dayLabel === "function" ? dayLabel(week.days[otherLong]) : (week.days[otherLong]?.label || week.days[otherLong]?.[1] || "");
   return `This week also has a long run on ${DAY_NAMES()[otherLong]} (${esc(fmtPlanLabel(label))}). Consider letting the event replace it so you don't stack two longs.`;
 }
 
 function eventLines(week, dayIndex, ds) {
-  const [kind, label = ""] = week.days[dayIndex] || [];
+  const day = week.days[dayIndex] || {};
+  const kind = typeof dayKind === "function" ? dayKind(day) : (day?.kind || day?.[0]);
+  const label = typeof dayLabel === "function" ? dayLabel(day) : (day?.label || day?.[1] || "");
   return eventsOn(ds).map((ev) => {
     const name = String(ev?.name || "");
     // Day/session already names this event (or is the woven event day) — week ★ badge is enough.
@@ -1460,8 +1483,21 @@ function planFor(ds) {
   const i = daysBetween(weekStart(wk), date);
   const day = week.days?.[i];
   if (!day) return null;
-  const [kind, label, km] = day;
-  return { week, i, kind, label: fmtPlanLabel(label), km };
+  const kind = typeof dayKind === "function" ? dayKind(day) : (day.kind || day[0]);
+  const label = typeof dayLabel === "function" ? dayLabel(day) : (day.label || day[1] || "");
+  const km = typeof dayKm === "function" ? dayKm(day) : (Number(day.km ?? day[2]) || null);
+  const hours = typeof dayHours === "function" ? dayHours(day) : (Number(day.hours) || null);
+  const legs = typeof dayLegs === "function" ? dayLegs(day) : (day.legs || null);
+  return {
+    week,
+    i,
+    kind,
+    label: fmtPlanLabel(label),
+    km: km > 0 ? km : null,
+    hours: hours > 0 ? hours : null,
+    legs: legs?.length ? legs : null,
+    day,
+  };
 }
 
 // The week to review: this week once something is logged in it, otherwise last week.
@@ -4602,12 +4638,14 @@ function showSimilarEventPrompt(form, matches) {
 
 
 function renderVolumeCard(acts, now) {
+  const multi = typeof isMultiDisciplineSport === "function"
+    && isMultiDisciplineSport(window.CURRENT_PLAN?.sport);
   return `
     <section class="card volume-card">
       <div class="card-head">
         <div>
           <div class="eyebrow">${tt("plan.load")}</div>
-          <h2>${tt("plan.weeklyRun", { unit: distUnit() })}</h2>
+          <h2>${multi ? tt("plan.weeklyHours") : tt("plan.weeklyRun", { unit: distUnit() })}</h2>
         </div>
         <a class="button ghost small" href="/progress">${tt("plan.progressReport")}</a>
       </div>
@@ -4944,27 +4982,33 @@ async function applyAdaptationChange(changeId) {
   if (!Number.isInteger(weekNum) || weekNum < 1 || !Array.isArray(days) || days.length !== 7) {
     throw new Error("Adaptation is incomplete");
   }
-  const weeks = WEEKS.map((w) => ({ ...w, days: (w.days || []).map((d) => (Array.isArray(d) ? d.slice() : d)) }));
+  const weeks = typeof normalizePlanWeeks === "function"
+    ? normalizePlanWeeks(WEEKS.map((w) => ({
+      ...w,
+      days: (w.days || []).map((d) => (typeof normalizePlanDay === "function" ? normalizePlanDay(d) : d)),
+    })))
+    : WEEKS.map((w) => ({ ...w, days: (w.days || []).map((d) => (Array.isArray(d) ? d.slice() : { ...d })) }));
   const idx = weeks.findIndex((w) => Number(w.wk) === weekNum);
   if (idx < 0) throw new Error("Week not found in plan");
   const nextNote = [weeks[idx].note, details.note].filter(Boolean).join(" ");
   weeks[idx] = {
     ...weeks[idx],
-    days,
+    days: typeof normalizePlanDay === "function" ? days.map((d) => normalizePlanDay(d)) : days,
     km: details.km != null ? details.km : weeks[idx].km,
     note: nextNote,
   };
+  const normalizedWeeks = typeof normalizePlanWeeks === "function" ? normalizePlanWeeks(weeks) : weeks;
   const planId = window.CURRENT_PLAN?.id;
-  let planUpd = sb.from("plans").update({ weeks });
+  let planUpd = sb.from("plans").update({ weeks: normalizedWeeks });
   planUpd = planId ? planUpd.eq("id", planId) : planUpd.eq("user_id", CURRENT_USER_ID).eq("active", true);
   const { error } = await planUpd;
   if (error) throw error;
   const { error: chErr } = await sb.from("changes").update({ status: "applied" }).eq("user_id", CURRENT_USER_ID).eq("id", changeId);
   if (chErr) throw chErr;
-  window.WEEKS = weeks;
-  if (window.CURRENT_PLAN) window.CURRENT_PLAN.weeks = weeks;
+  window.WEEKS = normalizedWeeks;
+  if (window.CURRENT_PLAN) window.CURRENT_PLAN.weeks = normalizedWeeks;
   CHANGES = CHANGES.map((c) => (c.id === changeId ? { ...c, status: "applied" } : c));
-  return weeks[idx];
+  return normalizedWeeks[idx];
 }
 
 async function dismissAdaptationChange(changeId) {
@@ -4975,8 +5019,9 @@ async function dismissAdaptationChange(changeId) {
 }
 
 function longLabel(week) {
-  const day = (week.days || []).find((d) => d && d[0] === "long");
-  return `${day ? day[1] : ""} ${week.focus || ""} ${week.note || ""}`;
+  const day = (week.days || []).find((d) => d && (typeof dayKind === "function" ? dayKind(d) : (d?.kind || d?.[0])) === "long");
+  const label = day ? (typeof dayLabel === "function" ? dayLabel(day) : (day.label || day[1] || "")) : "";
+  return `${label} ${week.focus || ""} ${week.note || ""}`;
 }
 
 function phaseBlocksForReview(weeks) {

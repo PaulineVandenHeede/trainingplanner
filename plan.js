@@ -51,11 +51,14 @@ function applyPlanRow(row) {
     : (typeof window.researchForSport === "function"
       ? window.researchForSport(row?.sport || "run", goalType, program)
       : []);
-  window.CURRENT_PLAN = { ...row, goal_type: goalType, program, sources };
+  const weeks = typeof window.normalizePlanWeeks === "function"
+    ? window.normalizePlanWeeks(row.weeks || [])
+    : (row.weeks || []);
+  window.CURRENT_PLAN = { ...row, goal_type: goalType, program, sources, weeks };
   window.PLAN_START = row.start_date;
   window.MARATHON_DATE = row.event_date;
   window.PHASES = row.phases || [];
-  window.WEEKS = row.weeks || [];
+  window.WEEKS = weeks;
   window.PACES = row.paces || [];
   window.ROADMAP_703 = row.roadmap || [];
   if (typeof invalidatePlanMatchIndex === "function") invalidatePlanMatchIndex();

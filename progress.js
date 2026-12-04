@@ -246,14 +246,25 @@ function planProgressStats(acts, now) {
     week.days.forEach((day, i) => {
       const date = addDays(weekStart(week.wk), i);
       const ds = ymd(date);
-      const [kind, label, km] = day;
+      const kind = typeof dayKind === "function" ? dayKind(day) : (day?.kind || day?.[0]);
+      const label = typeof dayLabel === "function" ? dayLabel(day) : (day?.label || day?.[1] || "");
+      const km = typeof dayKm === "function" ? dayKm(day) : (Number(day?.km ?? day?.[2]) || null);
       const wanted = plannedSportCats(kind);
       if (!wanted.length || BUSY[ds]) return;
       if (date > now) return;
       planned += 1;
       if (km) plannedKm += km;
       const dayActs = acts.filter((a) => a.date === ds);
-      const plan = { week, i, kind, label: fmtPlanLabel(label), km };
+      const plan = {
+        week,
+        i,
+        kind,
+        label: fmtPlanLabel(label),
+        km,
+        hours: typeof dayHours === "function" ? dayHours(day) : null,
+        legs: typeof dayLegs === "function" ? dayLegs(day) : null,
+        day,
+      };
       if (planDayDone(plan, dayActs, acts)) done += 1;
       loggedKm += dayActs.filter((a) => a.cat === "run").reduce((s, a) => s + (a.dist || 0), 0);
     });
@@ -650,7 +661,119 @@ function renderProfilePanel(acts, now) {
 window.renderProfilePanel = renderProfilePanel;
 window.profilePanel = profilePanel;
 
+function planLoadSports(plan = window.CURRENT_PLAN) {
+  const sport = String(plan?.sport || "run").toLowerCase();
+  if (sport === "triathlon") return ["swim", "bike", "run"];
+  if (sport === "duathlon") return ["bike", "run"];
+  if (sport === "aquathlon") return ["swim", "run"];
+  return ["run"];
+}
+
+function weekLoggedHoursBySport(week, acts, sports) {
+  const from = ymd(weekStart(week.wk));
+  const to = ymd(addDays(weekStart(week.wk), 6));
+  const out = Object.fromEntries(sports.map((s) => [s, 0]));
+  (acts || []).forEach((a) => {
+    if (!a.date || a.date < from || a.date > to) return;
+    const cat = a.cat === "ebike" ? "bike" : a.cat;
+    if (!sports.includes(cat)) return;
+    const sec = typeof durationSec === "function" ? durationSec(a.time) : 0;
+    if (sec > 0) out[cat] += sec / 3600;
+  });
+  sports.forEach((s) => { out[s] = Math.round(out[s] * 20) / 20; });
+  return out;
+}
+
+function fmtPlanHours(h) {
+  const n = Number(h) || 0;
+  if (!(n > 0)) return "0h";
+  const rounded = Math.round(n * 10) / 10;
+  return Number.isInteger(rounded) ? `${rounded}h` : `${rounded.toFixed(1)}h`;
+}
+
+function renderMultiSportLoadChart(acts, now) {
+  const sports = planLoadSports();
+  const W = 900, H = 220, pad = 28, n = WEEKS.length;
+  const rows = WEEKS.map((w) => {
+    const planned = typeof weekHoursBySport === "function"
+      ? weekHoursBySport(w)
+      : {};
+    const bySport = Object.fromEntries(sports.map((s) => [s, Number(planned[s]) || 0]));
+    const total = sports.reduce((sum, s) => sum + bySport[s], 0);
+    const logged = weekStart(w.wk) <= now ? weekLoggedHoursBySport(w, acts, sports) : null;
+    const loggedTotal = logged
+      ? sports.reduce((sum, s) => sum + (logged[s] || 0), 0)
+      : null;
+    return { w, bySport, total, logged, loggedTotal };
+  });
+  const max = Math.max(6, ...rows.map((r) => r.total + 1), ...rows.map((r) => (r.loggedTotal || 0) + 1));
+  const bw = (W - pad * 2) / n;
+  const y = (v) => H - pad - (v / max) * (H - pad * 2);
+  const curWk = weekOf(now);
+  const bars = [];
+  const hovers = [];
+  rows.forEach((row, i) => {
+    const x = pad + i * bw;
+    const s = weekStart(row.w.wk), e = addDays(s, 6);
+    const dates = `${short(s)} – ${short(e)}`;
+    let top = H - pad;
+    const stack = sports.map((sport) => {
+      const val = row.bySport[sport] || 0;
+      if (!(val > 0)) return "";
+      const h = Math.max(2, H - pad - y(val));
+      top -= h;
+      return `<rect class="b-${sport}" x="${x + 3}" y="${top}" width="${bw - 6}" height="${h}" rx="2"></rect>`;
+    }).join("");
+    const tipSide = i < 2 ? " tip-start" : i >= n - 2 ? " tip-end" : "";
+    const sportBits = sports
+      .filter((sport) => row.bySport[sport] > 0)
+      .map((sport) => `${YEAR_SPORT_LABEL(sport)} ${fmtPlanHours(row.bySport[sport])}`)
+      .join(", ");
+    const loggedBit = row.loggedTotal != null ? `, logged ${fmtPlanHours(row.loggedTotal)}` : "";
+    const aria = `Week ${row.w.wk}, ${dates}: ${fmtPlanHours(row.total)} planned (${sportBits || "rest"})${loggedBit}`;
+    bars.push(`
+      <g class="wkbar ${row.w.wk === curWk ? "cur" : ""}">
+        ${stack}
+        ${row.loggedTotal != null ? `<circle class="b-actual" cx="${x + bw / 2}" cy="${y(row.loggedTotal)}" r="4"></circle>` : ""}
+        <text x="${x + bw / 2}" y="${H - 10}" text-anchor="middle">${row.w.wk}</text>
+      </g>`);
+    const tipStats = [
+      `<span>${tt("plan.weekly")} <strong>${esc(fmtPlanHours(row.total))}</strong></span>`,
+      ...sports.filter((sport) => row.bySport[sport] > 0).map((sport) => (
+        `<span>${YEAR_SPORT_LABEL(sport)} <strong>${esc(fmtPlanHours(row.bySport[sport]))}</strong></span>`
+      )),
+      ...(row.loggedTotal != null
+        ? [`<span>${tt("plan.progress")} <strong>${esc(fmtPlanHours(row.loggedTotal))}</strong></span>`]
+        : []),
+    ].join("");
+    hovers.push(`
+      <a class="chart-hover${tipSide}${row.w.wk === curWk ? " cur" : ""}" href="/plan/${row.w.wk}" style="left:${(x / W) * 100}%;width:${(bw / W) * 100}%" aria-label="${esc(aria)}">
+        <span class="chart-tip">
+          <em>${tt("plan.weekN", { week: row.w.wk })}</em>
+          <em class="chart-tip-dates">${esc(dates)}</em>
+          ${tipStats}
+        </span>
+      </a>`);
+  });
+  const ticks = [];
+  const step = max > 16 ? 4 : 2;
+  for (let v = step; v < max; v += step) ticks.push(v);
+  const grid = ticks.map((v) => `<line x1="${pad}" x2="${W - pad}" y1="${y(v)}" y2="${y(v)}"></line><text class="axis" x="${pad - 6}" y="${y(v) + 4}" text-anchor="end">${v}</text>`).join("");
+  const legend = [
+    ...sports.map((sport) => `<span><i class="lg-${sport}"></i>${YEAR_SPORT_LABEL(sport)}</span>`),
+    `<span><i class="lg-actual"></i>${tt("plan.loggedHours")}</span>`,
+  ].join("");
+  return `<div class="chart-scroll"><div class="chart-inner">
+      <svg class="chart week-vol-chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="Weekly training hours">${grid}${bars.join("")}</svg>
+      <div class="chart-hovers">${hovers.join("")}</div>
+    </div></div>
+    <div class="legend week-vol-legend">${legend}</div>`;
+}
+
 function renderChart(acts, now) {
+  if (typeof isMultiDisciplineSport === "function" && isMultiDisciplineSport(window.CURRENT_PLAN?.sport)) {
+    return renderMultiSportLoadChart(acts, now);
+  }
   const W = 900, H = 220, pad = 28, n = WEEKS.length;
   const max = Math.max(55, ...WEEKS.map((w) => w.km + 5));
   const bw = (W - pad * 2) / n;

@@ -878,16 +878,25 @@ const FREE_KINDS = ["rest", "walk", "walkswim", "bike"];
 function freeDaysInWeek(week, skip) {
   const s = weekStart(week.wk);
   return week.days
-    .map(([kind], i) => ({ i, kind, ds: ymd(addDays(s, i)) }))
+    .map((day, i) => ({
+      i,
+      kind: typeof window.dayKind === "function" ? window.dayKind(day) : (day?.kind || day?.[0]),
+      ds: ymd(addDays(s, i)),
+    }))
     .filter((d) => d.i !== skip && FREE_KINDS.includes(d.kind) && !BUSY[d.ds] && parseDate(d.ds) >= today());
 }
 
 const dayName = (week, i) => `${(typeof DAY_NAMES === "function" ? DAY_NAMES() : DAY_NAMES)[i]} ${short(addDays(weekStart(week.wk), i))}`;
 
 function busySuggestion(week, i) {
-  const [kind, label] = week.days[i];
+  const day = week.days[i];
+  const kind = typeof window.dayKind === "function" ? window.dayKind(day) : (day?.kind || day?.[0]);
+  const label = typeof window.dayLabel === "function" ? window.dayLabel(day) : (day?.label || day?.[1] || "");
   const free = freeDaysInWeek(week, i);
-  const longIdx = week.days.findIndex(([k], j) => j !== i && ["long", "event", "race"].includes(k));
+  const longIdx = week.days.findIndex((d, j) => {
+    const k = typeof window.dayKind === "function" ? window.dayKind(d) : (d?.kind || d?.[0]);
+    return j !== i && ["long", "event", "race"].includes(k);
+  });
   const notNextToLong = free.filter((d) => longIdx === -1 || Math.abs(d.i - longIdx) > 1);
 
   if (kind === "long" || kind === "event") {
@@ -1118,13 +1127,25 @@ function weekFeedback(week, acts, now) {
   const weekActs = acts.filter((a) => a.date >= ymd(s) && a.date <= ymd(addDays(s, 6)));
 
   let planned = 0, done = 0;
-  week.days.slice(0, daysIn).forEach(([kind, label, km], i) => {
+  week.days.slice(0, daysIn).forEach((day, i) => {
+    const kind = typeof window.dayKind === "function" ? window.dayKind(day) : (day?.kind || day?.[0]);
+    const label = typeof window.dayLabel === "function" ? window.dayLabel(day) : (day?.label || day?.[1] || "");
+    const dayKmVal = typeof window.dayKm === "function" ? window.dayKm(day) : (Number(day?.km ?? day?.[2]) || null);
     const wanted = typeof plannedSportCats === "function" ? plannedSportCats(kind) : (KIND_MATCH[kind] || null);
     const ds = ymd(addDays(s, i));
     if (!wanted || !wanted.length || BUSY[ds]) return;
     planned++;
     const dayActs = weekActs.filter((a) => a.date === ds);
-    const plan = { week, i, kind, label: typeof fmtPlanLabel === "function" ? fmtPlanLabel(label) : label, km };
+    const plan = {
+      week,
+      i,
+      kind,
+      label: typeof fmtPlanLabel === "function" ? fmtPlanLabel(label) : label,
+      km: dayKmVal,
+      hours: typeof window.dayHours === "function" ? window.dayHours(day) : null,
+      legs: typeof window.dayLegs === "function" ? window.dayLegs(day) : null,
+      day,
+    };
     if (typeof planDayDone === "function") {
       if (planDayDone(plan, dayActs, acts)) done++;
     } else if (wanted.some((c) => dayActs.some((a) => a.cat === c))) {
@@ -1135,11 +1156,24 @@ function weekFeedback(week, acts, now) {
   const pct = Math.round((km / target) * 100);
   out.push(`${done} of ${planned} planned sessions done so far, with ${km.toFixed(1)} of ${target} km run (${pct}%).`);
 
-  const longIdx = week.days.findIndex(([k]) => ["long", "event", "race"].includes(k));
+  const longIdx = week.days.findIndex((d) => {
+    const k = typeof window.dayKind === "function" ? window.dayKind(d) : (d?.kind || d?.[0]);
+    return ["long", "event", "race"].includes(k);
+  });
   if (longIdx !== -1 && longIdx < daysIn) {
     const ds = ymd(addDays(s, longIdx));
-    const [kind, label, longKm] = week.days[longIdx];
-    const longPlan = { week, i: longIdx, kind, label: typeof fmtPlanLabel === "function" ? fmtPlanLabel(label) : label, km: longKm };
+    const longDay = week.days[longIdx];
+    const kind = typeof window.dayKind === "function" ? window.dayKind(longDay) : (longDay?.kind || longDay?.[0]);
+    const label = typeof window.dayLabel === "function" ? window.dayLabel(longDay) : (longDay?.label || longDay?.[1] || "");
+    const longKm = typeof window.dayKm === "function" ? window.dayKm(longDay) : (Number(longDay?.km ?? longDay?.[2]) || null);
+    const longPlan = {
+      week,
+      i: longIdx,
+      kind,
+      label: typeof fmtPlanLabel === "function" ? fmtPlanLabel(label) : label,
+      km: longKm,
+      day: longDay,
+    };
     const longMatch = typeof matchPlanDay === "function" ? matchPlanDay(longPlan, weekActs.filter((a) => a.date === ds), acts) : null;
     const longRun = longMatch?.matched
       || weekActs.filter((a) => a.cat === "run" && a.date === ds).sort((a, b) => b.dist - a.dist)[0];
@@ -1153,7 +1187,9 @@ function weekFeedback(week, acts, now) {
   const easyRuns = weekActs.filter((a) => {
     if (a.cat !== "run") return false;
     const i = daysBetween(s, parseDate(a.date));
-    const [kind, label] = week.days[i] || [];
+    const day = week.days[i] || {};
+    const kind = typeof window.dayKind === "function" ? window.dayKind(day) : (day?.kind || day?.[0]);
+    const label = typeof window.dayLabel === "function" ? window.dayLabel(day) : (day?.label || day?.[1] || "");
     return ["run", "long"].includes(kind) && !/@ ?mp|steady|cruise|quality/i.test(label);
   });
   const [easyLo] = easyZone();
@@ -2450,7 +2486,10 @@ function isKeySession(kind, label = "") {
 }
 
 function cloneDay(day) {
-  return Array.isArray(day) ? day.slice() : ["rest", "Rest"];
+  if (typeof window.normalizePlanDay === "function") {
+    return window.normalizePlanDay(day);
+  }
+  return Array.isArray(day) ? day.slice() : { kind: "rest", label: "Rest" };
 }
 
 function cloneWeekDays(week) {
@@ -2458,16 +2497,38 @@ function cloneWeekDays(week) {
 }
 
 function dayKm(day) {
-  const n = Number(day?.[2]);
+  if (typeof window.dayKm === "function") return window.dayKm(day);
+  const n = Number(day?.km ?? day?.[2]);
   return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
+function dayKindOf(day) {
+  if (typeof window.dayKind === "function") return window.dayKind(day);
+  return day?.kind || day?.[0] || "rest";
+}
+
+function dayLabelOf(day) {
+  if (typeof window.dayLabel === "function") return window.dayLabel(day);
+  return day?.label || day?.[1] || "";
 }
 
 function weekRunVolume(days) {
   return days.reduce((sum, d) => {
-    const kind = d?.[0];
-    if (!["run", "quality", "long", "event", "race"].includes(kind)) return sum;
+    const kind = dayKindOf(d);
+    if (!["run", "quality", "long", "event", "race", "walkrun"].includes(kind)) return sum;
     return sum + dayKm(d);
   }, 0);
+}
+
+function makeAdaptedDay(kind, label, opts = {}) {
+  if (typeof window.makePlanDay === "function") {
+    return window.makePlanDay(kind, label, opts);
+  }
+  const day = { kind, label };
+  if (opts.km != null) day.km = opts.km;
+  if (opts.hours != null) day.hours = opts.hours;
+  if (opts.legs) day.legs = opts.legs;
+  return day;
 }
 
 function softenLabel(label, mode) {
@@ -2480,38 +2541,39 @@ function softenLabel(label, mode) {
 }
 
 function trimLongDay(day, factor = 0.88) {
-  const next = cloneDay(day);
-  const km = dayKm(next);
+  const km = dayKm(day);
+  let label = dayLabelOf(day);
+  let nextKm = km;
   if (km > 0) {
-    const trimmed = Math.max(1, Math.round(km * factor * 10) / 10);
-    next[2] = trimmed;
-    next[1] = String(next[1] || "")
-      .replace(/(\d+(?:\.\d+)?)\s*km/i, `${trimmed} km`)
-      .replace(/(\d+(?:\.\d+)?)\s*[–-]\s*(\d+(?:\.\d+)?)/, String(trimmed));
-    if (!/\d/.test(String(next[1]))) next[1] = `${trimmed} km easy`;
+    nextKm = Math.max(1, Math.round(km * factor * 10) / 10);
+    label = String(label || "")
+      .replace(/(\d+(?:\.\d+)?)\s*km/i, `${nextKm} km`)
+      .replace(/(\d+(?:\.\d+)?)\s*[–-]\s*(\d+(?:\.\d+)?)/, String(nextKm));
+    if (!/\d/.test(String(label))) label = `${nextKm} km easy`;
   }
-  next[1] = softenLabel(next[1], "niggle");
-  return next;
+  label = softenLabel(label, "niggle");
+  return makeAdaptedDay(dayKindOf(day) || "long", label, {
+    km: nextKm > 0 ? nextKm : undefined,
+  });
 }
 
 function asEasyDay(day) {
-  const next = cloneDay(day);
-  const km = dayKm(next);
-  next[0] = "run";
-  if (km > 0) next[1] = `${km} km easy`;
-  else next[1] = softenLabel(next[1] || "Easy run", "niggle");
-  return next;
+  const km = dayKm(day);
+  const label = km > 0 ? `${km} km easy` : softenLabel(dayLabelOf(day) || "Easy run", "niggle");
+  return makeAdaptedDay("run", label, { km: km > 0 ? km : undefined });
 }
 
 function restDay(reason) {
-  return ["rest", reason || "Rest"];
+  return makeAdaptedDay("rest", reason || "Rest", { estimate: false });
 }
 
 function assessWeekSessions(week, acts, now) {
   const start = weekStart(week.wk);
   const todayYmd = ymd(now);
   const days = (week.days || []).map((day, i) => {
-    const [kind, label, km] = day || ["rest", "Rest"];
+    const kind = dayKindOf(day);
+    const label = dayLabelOf(day);
+    const km = dayKm(day) || null;
     const ds = ymd(addDays(start, i));
     const busy = !!(typeof BUSY !== "undefined" && BUSY[ds]);
     const trainable = (typeof plannedSportCats === "function" ? plannedSportCats(kind) : []).length > 0;
@@ -2524,6 +2586,9 @@ function assessWeekSessions(week, acts, now) {
       kind,
       label: typeof fmtPlanLabel === "function" ? fmtPlanLabel(label) : label,
       km,
+      hours: typeof window.dayHours === "function" ? window.dayHours(day) : null,
+      legs: typeof window.dayLegs === "function" ? window.dayLegs(day) : null,
+      day,
     };
     const dayActs = (acts || []).filter((a) => a.date === ds);
     const done = trainable && !busy && typeof planDayDone === "function" && planDayDone(plan, dayActs, acts);
@@ -2588,9 +2653,13 @@ function buildRescueProposal(assess) {
     const prefer = [5, 6, 4, 3, 2, 1, 0].map((i) => free.find((d) => d.i === i)).filter(Boolean);
     const slot = prefer[0];
     if (slot) {
-      const shortened = trimLongDay(week.days[missedLong.i] || ["long", missedLong.label, missedLong.km], 0.75);
-      shortened[0] = "long";
-      nextDays[slot.i] = shortened;
+      const shortened = trimLongDay(
+        week.days[missedLong.i] || makeAdaptedDay("long", missedLong.label, { km: missedLong.km }),
+        0.75,
+      );
+      nextDays[slot.i] = makeAdaptedDay("long", dayLabelOf(shortened), {
+        km: dayKm(shortened) || undefined,
+      });
       actions.push(`Move a shortened long to ${DAY_NAMES()[slot.i]}`);
       longPending = { i: slot.i };
     }
@@ -2609,8 +2678,7 @@ function buildRescueProposal(assess) {
     }
     if (d.kind === "brick") {
       // Keep a shortened brick when the week is messy — T2 practice still matters for 70.3.
-      const shortened = ["brick", "Short brick · 30–45' easy bike + 8–12' run"];
-      nextDays[d.i] = shortened;
+      nextDays[d.i] = makeAdaptedDay("brick", "Short brick · 30–45' easy bike + 8–12' run");
       actions.push(`Keep a short brick on ${DAY_NAMES()[d.i]}`);
       return;
     }
@@ -2621,7 +2689,7 @@ function buildRescueProposal(assess) {
   });
 
   // Drop surplus easy runs: keep at most one easy day besides the long when keys were missed.
-  const remainingEasy = days.filter((d) => d.remaining && d.kind === "run" && nextDays[d.i][0] === "run");
+  const remainingEasy = days.filter((d) => d.remaining && d.kind === "run" && dayKindOf(nextDays[d.i]) === "run");
   const easyBudget = protectLong || missedKeys.length ? 1 : 2;
   remainingEasy.forEach((d, idx) => {
     if (idx < easyBudget) return;
@@ -2688,7 +2756,7 @@ function buildRebuildProposal(assess, prevAssess) {
         actions.push(`Drop remaining quality on ${DAY_NAMES()[d.i]}`);
       } else if (d.kind === "long" || d.kind === "event" || d.kind === "race" || d.kind === "brick") {
         if (d.kind === "brick") {
-          nextDays[d.i] = ["brick", "Short brick · 30–45' easy bike + 8–12' run"];
+          nextDays[d.i] = makeAdaptedDay("brick", "Short brick · 30–45' easy bike + 8–12' run");
           actions.push(`Keep a short brick on ${DAY_NAMES()[d.i]}`);
         } else {
           nextDays[d.i] = trimLongDay(week.days[d.i], 0.85);
@@ -2735,7 +2803,7 @@ function buildNiggleProposal(week, now) {
   (week.days || []).forEach((day, i) => {
     const ds = ymd(addDays(start, i));
     if (ds < todayYmd) return;
-    const [kind] = day || [];
+    const kind = dayKindOf(day);
     if (kind === "quality") {
       nextDays[i] = asEasyDay(day);
       actions.push(`${DAY_NAMES()[i]} quality → easy`);
@@ -2743,15 +2811,18 @@ function buildNiggleProposal(week, now) {
       nextDays[i] = trimLongDay(day, 0.88);
       actions.push(`${DAY_NAMES()[i]} long eased ~12%`);
     } else if (kind === "run") {
-      nextDays[i] = asEasyDay(day);
-      nextDays[i][1] = softenLabel(nextDays[i][1], "niggle");
+      const easy = asEasyDay(day);
+      nextDays[i] = makeAdaptedDay("run", softenLabel(dayLabelOf(easy), "niggle"), {
+        km: dayKm(easy) || undefined,
+      });
     } else if (kind === "brick") {
-      nextDays[i] = ["brick", "Easy brick · keep short · easy run off the bike"];
+      nextDays[i] = makeAdaptedDay("brick", "Easy brick · keep short · easy run off the bike");
       actions.push(`${DAY_NAMES()[i]} brick shortened / easy`);
-    } else if (kind === "bike" && isKeySession(kind, day[1])) {
-      const eased = cloneDay(day);
-      eased[1] = softenLabel(eased[1], "niggle");
-      nextDays[i] = eased;
+    } else if (kind === "bike" && isKeySession(kind, dayLabelOf(day))) {
+      nextDays[i] = makeAdaptedDay("bike", softenLabel(dayLabelOf(day), "niggle"), {
+        km: dayKm(day) || undefined,
+        hours: typeof window.dayHours === "function" ? window.dayHours(day) : undefined,
+      });
       actions.push(`${DAY_NAMES()[i]} key bike — keep easy`);
     }
   });
