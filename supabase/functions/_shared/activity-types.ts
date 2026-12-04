@@ -1,5 +1,8 @@
-/** Vendored into each function folder for deploy bundling. Edit _shared/activity-types.ts then re-copy. */
-/** Canonical activity type resolver for Strava/Garmin/manual sync. */
+/**
+ * Canonical activity type resolver for Strava/Garmin/manual sync.
+ * Source of truth — after edits, re-inline into each function index.ts
+ * (deploy tooling only ships index.ts; relative imports are not uploaded).
+ */
 
 // deno-lint-ignore no-explicit-any
 type Sb = any;
