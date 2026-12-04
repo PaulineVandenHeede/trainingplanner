@@ -2571,7 +2571,7 @@ async function saveGeneratedPlan(userId, input) {
   // Client-only / optional fields — strip before insert in case DB columns aren't there yet.
   const {
     sources, long_weekday, goal_type, program,
-    event_end_date, event_kind, event_legs,
+    event_end_date, event_kind, event_legs, run2_km,
     ...persisted
   } = generated;
   const row = { user_id: userId, ...persisted };
@@ -2582,6 +2582,7 @@ async function saveGeneratedPlan(userId, input) {
     data.goal_type = goal_type || input.goalType || "race";
     data.program = program || input.program || "standard";
     if (long_weekday != null) data.long_weekday = long_weekday;
+    if (run2_km != null) data.run2_km = run2_km;
   }
   const raceKm = generated.run_km || generated.bike_km || (generated.swim_m ? generated.swim_m / 1000 : 0);
   const raceEnd = generated.event_end_date || generated.event_date;
