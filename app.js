@@ -2265,7 +2265,7 @@ function paceGraph(plan) {
     return `<span><i class="z-${z}"></i>${zone.label} · ${zone.range}</span>`;
   }).join("");
 
-  const exportAttrs = `data-kind="${esc(plan.kind || "")}" data-label="${esc(plan.label || "")}" data-km="${esc(plan.km ?? "")}"`;
+  const exportAttrs = `data-kind="${esc(plan.kind || "")}" data-label="${esc(plan.label || "")}" data-km="${esc(plan.km ?? "")}" data-hours="${esc(plan.hours ?? "")}"`;
   const watch = typeof todayWatchPanelHtml === "function"
     ? todayWatchPanelHtml(plan, "", exportAttrs)
     : { canWatch: false, button: "" };
@@ -7488,6 +7488,7 @@ document.addEventListener("click", async (e) => {
         kind: btn.dataset.kind,
         label: btn.dataset.label,
         km: btn.dataset.km,
+        hours: btn.dataset.hours,
       });
     }
     return;
@@ -7550,7 +7551,12 @@ document.addEventListener("click", async (e) => {
       btn.disabled = true;
       try {
         const plan = btn.dataset.kind || btn.dataset.label
-          ? { kind: btn.dataset.kind, label: btn.dataset.label, km: btn.dataset.km ? Number(btn.dataset.km) : null }
+          ? {
+              kind: btn.dataset.kind,
+              label: btn.dataset.label,
+              km: btn.dataset.km ? Number(btn.dataset.km) : null,
+              hours: btn.dataset.hours ? Number(btn.dataset.hours) : null,
+            }
           : planFor(btn.dataset.date || ymd(today()));
         const result = apple
           ? (typeof downloadAppleWorkout === "function" ? await downloadAppleWorkout(plan) : { ok: false })

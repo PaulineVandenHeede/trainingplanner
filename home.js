@@ -722,10 +722,15 @@ function openWatchWorkoutDialog(opts = {}) {
   if (!dialog) return;
   const ds = String(opts.date || ymd(today())).slice(0, 10);
   const plan = opts.plan || (opts.kind || opts.label
-    ? { kind: opts.kind, label: opts.label, km: opts.km != null && opts.km !== "" ? Number(opts.km) : null }
+    ? {
+        kind: opts.kind,
+        label: opts.label,
+        km: opts.km != null && opts.km !== "" ? Number(opts.km) : null,
+        hours: opts.hours != null && opts.hours !== "" ? Number(opts.hours) : null,
+      }
     : planFor(ds));
   const attrs = opts.kind || opts.label
-    ? `data-kind="${esc(plan.kind || "")}" data-label="${esc(plan.label || "")}" data-km="${esc(plan.km ?? "")}"`
+    ? `data-kind="${esc(plan.kind || "")}" data-label="${esc(plan.label || "")}" data-km="${esc(plan.km ?? "")}" data-hours="${esc(plan.hours ?? "")}"`
     : `data-date="${esc(ds)}"`;
   if (!(typeof canExportGarminWorkout === "function" && canExportGarminWorkout(plan))
     && !(typeof canExportAppleWorkout === "function" && canExportAppleWorkout(plan))) {
