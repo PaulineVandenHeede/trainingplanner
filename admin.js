@@ -13,6 +13,8 @@ function setAdminOnlyVisibility(allowed) {
   const show = allowed === true;
   document.querySelectorAll("[data-admin-only]").forEach((node) => {
     node.hidden = !show;
+    if (show) node.removeAttribute("aria-hidden");
+    else node.setAttribute("aria-hidden", "true");
   });
 }
 window.setAdminOnlyVisibility = setAdminOnlyVisibility;

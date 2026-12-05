@@ -1394,11 +1394,22 @@ function openEventFormForEdit(ev) {
 
 function ensureEventEditDialog() {
   let dialog = document.getElementById("event-edit-dialog");
+  if (dialog && !dialog.querySelector("[data-event-edit-form]")) {
+    dialog.remove();
+    dialog = null;
+  }
   if (dialog) return dialog;
   dialog = document.createElement("dialog");
   dialog.id = "event-edit-dialog";
-  dialog.className = "confirm-dialog event-edit-dialog";
-  dialog.innerHTML = `<div class="dialog-body confirm-dialog-body" data-event-edit-body></div>`;
+  dialog.className = "app-sheet-dialog event-edit-dialog";
+  dialog.innerHTML = `
+    <div class="dialog-body" data-event-edit-body>
+      <div class="dialog-head">
+        <h2>${esc(tt("events.edit"))}</h2>
+        <button class="icon-btn" type="button" data-action="toggle-form" aria-label="${esc(tt("common.cancel"))}">×</button>
+      </div>
+      <div data-event-edit-form></div>
+    </div>`;
   dialog.addEventListener("cancel", (e) => {
     e.preventDefault();
     closeEventEditDialog();
@@ -1411,38 +1422,35 @@ function closeEventEditDialog() {
   const dialog = document.getElementById("event-edit-dialog");
   if (!dialog) return;
   try { if (dialog.open) dialog.close(); } catch { /* ignore */ }
-  const body = dialog.querySelector("[data-event-edit-body]");
-  if (body) body.innerHTML = "";
+  const formHost = dialog.querySelector("[data-event-edit-form]");
+  if (formHost) formHost.innerHTML = "";
   eventEditingId = null;
   eventFormDraft = null;
 }
 
 function openEventEditDialog(ev) {
   if (!ev?.id) return;
-  // Build the edit form inside a dialog — stay on the current page (no /events jump).
+  // Same sheet look as day-dialog — only the event form, no agenda card chrome.
   const dialog = ensureEventEditDialog();
-  const body = dialog.querySelector("[data-event-edit-body]");
-  if (!body) return;
+  const formHost = dialog.querySelector("[data-event-edit-form]");
+  const title = dialog.querySelector(".dialog-head h2");
+  if (!formHost) return;
+  if (title) title.textContent = tt("events.edit");
   const now = typeof today === "function" ? today() : new Date();
   const upcoming = typeof upcomingEventsList === "function"
     ? upcomingEventsList(now, ACTS)
     : [];
-  body.innerHTML = eventsCard(now, upcoming, { acts: ACTS });
-  const form = body.querySelector(".event-form");
+  const wrap = document.createElement("div");
+  wrap.innerHTML = eventsCard(now, upcoming, { acts: ACTS });
+  const form = wrap.querySelector(".event-form");
   if (!form) return;
   form.hidden = false;
   form.dataset.ownEvent = "1";
   form.dataset.editId = String(ev.id);
   setAgendaEventLocked(form, false);
   syncAgendaEventMode(form);
-  // Dialog only needs the form — drop list chrome from the card copy.
-  body.querySelector(".card-head")?.remove();
-  body.querySelector("ul.events")?.remove();
-  body.querySelector(".past-events")?.remove();
-  const title = document.createElement("h2");
-  title.className = "confirm-dialog-title";
-  title.textContent = tt("events.edit");
-  body.insertBefore(title, body.firstChild);
+  formHost.innerHTML = "";
+  formHost.appendChild(form);
   if (!dialog.open) {
     try { dialog.showModal(); } catch { dialog.setAttribute("open", ""); }
   }
@@ -1806,7 +1814,7 @@ function effortChoices(selected) {
   ).join("");
 }
 
-function eventPersonalForm(ev, { lead = false } = {}) {
+function eventPersonalForm(ev, { lead = false, sheet = false } = {}) {
   const goal = isGoalRace(ev);
   const shared = eventSharesPublicly(ev);
   // Private create already has a note on step 1 — don't ask again on follow-up.
@@ -1819,9 +1827,12 @@ function eventPersonalForm(ev, { lead = false } = {}) {
   const selected = selectedRaw === "steady" ? "other" : selectedRaw;
   const known = selected === "easy" || selected === "race" || selected === "other";
   const noteValue = draft?.note != null ? draft.note : (lead ? "" : (ev.note || ""));
+  const leadText = sheet && lead
+    ? "How hard is this for you?"
+    : `How hard is ${esc(ev.name)} for you?`;
   return `
     <form class="event-personal${lead ? " is-followup" : " in-dialog"}" data-id="${esc(ev.id)}">
-      <p class="personal-lead">How hard is ${esc(ev.name)} for you?</p>
+      <p class="personal-lead">${leadText}</p>
       <fieldset class="effort-field">
         <legend class="visually-hidden">Effort</legend>
         <div class="choice-row">${effortChoices(known ? selected : "")}</div>
@@ -1842,8 +1853,8 @@ function eventPersonalForm(ev, { lead = false } = {}) {
       </div>
       <div class="form-actions">
         <span class="form-error"></span>
-        <button class="button ghost" type="button" data-action="skip-event-personal">Cancel</button>
-        <button class="button${lead ? "" : " small"}" type="submit">Save</button>
+        <button class="button ghost" type="button" data-action="skip-event-personal">${esc(tt("common.cancel"))}</button>
+        <button class="button${lead ? "" : " small"}" type="submit">${esc(tt("common.save"))}</button>
       </div>
     </form>`;
 }
@@ -4248,13 +4259,15 @@ function syncCatalogRangeUi(range) {
   if (maxInput) maxInput.value = String(range.maxKm);
 }
 
-/** Strip distance suffixes so “Sofico Gent Half Marathon” + “Sofico Gent Marathon” share a group. */
+/** Strip distance suffixes so multi-distance events share one catalog entry. */
 function catalogBaseName(name) {
   const raw = String(name || "").trim();
   if (!raw) return raw;
+  // Order matters: longer phrases before shorter (Half Marathon before Marathon, 10 Miles before Mile).
+  const dist = String.raw`Half\s+Marathon|Marathon|Ultra|\d+(?:\.\d+)?\s*Miles?|\d+(?:\.\d+)?\s*Mile|\d+(?:\.\d+)?\s*K|\d+(?:\.\d+)?\s*km|\d+(?:\.\d+)?\s*m`;
   const stripped = raw
-    .replace(/\s*[–—-]\s*(Half\s+Marathon|Marathon|10\s*Miles?|5\s*Miles?|1\s*Mile|10K|5K|21\.1\s*km|42\.2\s*km)\s*$/i, "")
-    .replace(/\s+(Half\s+Marathon|Marathon|10\s*Miles?|5\s*Miles?|1\s*Mile|10K|5K|21\.1\s*km|42\.2\s*km)\s*$/i, "")
+    .replace(new RegExp(String.raw`\s*[–—-]\s*(?:${dist})\s*$`, "i"), "")
+    .replace(new RegExp(String.raw`\s+(?:${dist})\s*$`, "i"), "")
     .replace(/\s+Half\s*$/i, "")
     .trim();
   return stripped || raw;
@@ -4306,6 +4319,7 @@ function catalogFriendlyRunLabel(km) {
   if (Math.abs(n - 6) < 0.35) return "5 Miles";
   if (Math.abs(n - 10) < 0.4) return "10K";
   if (Math.abs(n - 16.1) < 0.5) return "10 Miles";
+  if (Math.abs(n - 20) < 0.6) return "20K";
   if (Math.abs(n - 21.1) < 0.6) return "Half marathon";
   if (Math.abs(n - 42.2) < 0.8) return "Marathon";
   return "";
@@ -4596,7 +4610,7 @@ function publicEventSourceId(ev) {
   return isCatalogSourceId(ev.id) ? null : String(ev.id);
 }
 
-async function addPublicEventToAgenda(ev, { askEffort = true } = {}) {
+async function addPublicEventToAgenda(ev, { askEffort = true, quiet = false } = {}) {
   if (!ev) return null;
   if (!CURRENT_USER_ID) throw new Error(tt("events.addFail"));
   if (agendaHasCatalogEvent(ev)) {
@@ -4630,9 +4644,12 @@ async function addPublicEventToAgenda(ev, { askEffort = true } = {}) {
     eventPersonalDraft = null;
   }
   await refreshEvents();
-  toast(hasPlan()
-    ? tt("events.addedSupporting", { name: ev.name })
-    : tt("events.addedToAgenda", { name: ev.name }));
+  // Quiet when effort sheet opens next — toast would interrupt the handoff.
+  if (!quiet && !askEffort) {
+    toast(hasPlan()
+      ? tt("events.addedSupporting", { name: ev.name })
+      : tt("events.addedToAgenda", { name: ev.name }));
+  }
   if (saved && eventOverlapsPlan(saved)) {
     autoNotifyCoachOfEventChange(saved).catch(() => {});
   }
@@ -4648,11 +4665,22 @@ let pendingCatalogEffortId = null; // cancel deletes this newly added event
 
 function ensureEffortDialog() {
   let dialog = document.getElementById("effort-dialog");
+  if (dialog && !dialog.querySelector("[data-effort-form]")) {
+    dialog.remove();
+    dialog = null;
+  }
   if (dialog) return dialog;
   dialog = document.createElement("dialog");
   dialog.id = "effort-dialog";
-  dialog.className = "confirm-dialog effort-dialog";
-  dialog.innerHTML = `<div class="dialog-body confirm-dialog-body" data-effort-body></div>`;
+  dialog.className = "app-sheet-dialog effort-dialog";
+  dialog.innerHTML = `
+    <div class="dialog-body" data-effort-body>
+      <div class="dialog-head">
+        <h2 data-effort-title></h2>
+        <button class="icon-btn" type="button" data-action="skip-event-personal" aria-label="${esc(tt("common.cancel"))}">×</button>
+      </div>
+      <div data-effort-form></div>
+    </div>`;
   dialog.addEventListener("cancel", (e) => {
     e.preventDefault();
     const cancelBtn = dialog.querySelector("[data-action=skip-event-personal]");
@@ -4668,8 +4696,10 @@ async function openEffortDialog(ev, { pendingDeleteOnCancel = false } = {}) {
   eventPersonalDraft = null;
   pendingCatalogEffortId = pendingDeleteOnCancel ? String(ev.id) : null;
   const dialog = ensureEffortDialog();
-  const body = dialog.querySelector("[data-effort-body]");
-  if (body) body.innerHTML = eventPersonalForm(ev, { lead: true });
+  const title = dialog.querySelector("[data-effort-title]");
+  const formHost = dialog.querySelector("[data-effort-form]");
+  if (title) title.textContent = ev.name || tt("events.edit");
+  if (formHost) formHost.innerHTML = eventPersonalForm(ev, { lead: true, sheet: true });
   if (!dialog.open) {
     try { dialog.showModal(); } catch { dialog.setAttribute("open", ""); }
   }
@@ -4679,8 +4709,8 @@ function closeEffortDialog() {
   const dialog = document.getElementById("effort-dialog");
   if (!dialog) return;
   try { if (dialog.open) dialog.close(); } catch { /* ignore */ }
-  const body = dialog.querySelector("[data-effort-body]");
-  if (body) body.innerHTML = "";
+  const formHost = dialog.querySelector("[data-effort-form]");
+  if (formHost) formHost.innerHTML = "";
 }
 
 async function openCatalogDistancePicker(group) {
@@ -6270,6 +6300,14 @@ function stashCreatePlanReturn(fromPath) {
         : "/home";
     }
     if (!path.startsWith("/")) path = `/${path}`;
+    // Never overwrite a real opener page with /home while already on /create-plan.
+    if (path === "/home" || path === "/create-plan" || path === "/setup") {
+      const existing = sessionStorage.getItem("create-plan-return") || window._createPlanReturn || "";
+      if (existing && existing !== "/home" && existing !== "/create-plan" && existing !== "/setup") {
+        return;
+      }
+    }
+    window._createPlanReturn = path;
     sessionStorage.setItem("create-plan-return", path);
   } catch { /* ignore */ }
 }
@@ -6277,8 +6315,11 @@ window.stashCreatePlanReturn = stashCreatePlanReturn;
 
 function takeCreatePlanReturn(fallback = "/home") {
   try {
-    const path = sessionStorage.getItem("create-plan-return") || "";
+    const path = sessionStorage.getItem("create-plan-return")
+      || window._createPlanReturn
+      || "";
     sessionStorage.removeItem("create-plan-return");
+    window._createPlanReturn = "";
     if (path && path.startsWith("/") && path !== "/create-plan" && path !== "/setup") return path;
   } catch { /* ignore */ }
   return fallback;
@@ -7842,16 +7883,8 @@ document.addEventListener("click", async (e) => {
         danger: true,
       });
       if (!ok) return;
-      btn.disabled = true;
-      try {
-        await window.removeCurrentPlan({ navigate: false, keepEvents: true });
-        if (typeof window.refreshEvents === "function") await window.refreshEvents();
-      } catch (err) {
-        btn.disabled = false;
-        toast(err.message || "Could not remove the plan.", true);
-        return;
-      }
-      btn.disabled = false;
+      // Keep the old plan until create succeeds — cancel must not wipe it.
+      // saveGeneratedPlan deactivates the previous active plan on save.
     }
     if (typeof window.renderCreatePlan === "function") window.renderCreatePlan();
     else go("/create-plan");
@@ -8229,14 +8262,10 @@ document.addEventListener("click", async (e) => {
           const id = btn.dataset.catalogId;
           ev = (window.EVENT_CATALOG || []).find((row) => String(row.id) === String(id));
           if (!ev) return;
-          const saved = await addCatalogEventToAgenda(ev);
-          if (saved) await openEffortDialog(saved, { pendingDeleteOnCancel: true });
-          render(true);
-          return;
         }
-        const saved = await addCatalogEventToAgenda(ev);
+        // Quiet add → open effort immediately (no toast / full-page flash between sheets).
+        const saved = await addPublicEventToAgenda(ev, { askEffort: true, quiet: true });
         if (saved) await openEffortDialog(saved, { pendingDeleteOnCancel: true });
-        render(true);
       } catch (err) {
         toast(err.message || tt("events.addFail"), true);
       } finally {
@@ -8261,16 +8290,13 @@ document.addEventListener("click", async (e) => {
         danger: true,
       });
       if (!ok) return;
+      // Defer plan removal until create succeeds (cancel keeps the old plan).
     }
     btn.disabled = true;
     try {
       document.getElementById("day-dialog")?.close();
       if (typeof window.stashCreatePlanReturn === "function") {
         window.stashCreatePlanReturn(currentRoute() === "events" ? "/events" : `/${currentRoute()}`);
-      }
-      if (window.CURRENT_PLAN) {
-        await window.removeCurrentPlan({ navigate: false, keepEvents: true });
-        if (typeof window.refreshEvents === "function") await window.refreshEvents();
       }
       if (typeof window.startPlanForAgendaEvent !== "function") throw new Error("Plan setup is not available.");
       await window.startPlanForAgendaEvent(ev, { replace: false });
@@ -8413,9 +8439,9 @@ document.addEventListener("click", async (e) => {
     if (idToDrop) {
       btn.disabled = true;
       try {
+        // Silent undo of a just-added catalog pick — never toast "removed".
         await apiRequest("DELETE", `/api/events/${encodeURIComponent(idToDrop)}`);
         await refreshEvents();
-        toast(tt("events.removed") || "Removed from agenda.");
       } catch (err) {
         toast(err.message || tt("events.addFail"), true);
       }
@@ -8439,6 +8465,7 @@ document.addEventListener("click", async (e) => {
         danger: true,
       });
       if (!ok) return;
+      // Defer plan removal until create succeeds (cancel keeps the old plan).
     }
     const errorEl = form?.querySelector(".form-error");
     if (errorEl) errorEl.textContent = "";
@@ -8449,13 +8476,10 @@ document.addEventListener("click", async (e) => {
       eventFollowUpId = null;
       eventPersonalDraft = null;
       eventEditingId = null;
+      closeEffortDialog();
       document.getElementById("day-dialog")?.close();
       if (typeof window.stashCreatePlanReturn === "function") {
         window.stashCreatePlanReturn(currentRoute() === "events" ? "/events" : `/${currentRoute()}`);
-      }
-      if (window.CURRENT_PLAN) {
-        await window.removeCurrentPlan({ navigate: false, keepEvents: true });
-        if (typeof window.refreshEvents === "function") await window.refreshEvents();
       }
       if (typeof window.startPlanForAgendaEvent !== "function") throw new Error("Plan setup is not available.");
       await window.startPlanForAgendaEvent(ev, { replace: false });
@@ -8538,18 +8562,43 @@ document.addEventListener("click", async (e) => {
   if (btn.dataset.action === "delete-event") {
     const ev = EVENTS.find((x) => String(x.id) === String(btn.dataset.id));
     if (!ev) return;
-    if (!confirm(`Remove “${ev.name}” from your agenda?`)) return;
-    const dropPlan = isGoalRace(ev) && window.CURRENT_PLAN
-      && confirm(`This is the goal of your ${eventLabel()} plan. Remove that plan too so you can start a new one for a different event?`);
+    // Goal race: removing the event requires also removing the plan (or abort).
+    if (isGoalRace(ev) && window.CURRENT_PLAN) {
+      const dropBoth = typeof confirmApp === "function"
+        ? await confirmApp({
+          title: tt("events.remove"),
+          message: tt("events.removeGoalConfirm", {
+            name: ev.name,
+            plan: eventLabel(),
+          }) || `“${ev.name}” is the goal of your ${eventLabel()} plan. Remove the plan and this event? Choose No to keep both.`,
+          confirmLabel: tt("plan.removeDeleteEvent") || "Yes",
+          cancelLabel: tt("plan.removeKeepEvent") || "No",
+          danger: true,
+        })
+        : confirm(`“${ev.name}” is the goal of your ${eventLabel()} plan. Remove both?`);
+      if (!dropBoth) return;
+      try {
+        await window.removeCurrentPlan({ deleteLinkedEvent: true, keepEvents: false });
+        toast("Plan and goal race removed. Start a new plan for the event you want.");
+      } catch (err) {
+        toast(err.message || "Could not remove the plan.", true);
+      }
+      return;
+    }
+    const okRemove = typeof confirmApp === "function"
+      ? await confirmApp({
+        title: tt("events.remove"),
+        message: tt("events.removeConfirm", { name: ev.name }) || `Remove “${ev.name}” from your agenda?`,
+        confirmLabel: tt("plan.removeDeleteEvent") || "Yes",
+        cancelLabel: tt("plan.removeKeepEvent") || "No",
+        danger: true,
+      })
+      : confirm(`Remove “${ev.name}” from your agenda?`);
+    if (!okRemove) return;
     const fromDialog = !!btn.closest("#day-dialog");
     const date = ev.date;
     const snapshot = { ...ev };
     try {
-      if (dropPlan) {
-        await window.removeCurrentPlan();
-        toast("Plan and goal race removed. Start a new plan for the event you want.");
-        return;
-      }
       await apiRequest("DELETE", `/api/events/${encodeURIComponent(ev.id)}`);
       await refreshEvents();
       toast(`Removed ${ev.name}.`);

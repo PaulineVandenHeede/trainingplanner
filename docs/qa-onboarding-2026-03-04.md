@@ -113,14 +113,14 @@ Product brainstorm (not a test gate): `docs/brainstorm-plan-types-v4.md`.
 ### Retest notes (5 Dec evening — Lola feedback)
 - [x] 1 Login Enter/Tab — OK
 - [x] 2 Theme — OK; extras: install eyebrow not “On your phone”; profile avatar colour stays on open
-- [ ] 3 Admin hidden for Lola — fixed (`showAppChrome` no longer unhides Admin)
-- [ ] 4.2 Sport label + time-goal sport dropdown; STR hides weekly volume; fitness walk/run option
-- [ ] 6 Cancel create from `/plan` — paint return page under dialog, navigate before close (no Home flash)
-- [x] 7 Remove plan — OK; event follow-up Yes/No
-- [ ] 9 Effort as popup (stay on calendar); Cancel deletes just-added event
-- [ ] 10 Agenda create-plan: createOnly, return to events, no Skip; empty seed no longer wipes week grid
-- [ ] 11 Multi-distance one entry → distance popup → effort
-- [ ] 12 Edit event as popup (no /events navigation)
+- [ ] 3 Admin hidden for Lola — CSS `display:block` was overriding `[hidden]`
+- [ ] 4.2 One Sport legend (no duplicate on select); 1-day fitness no false pressure warn
+- [ ] 6 Cancel create — return to opener page
+- [ ] 7 Remove goal event: Yes removes plan+event, No keeps both
+- [ ] 9 Catalog grouping + effort sheet; cancel silent; plan blanks today
+- [ ] 10 Own-risk spacing; cancel switch-primary keeps old plan
+- [ ] 11 Distance → effort handoff quiet/immediate
+- [ ] 12 Edit event sheet matches day-dialog chrome
 - [ ] 13 Strava — wait
 
 ### Sign-off

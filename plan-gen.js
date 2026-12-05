@@ -1127,15 +1127,16 @@ const pgAdd = (d, n) => { const x = new Date(d); x.setDate(x.getDate() + n); ret
 const pgDays = (a, b) => Math.round((b - a) / 864e5);
 const pgMonday = (d) => pgAdd(d, -((d.getDay() + 6) % 7));
 
-/** Week 1 starts on Monday — blank days before "today" so Sat/Sun starts don't schedule Mon–Fri. */
+/** Week 1 starts on Monday — blank through today so the first session is tomorrow onwards. */
 function blankPastDaysInFirstWeek(weeks, planStart, todayDate) {
   if (!Array.isArray(weeks) || !weeks.length || !planStart || !todayDate) return weeks;
   const week = weeks[0];
   if (!week || !Array.isArray(week.days)) return weeks;
-  const todayYmd = pgYmd(todayDate);
+  // Always leave today empty when creating a plan (evening creates shouldn't load today).
+  const firstTrainYmd = pgYmd(pgAdd(todayDate, 1));
   for (let i = 0; i < 7; i++) {
     const dayDate = pgAdd(planStart, i);
-    if (pgYmd(dayDate) >= todayYmd) break;
+    if (pgYmd(dayDate) >= firstTrainYmd) break;
     week.days[i] = window.makePlanDay("rest", "", { estimate: false });
   }
   return weeks;

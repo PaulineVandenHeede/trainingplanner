@@ -964,6 +964,13 @@ function bindSetupForm(form) {
     riskField.addEventListener("click", keepLocal);
     riskField.addEventListener("pointerdown", keepLocal);
     riskField.addEventListener("change", keepLocal);
+    // Enter on the checkbox must not submit "Create my plan".
+    riskField.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    });
   }
   form.addEventListener("change", (e) => {
     const select = e.target.closest?.("[data-add-discipline-select]");
@@ -1505,8 +1512,12 @@ function applyGoalType(form, goal, opts = {}) {
   if (sportButtons) sportButtons.hidden = useSportSelect;
   if (sportSelectWrap) {
     sportSelectWrap.hidden = !useSportSelect;
+    // Fieldset legend already says "Sport" — don't repeat it on the <select>.
     const labelSpan = sportSelectWrap.querySelector("[data-sport-select-label]");
-    if (labelSpan) labelSpan.textContent = tt("setup.sport");
+    if (labelSpan) {
+      labelSpan.hidden = true;
+      labelSpan.textContent = "";
+    }
     const sel = sportSelectWrap.querySelector("select");
     if (sel && fieldValue(form, "sport")) sel.value = fieldValue(form, "sport");
   }
@@ -2070,9 +2081,12 @@ function paintWeekBlocks(form) {
         : "This distance needs a long-run day — tap at least one run day, then choose it under the week.")
       : "";
     const pressure = trainingDayPressure(form, sport || setupSport(form));
-    const busyWarn = (pressure.tooBusy || pressure.tooFewSport)
-      ? `Only ${pressure.free} free day${pressure.free === 1 ? "" : "s"} left (need ~${pressure.minDays}). The plan may fail to place enough sessions.`
-      : "";
+    let busyWarn = "";
+    if (pressure.tooBusy) {
+      busyWarn = `Only ${pressure.free} free day${pressure.free === 1 ? "" : "s"} left (need ~${pressure.minDays}). The plan may fail to place enough sessions.`;
+    } else if (pressure.tooFewSport) {
+      busyWarn = `Only ${pressure.primaryCount} training day${pressure.primaryCount === 1 ? "" : "s"} marked (need ~${pressure.minDays}).`;
+    }
     warn.textContent = [longWarn, busyWarn, ...notes.warns].filter(Boolean).join(" ");
   }
 }
@@ -2185,7 +2199,14 @@ function trainingDayPressure(form, sport) {
     ? window.trainingAdvice(sport, preset, custom, experience)
     : { minDays: 3, showRunDays: sport === "run" || sport === "walk" || sport === "triathlon" || sport === "duathlon" || sport === "aquathlon" };
   const startToRun = setupUsesStartToRun(form);
-  const minDays = startToRun ? 1 : Math.max(2, Number(advice.minDays) || 3);
+  const chosenDays = Number(fieldValue(form, "run_days")) || 0;
+  const fitnessGentle = setupGoal(form) === "fitness"
+    && (weeklyKmFromForm(form) < 5 || chosenDays === 1 || chosenDays === 2);
+  // Honour intentional 1–2 day fitness / Start-to-Run picks — don't force a 3-day minimum.
+  let minDays = startToRun || fitnessGentle
+    ? Math.max(1, chosenDays || Number(advice.minDays) || 1)
+    : Math.max(2, Number(advice.minDays) || 3);
+  if (chosenDays > 0) minDays = Math.min(minDays, chosenDays);
   const sportDays = new Set();
   ["run", "swim", "bike", "strength"].forEach((k) => {
     parseDays(fieldValue(form, `${k}_weekdays`)).forEach((d) => sportDays.add(d));
@@ -2198,8 +2219,7 @@ function trainingDayPressure(form, sport) {
         ? parseDays(fieldValue(form, "bike_weekdays")).length
         : sportDays.size;
   const tooBusy = free < minDays;
-  const tooFewSport = primaryCount < minDays
-    || (!startToRun && sportDays.size < Math.min(2, minDays));
+  const tooFewSport = primaryCount > 0 && primaryCount < minDays;
   return { tooBusy, tooFewSport, free, minDays, primaryCount, sportCount: sportDays.size, busy: busy.length };
 }
 
@@ -2771,7 +2791,12 @@ function showAppChrome() {
   }
 }
 
+let leaveSetupInFlight = false;
 async function leaveSetupToHome() {
+  // Guard: cancel was bound in two click handlers and the second call always went to /home.
+  if (leaveSetupInFlight) return;
+  leaveSetupInFlight = true;
+  try {
   clearSetupDraft();
   const wasCreateOnly = isCreatePlanOnly();
   try { sessionStorage.removeItem("plan-create-only"); } catch { /* ignore */ }
@@ -2841,6 +2866,9 @@ async function leaveSetupToHome() {
   } catch { /* still paint home */ }
   if (typeof window.go === "function") window.go("/home", { replace: true, force: true });
   else if (typeof window.render === "function") window.render(true);
+  } finally {
+    leaveSetupInFlight = false;
+  }
 }
 window.leaveSetupToHome = leaveSetupToHome;
 
@@ -3845,12 +3873,8 @@ document.addEventListener("click", (e) => {
     }
     return;
   }
-  if (e.target.closest("[data-action=skip-setup]") || e.target.closest("[data-action=cancel-create-plan]")) {
-    e.preventDefault();
-    e.stopPropagation();
-    leaveSetupToHome();
-    return;
-  }
+  // cancel-create-plan / skip-setup: handled once in app.js (async leaveSetupToHome).
+  // A second call here cleared create-plan-return and forced /home.
   const form = e.target.closest(".setup-form");
   // Disclaimer sits under the week grid — never treat those taps as sport/goal/skip.
   if (form && e.target.closest(".own-risk-field, input[name=own_risk]")) return;
@@ -4158,11 +4182,17 @@ document.addEventListener("submit", async (e) => {
   }
   const pressure = trainingDayPressure(form, sport);
   if (pressure.tooBusy || pressure.tooFewSport) {
-    const ok = window.confirm(
-      `With ${pressure.busy} busy day${pressure.busy === 1 ? "" : "s"}, only ${pressure.free} free day${pressure.free === 1 ? "" : "s"} `
+    const message = `With ${pressure.busy} busy day${pressure.busy === 1 ? "" : "s"}, only ${pressure.free} free day${pressure.free === 1 ? "" : "s"} `
       + `and ${pressure.sportCount} training day${pressure.sportCount === 1 ? "" : "s"} left — this is below the ~${pressure.minDays}-day minimum for your goal. `
-      + `The plan may fail to generate enough sessions, or sessions may be sparse. Continue anyway?`
-    );
+      + `The plan may fail to generate enough sessions, or sessions may be sparse. Continue anyway?`;
+    const ok = typeof window.confirmApp === "function"
+      ? await window.confirmApp({
+        title: tt("setup.createPlan") || "Create plan",
+        message,
+        confirmLabel: tt("common.continue") || "Continue",
+        cancelLabel: tt("common.cancel") || "Cancel",
+      })
+      : window.confirm(message);
     if (!ok) return;
   }
   updateReachability(form);
