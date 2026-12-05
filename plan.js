@@ -2473,7 +2473,15 @@ function updateTrainingAdvice() {
       || !hasTrainingWeekdaySelection(form)
       || form.dataset.blocksPicked !== "1";
     if (needsSeed) applyDefaultBlocks(form, { force: true });
-    else paintWeekBlocks(form);
+    // Recommendation says N days → week grid must show N days (not a lone single day).
+    if (!form.dataset.runDaysPicked && recDays > 0) {
+      const have = parseDays(fieldValue(form, "run_weekdays")).length;
+      if (have !== recDays) {
+        setRunDays(form, recDays);
+        applyDefaultBlocks(form, { force: true });
+      }
+    }
+    paintWeekBlocks(form);
   } else {
     paintWeekBlocks(form);
   }
@@ -2766,18 +2774,15 @@ function showAppChrome() {
     app.removeAttribute("hidden");
   }
   const hasPlan = !!window.CURRENT_PLAN;
+  // Account basics always stay available — even with no plan (Admin stays gated).
+  const alwaysOn = new Set(["home", "plan", "profile", "activities", "connections", "settings"]);
   document.querySelectorAll(".topbar [data-route]").forEach((el) => {
     // Never unhide Admin here — refreshAdminAccess / setAdminOnlyVisibility owns that.
     if (el.hasAttribute("data-admin-only")) {
       el.hidden = !window.IS_ADMIN;
       return;
     }
-    if (
-      el.dataset.route === "home"
-      || el.dataset.route === "plan"
-      || el.dataset.route === "profile"
-      || el.dataset.route === "activities"
-    ) el.hidden = false;
+    if (alwaysOn.has(el.dataset.route)) el.hidden = false;
     else el.hidden = !hasPlan;
   });
   const syncBtn = document.querySelector(".sync-btn");

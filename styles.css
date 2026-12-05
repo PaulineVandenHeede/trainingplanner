@@ -2559,9 +2559,9 @@ button.button { border: none; cursor: pointer; font: inherit; font-weight: 600; 
   display: block; padding: 9px 12px; border-radius: 8px;
   text-decoration: none; color: var(--text); font-weight: 600; font-size: 14px;
 }
-/* display:block above must not resurrect Admin for non-admins */
-.account-menu-panel a[hidden],
-.nav-more-panel a[hidden],
+/* display:block on menu links must not resurrect Admin for non-admins.
+   Only Admin uses data-admin-only — do not hide Settings/Connections via a blanket a[hidden]. */
+.account-menu-panel a[data-admin-only][hidden],
 [data-admin-only][hidden] {
   display: none !important;
 }
