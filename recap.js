@@ -202,9 +202,9 @@
         const ds = ymd(date);
         if (ds < fromYmd || ds > toYmd) return;
         if (date > now) return;
-        const kind = typeof dayKind === "function" ? dayKind(day) : (day?.kind || day?.[0]);
-        const label = typeof dayLabel === "function" ? dayLabel(day) : (day?.label || day?.[1] || "");
-        const km = typeof dayKm === "function" ? dayKm(day) : (Number(day?.km ?? day?.[2]) || null);
+        const kind = typeof window.dayKind === "function" ? window.dayKind(day) : (day?.kind || day?.[0]);
+        const label = typeof window.dayLabel === "function" ? window.dayLabel(day) : (day?.label || day?.[1] || "");
+        const km = typeof window.dayKm === "function" ? window.dayKm(day) : (Number(day?.km ?? day?.[2]) || null);
         const wanted = plannedSportCats(kind);
         if (!wanted.length || (typeof BUSY !== "undefined" && BUSY[ds])) return;
         // Same rule as plan "missed": only sessions that matter for the goal event.
@@ -217,8 +217,8 @@
           kind,
           label: typeof fmtPlanLabel === "function" ? fmtPlanLabel(label) : label,
           km,
-          hours: typeof dayHours === "function" ? dayHours(day) : null,
-          legs: typeof dayLegs === "function" ? dayLegs(day) : null,
+          hours: typeof window.dayHours === "function" ? window.dayHours(day) : null,
+          legs: typeof window.dayLegs === "function" ? window.dayLegs(day) : null,
           day,
         };
         // planDayDone already counts ±MATCH_FLEX_DAYS early/late matches as done.

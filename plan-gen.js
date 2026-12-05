@@ -309,19 +309,21 @@ window.makePlanDay = function makePlanDay(kind, label, opts = {}) {
   return day;
 };
 
-window.dayKind = function dayKind(day) {
+// Keep stable refs. Classic-script `function dayKm(){ return window.dayKm() }`
+// would overwrite window.dayKm and recurse — restorePlanDayAccessors() puts these back.
+function planDayKind(day) {
   if (!day) return "rest";
   if (Array.isArray(day)) return day[0] || "rest";
   return day.kind || "rest";
-};
+}
 
-window.dayLabel = function dayLabel(day) {
+function planDayLabel(day) {
   if (!day) return "";
   if (Array.isArray(day)) return day[1] || "";
   return day.label || "";
-};
+}
 
-window.dayKm = function dayKm(day) {
+function planDayKm(day) {
   if (!day) return 0;
   if (Array.isArray(day)) {
     const n = Number(day[2]);
@@ -335,9 +337,9 @@ window.dayKm = function dayKm(day) {
     }, 0);
   }
   return 0;
-};
+}
 
-window.dayLegs = function dayLegs(day) {
+function planDayLegs(day) {
   if (!day) return [];
   if (Array.isArray(day)) {
     const kind = day[0] || "rest";
@@ -347,18 +349,27 @@ window.dayLegs = function dayLegs(day) {
   if (Array.isArray(day.legs) && day.legs.length) return day.legs.slice();
   if (day.kind === "brick") return estimateBrickLegs(day.label, { runKm: day.km });
   return [];
-};
+}
 
-window.dayHours = function dayHours(day) {
+function planDayHours(day) {
   if (!day) return 0;
   if (!Array.isArray(day) && Number(day.hours) > 0) return Number(day.hours);
-  const legs = window.dayLegs(day);
+  const legs = planDayLegs(day);
   if (legs.length) return roundPlanHours(legs.reduce((s, leg) => s + (Number(leg.hours) || 0), 0));
   if (Array.isArray(day)) {
     return estimateDayHoursFields(day[0], day[1], day[2]).hours || 0;
   }
   return estimateDayHoursFields(day.kind, day.label, day.km).hours || 0;
+}
+
+window.restorePlanDayAccessors = function restorePlanDayAccessors() {
+  window.dayKind = planDayKind;
+  window.dayLabel = planDayLabel;
+  window.dayKm = planDayKm;
+  window.dayLegs = planDayLegs;
+  window.dayHours = planDayHours;
 };
+window.restorePlanDayAccessors();
 
 /** Hours keyed by sport for load charts (bricks split across legs). */
 window.dayHoursBySport = function dayHoursBySport(day) {
@@ -1116,6 +1127,20 @@ const pgAdd = (d, n) => { const x = new Date(d); x.setDate(x.getDate() + n); ret
 const pgDays = (a, b) => Math.round((b - a) / 864e5);
 const pgMonday = (d) => pgAdd(d, -((d.getDay() + 6) % 7));
 
+/** Week 1 starts on Monday — blank days before "today" so Sat/Sun starts don't schedule Mon–Fri. */
+function blankPastDaysInFirstWeek(weeks, planStart, todayDate) {
+  if (!Array.isArray(weeks) || !weeks.length || !planStart || !todayDate) return weeks;
+  const week = weeks[0];
+  if (!week || !Array.isArray(week.days)) return weeks;
+  const todayYmd = pgYmd(todayDate);
+  for (let i = 0; i < 7; i++) {
+    const dayDate = pgAdd(planStart, i);
+    if (pgYmd(dayDate) >= todayYmd) break;
+    week.days[i] = window.makePlanDay("rest", "", { estimate: false });
+  }
+  return weeks;
+}
+
 function resolveDistances(sport, presetId, custom) {
   const preset = (EVENT_PRESETS[sport] || []).find((p) => p.id === presetId);
   if (!preset) throw new Error("Choose a distance.");
@@ -1722,11 +1747,16 @@ window.defaultTrainingBlocks = function defaultTrainingBlocks(sport, recDays, wa
   const busy = new Set(normalizeWeekdays(busyDays, []));
   const free = (days) => days.filter((d) => !busy.has(d));
   const startToRun = !!opts.startToRun;
-  const n = startToRun
-    ? Math.max(1, Math.min(3, Number(recDays) || 1))
-    : Math.max(2, Math.min(6, Number(recDays) || 3));
-  const wantsRun = sport === "run" || sport === "triathlon" || sport === "duathlon" || sport === "aquathlon";
-  const run = free(wantsRun ? (startToRun ? window.startToRunDaySlots(n) : runDaySlots(n)) : []);
+  const wantDays = Math.max(1, Number(recDays) || (startToRun ? 1 : 3));
+  // Allow 1–2 day on-ramps (Start to Run / near-zero fitness); otherwise keep 2–6.
+  const n = startToRun || wantDays <= 2
+    ? Math.max(1, Math.min(3, wantDays))
+    : Math.max(2, Math.min(6, wantDays));
+  const wantsRun = sport === "run" || sport === "walk" || sport === "triathlon" || sport === "duathlon" || sport === "aquathlon";
+  const useGentleSlots = startToRun || n <= 2;
+  const run = free(wantsRun
+    ? (useGentleSlots ? window.startToRunDaySlots(n) : runDaySlots(n))
+    : []);
   const strength = wantStrength && run.length ? free([run.includes(0) ? 0 : run[0]]) : [];
   // Triathlon week template (Triathlete 20-week / ~15-55-30 time split):
   // ~3 swim (frequency for technique), 2–3 bike (volume on the bike), run days as chosen.
@@ -1845,9 +1875,11 @@ window.inferPresetFromEvent = function inferPresetFromEvent(sport, ev) {
 
 // Sport-specific weekly volume → experience. Cycling 50 km/week is still beginner;
 // swimming uses km of swimming (e.g. 2 km/week beginner, 6+ advanced).
+// Run: ~20 km/week is already past beginner (easy long-run territory for many); 45+ advanced.
 window.experienceFromWeeklyKm = function experienceFromWeeklyKm(km, sport = "run") {
   const n = Number(km);
-  if (!(n > 0)) return "intermediate";
+  // 0 / blank = just starting (Start to Run / fitness), not intermediate.
+  if (!(n > 0)) return "beginner";
   if (sport === "bike") {
     if (n < 100) return "beginner";
     if (n < 180) return "intermediate";
@@ -1863,9 +1895,14 @@ window.experienceFromWeeklyKm = function experienceFromWeeklyKm(km, sport = "run
     if (n < 150) return "intermediate";
     return "advanced";
   }
-  // run + walk + triathlon / duathlon / aquathlon (run leg volume)
-  if (n < 25) return "beginner";
-  if (n < 50) return "intermediate";
+  if (sport === "walk") {
+    if (n < 15) return "beginner";
+    if (n < 35) return "intermediate";
+    return "advanced";
+  }
+  // run + triathlon / duathlon / aquathlon (run leg volume)
+  if (n < 20) return "beginner";
+  if (n < 45) return "intermediate";
   return "advanced";
 };
 
@@ -1878,8 +1915,8 @@ window.experienceThresholds = function experienceThresholds(sport = "run") {
     };
   }
   if (sport === "swim") return { beginner: 3, intermediate: 6, unit: "km/week in the pool" };
-  if (sport === "walk") return { beginner: 20, intermediate: 40, unit: "km/week of walking" };
-  return { beginner: 25, intermediate: 50, unit: "km/week of running" };
+  if (sport === "walk") return { beginner: 15, intermediate: 35, unit: "km/week of walking" };
+  return { beginner: 20, intermediate: 45, unit: "km/week of running" };
 };
 
 window.needsDedicatedLongDay = function needsDedicatedLongDay(sport, presetId, custom) {
@@ -2232,7 +2269,12 @@ function daysFor(sport, phase, km, longKm, raceDay, isRaceWeek, distances, opts 
 
   easyIdx.forEach((i, n) => {
     const easyKm = Math.max(3, split.easies[n] || 4);
-    set(i, "run", `Run ${fmtKmLabel(easyKm)} easy`, easyKm);
+    // Optional walk/run mix on general fitness: alternate some easy days as walk–jog.
+    if (opts.walkrunMix && n % 2 === 0) {
+      set(i, "walkrun", `Walk–jog ${fmtKmLabel(easyKm)} · easy`, easyKm);
+    } else {
+      set(i, "run", `Run ${fmtKmLabel(easyKm)} easy`, easyKm);
+    }
   });
   if (qualityIdx != null && split.quality) {
     const q = qualitySessionSpec(phase, Number(opts.weekNum) || 1, split.quality);
@@ -3267,7 +3309,7 @@ window.generateTrainingPlan = function generateTrainingPlan(input) {
       goal_type: goalType,
       program: "start_to_run",
       phases,
-      weeks: window.normalizePlanWeeks(weeks),
+      weeks: window.normalizePlanWeeks(blankPastDaysInFirstWeek(weeks, start, todayDate)),
       paces: defaultPaces("run"),
       sources,
       roadmap: buildRoadmap(after, raceEnd, eventName),
@@ -3331,6 +3373,7 @@ window.generateTrainingPlan = function generateTrainingPlan(input) {
       busyWeekdays,
       longWeekday,
       weekNum: wk,
+      walkrunMix: !!(isFitness && input.walkrunMix),
     };
     const days = daysFor(sport, phase.name, km, longKm, raceDay, isRaceWeek, { ...distances, label: eventName }, dayOpts);
     busyWeekdays.forEach((d) => {
@@ -3475,7 +3518,7 @@ window.generateTrainingPlan = function generateTrainingPlan(input) {
     experience,
     goal_type: goalType,
     phases,
-    weeks: window.normalizePlanWeeks(weeks),
+    weeks: window.normalizePlanWeeks(blankPastDaysInFirstWeek(weeks, start, todayDate)),
     paces: defaultPaces(templateSport),
     sources,
     roadmap: buildRoadmap(after, raceEnd, eventName),

@@ -246,9 +246,9 @@ function planProgressStats(acts, now) {
     week.days.forEach((day, i) => {
       const date = addDays(weekStart(week.wk), i);
       const ds = ymd(date);
-      const kind = typeof dayKind === "function" ? dayKind(day) : (day?.kind || day?.[0]);
-      const label = typeof dayLabel === "function" ? dayLabel(day) : (day?.label || day?.[1] || "");
-      const km = typeof dayKm === "function" ? dayKm(day) : (Number(day?.km ?? day?.[2]) || null);
+      const kind = typeof window.dayKind === "function" ? window.dayKind(day) : (day?.kind || day?.[0]);
+      const label = typeof window.dayLabel === "function" ? window.dayLabel(day) : (day?.label || day?.[1] || "");
+      const km = typeof window.dayKm === "function" ? window.dayKm(day) : (Number(day?.km ?? day?.[2]) || null);
       const wanted = plannedSportCats(kind);
       if (!wanted.length || BUSY[ds]) return;
       if (date > now) return;
@@ -261,8 +261,8 @@ function planProgressStats(acts, now) {
         kind,
         label: fmtPlanLabel(label),
         km,
-        hours: typeof dayHours === "function" ? dayHours(day) : null,
-        legs: typeof dayLegs === "function" ? dayLegs(day) : null,
+        hours: typeof window.dayHours === "function" ? window.dayHours(day) : null,
+        legs: typeof window.dayLegs === "function" ? window.dayLegs(day) : null,
         day,
       };
       if (planDayDone(plan, dayActs, acts)) done += 1;
@@ -706,7 +706,13 @@ function renderMultiSportLoadChart(acts, now) {
       : null;
     return { w, bySport, total, logged, loggedTotal };
   });
-  const max = Math.max(6, ...rows.map((r) => r.total + 1), ...rows.map((r) => (r.loggedTotal || 0) + 1));
+  const peak = Math.max(
+    0,
+    ...rows.map((r) => r.total || 0),
+    ...rows.map((r) => r.loggedTotal || 0),
+  );
+  // Scale to the data (Start-to-Run ~5h must not sit under a fixed 6–50 axis).
+  const { max, step } = chartAxis(Math.max(peak * 1.05, peak + (peak < 4 ? 0.5 : 1), peak || 1));
   const bw = (W - pad * 2) / n;
   const y = (v) => H - pad - (v / max) * (H - pad * 2);
   const curWk = weekOf(now);
@@ -756,9 +762,8 @@ function renderMultiSportLoadChart(acts, now) {
       </a>`);
   });
   const ticks = [];
-  const step = max > 16 ? 4 : 2;
-  for (let v = step; v < max; v += step) ticks.push(v);
-  const grid = ticks.map((v) => `<line x1="${pad}" x2="${W - pad}" y1="${y(v)}" y2="${y(v)}"></line><text class="axis" x="${pad - 6}" y="${y(v) + 4}" text-anchor="end">${v}</text>`).join("");
+  for (let v = step; v < max - step * 0.05; v += step) ticks.push(Math.round(v * 10) / 10);
+  const grid = ticks.map((v) => `<line x1="${pad}" x2="${W - pad}" y1="${y(v)}" y2="${y(v)}"></line><text class="axis" x="${pad - 6}" y="${y(v) + 4}" text-anchor="end">${formatChartTick(v)}</text>`).join("");
   const legend = [
     ...sports.map((sport) => `<span><i class="lg-${sport}"></i>${YEAR_SPORT_LABEL(sport)}</span>`),
     `<span><i class="lg-actual"></i>${tt("plan.loggedHours")}</span>`,
@@ -775,7 +780,8 @@ function renderChart(acts, now) {
     return renderMultiSportLoadChart(acts, now);
   }
   const W = 900, H = 220, pad = 28, n = WEEKS.length;
-  const max = Math.max(55, ...WEEKS.map((w) => w.km + 5));
+  const peakKm = Math.max(0, ...WEEKS.map((w) => Number(w.km) || 0));
+  const { max, step } = chartAxis(Math.max(peakKm * 1.05, peakKm + (peakKm < 8 ? 0.5 : 1), peakKm || 1));
   const bw = (W - pad * 2) / n;
   const y = (v) => H - pad - (v / max) * (H - pad * 2);
   const curWk = weekOf(now);
@@ -809,8 +815,8 @@ function renderChart(acts, now) {
       </a>`);
   });
   const ticks = [];
-  for (let v = 10; v < max; v += 10) ticks.push(v);
-  const grid = ticks.map((v) => `<line x1="${pad}" x2="${W - pad}" y1="${y(v)}" y2="${y(v)}"></line><text class="axis" x="${pad - 6}" y="${y(v) + 4}" text-anchor="end">${v}</text>`).join("");
+  for (let v = step; v < max - step * 0.05; v += step) ticks.push(Math.round(v * 10) / 10);
+  const grid = ticks.map((v) => `<line x1="${pad}" x2="${W - pad}" y1="${y(v)}" y2="${y(v)}"></line><text class="axis" x="${pad - 6}" y="${y(v) + 4}" text-anchor="end">${formatChartTick(v)}</text>`).join("");
   return `<div class="chart-scroll"><div class="chart-inner">
       <svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="Weekly run ${distUnit()}">${grid}${bars.join("")}</svg>
       <div class="chart-hovers">${hovers.join("")}</div>

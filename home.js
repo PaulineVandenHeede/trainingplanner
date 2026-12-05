@@ -61,11 +61,11 @@ function matchedActsForDay(dayMatch, dayActs) {
 
 function dayRow(week, i, acts, now) {
   const day = week.days[i];
-  const kind = typeof dayKind === "function" ? dayKind(day) : (day?.kind || day?.[0]);
-  const rawLabel = typeof dayLabel === "function" ? dayLabel(day) : (day?.label || day?.[1] || "");
-  const km = typeof dayKm === "function" ? dayKm(day) : (Number(day?.km ?? day?.[2]) || null);
-  const hours = typeof dayHours === "function" ? dayHours(day) : (Number(day?.hours) || null);
-  const legs = typeof dayLegs === "function" ? dayLegs(day) : (day?.legs || null);
+  const kind = typeof window.dayKind === "function" ? window.dayKind(day) : (day?.kind || day?.[0]);
+  const rawLabel = typeof window.dayLabel === "function" ? window.dayLabel(day) : (day?.label || day?.[1] || "");
+  const km = typeof window.dayKm === "function" ? window.dayKm(day) : (Number(day?.km ?? day?.[2]) || null);
+  const hours = typeof window.dayHours === "function" ? window.dayHours(day) : (Number(day?.hours) || null);
+  const legs = typeof window.dayLegs === "function" ? window.dayLegs(day) : (day?.legs || null);
   const label = fmtPlanLabel(rawLabel);
   const date = addDays(weekStart(week.wk), i);
   const ds = ymd(date);
@@ -641,7 +641,7 @@ function todayMoveCandidates(plan) {
   const free = freeDaysInWeek(plan.week, plan.i);
   if (!free.length) return [];
   const longIdx = plan.week.days.findIndex((d, j) => {
-    const k = typeof dayKind === "function" ? dayKind(d) : (d?.kind || d?.[0]);
+    const k = typeof window.dayKind === "function" ? window.dayKind(d) : (d?.kind || d?.[0]);
     return j !== plan.i && ["long", "event", "race", "brick"].includes(k);
   });
   const notNextToLong = free.filter((d) => longIdx === -1 || Math.abs(d.i - longIdx) > 1);

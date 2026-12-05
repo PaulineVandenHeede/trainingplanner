@@ -10,10 +10,12 @@ function isAdminUser() {
 window.isAdminUser = isAdminUser;
 
 function setAdminOnlyVisibility(allowed) {
+  const show = allowed === true;
   document.querySelectorAll("[data-admin-only]").forEach((node) => {
-    node.hidden = !allowed;
+    node.hidden = !show;
   });
 }
+window.setAdminOnlyVisibility = setAdminOnlyVisibility;
 
 async function invokeAdmin(body) {
   const { data, error } = await sb.functions.invoke("admin", { body: body || {} });
@@ -55,11 +57,13 @@ let ADMIN_STATE = {
   sync: null,
   users: null,
   audit: null,
+  publicEvents: null,
   busy: false,
   syncBusyUserId: null,
   progressBusy: false,
   progressBusyUserId: null,
   deleteBusyUserId: null,
+  eventBusyKey: null,
   message: "",
   error: "",
 };
@@ -73,16 +77,18 @@ async function loadAdminDashboard() {
   ADMIN_STATE.busy = true;
   ADMIN_STATE.error = "";
   try {
-    const [overview, sync, users, audit] = await Promise.all([
+    const [overview, sync, users, audit, publicEvents] = await Promise.all([
       invokeAdmin({ action: "overview" }),
       invokeAdmin({ action: "sync_health" }),
       invokeAdmin({ action: "users" }),
       invokeAdmin({ action: "audit" }),
+      invokeAdmin({ action: "public_events" }),
     ]);
     ADMIN_STATE.overview = overview;
     ADMIN_STATE.sync = sync;
     ADMIN_STATE.users = users;
     ADMIN_STATE.audit = audit;
+    ADMIN_STATE.publicEvents = publicEvents;
     ADMIN_STATE.loaded = true;
   } finally {
     ADMIN_STATE.busy = false;
@@ -265,6 +271,71 @@ function adminUsersTable(users) {
     </div>`;
 }
 
+function adminPublicEventsTable(payload) {
+  const rows = (payload?.events || []).filter((e) => e && e.is_public !== false);
+  if (!rows.length) return `<p class="muted">No public events to review.</p>`;
+  const busyKey = ADMIN_STATE.eventBusyKey;
+  return `
+    <div class="admin-table-wrap">
+      <table class="admin-table">
+        <thead>
+          <tr>
+            <th>Event</th>
+            <th>Submitted by</th>
+            <th>Status</th>
+            <th></th>
+          </tr>
+        </thead>
+        <tbody>
+          ${rows.map((ev) => {
+            const key = `${ev.userId}|${ev.id}`;
+            const thisBusy = busyKey === key;
+            const meta = [
+              ev.date,
+              ev.km != null ? `${ev.km} km` : "",
+              ev.location,
+              ev.sport,
+            ].filter(Boolean).join(" · ");
+            return `
+              <tr class="${ev.approved ? "" : "admin-row-warn"}">
+                <td>
+                  <div class="admin-user">${adminEsc(ev.name)}</div>
+                  <div class="muted">${adminEsc(meta)}</div>
+                  ${ev.eventNote ? `<div class="muted">${adminEsc(ev.eventNote)}</div>` : ""}
+                </td>
+                <td>
+                  <div class="admin-user">${adminEsc(ev.email || ev.userId)}</div>
+                  <div class="muted">${adminWhen(ev.createdAt)}</div>
+                </td>
+                <td>${ev.approved
+                  ? `<span class="admin-pill">In catalog</span>`
+                  : `<span class="admin-pill warn">Pending</span>`}</td>
+                <td>
+                  <div class="admin-sync-actions">
+                    ${ev.approved ? "" : `
+                      <button class="button" type="button"
+                        data-action="admin-approve-event"
+                        data-event-id="${adminEsc(ev.id)}"
+                        data-event-user-id="${adminEsc(ev.userId)}"
+                        ${busyKey ? "disabled" : ""}>
+                        ${thisBusy ? "Saving…" : "Approve"}
+                      </button>`}
+                    <button class="button ghost" type="button"
+                      data-action="admin-reject-event"
+                      data-event-id="${adminEsc(ev.id)}"
+                      data-event-user-id="${adminEsc(ev.userId)}"
+                      ${busyKey ? "disabled" : ""}>
+                      ${thisBusy ? "…" : "Make private"}
+                    </button>
+                  </div>
+                </td>
+              </tr>`;
+          }).join("")}
+        </tbody>
+      </table>
+    </div>`;
+}
+
 function renderAdmin() {
   if (!isAdminUser()) {
     if (ADMIN_STATE.accessChecked) {
@@ -312,10 +383,10 @@ function renderAdmin() {
       <div>
         <div class="eyebrow">Operator</div>
         <h1>Admin</h1>
-        <p class="muted">Sync health, usage, user deletion, and controlled Strava / Garmin full syncs. All actions are audited server-side.</p>
+        <p class="muted">Sync health, public event approval, usage, user deletion, and controlled Strava / Garmin full syncs. All actions are audited server-side.</p>
       </div>
       <div class="hero-actions">
-        <button class="button" type="button" data-action="admin-refresh" ${ADMIN_STATE.busy || ADMIN_STATE.syncBusyUserId ? "disabled" : ""}>
+        <button class="button" type="button" data-action="admin-refresh" ${ADMIN_STATE.busy || ADMIN_STATE.syncBusyUserId || ADMIN_STATE.eventBusyKey ? "disabled" : ""}>
           ${ADMIN_STATE.busy ? "Loading…" : "Refresh"}
         </button>
       </div>
@@ -323,6 +394,16 @@ function renderAdmin() {
 
     ${ADMIN_STATE.error ? `<p class="form-error">${adminEsc(ADMIN_STATE.error)}</p>` : ""}
     ${ADMIN_STATE.message ? `<p class="admin-banner">${adminEsc(ADMIN_STATE.message)}</p>` : ""}
+
+    <section class="admin-panel">
+      <h2>Public events
+        <span class="muted admin-count">
+          Pending ${adminEsc(ADMIN_STATE.publicEvents?.pending ?? 0)} · Approved ${adminEsc(ADMIN_STATE.publicEvents?.approved ?? 0)}
+        </span>
+      </h2>
+      <p class="muted" style="margin:0 0 12px">Only events marked public appear here. Approve adds them to the shared race catalog; Make private keeps them on the athlete’s agenda only.</p>
+      ${adminPublicEventsTable(ADMIN_STATE.publicEvents)}
+    </section>
 
     <section class="admin-panel">
       <h2>Usage</h2>
@@ -584,8 +665,51 @@ document.addEventListener("click", (e) => {
       return;
     }
     runAdminDeleteUser(userId, label);
+    return;
+  }
+
+  const approveEvt = e.target.closest("[data-action=admin-approve-event]");
+  if (approveEvt) {
+    e.preventDefault();
+    if (!isAdminUser() || ADMIN_STATE.eventBusyKey) return;
+    const eventId = approveEvt.dataset.eventId;
+    const eventUserId = approveEvt.dataset.eventUserId;
+    if (!eventId || !eventUserId) return;
+    runAdminEventAction("approve_public_event", eventUserId, eventId, "Approved and added to race catalog.");
+    return;
+  }
+
+  const rejectEvt = e.target.closest("[data-action=admin-reject-event]");
+  if (rejectEvt) {
+    e.preventDefault();
+    if (!isAdminUser() || ADMIN_STATE.eventBusyKey) return;
+    const eventId = rejectEvt.dataset.eventId;
+    const eventUserId = rejectEvt.dataset.eventUserId;
+    if (!eventId || !eventUserId) return;
+    if (!confirm("Make this event private? It stays on the athlete’s agenda but leaves the public review list.")) return;
+    runAdminEventAction("reject_public_event", eventUserId, eventId, "Marked private.");
   }
 });
+
+async function runAdminEventAction(action, eventUserId, eventId, okMessage) {
+  if (!isAdminUser()) throw new Error("Forbidden");
+  const key = `${eventUserId}|${eventId}`;
+  ADMIN_STATE.eventBusyKey = key;
+  ADMIN_STATE.error = "";
+  ADMIN_STATE.message = action === "approve_public_event" ? "Approving…" : "Updating…";
+  if (currentRoute() === "admin") render(true);
+  try {
+    await invokeAdmin({ action, eventId, eventUserId });
+    ADMIN_STATE.message = okMessage;
+  } catch (err) {
+    ADMIN_STATE.error = err.message || "Event action failed.";
+    ADMIN_STATE.message = "";
+  } finally {
+    ADMIN_STATE.eventBusyKey = null;
+    try { await loadAdminDashboard(); } catch { /* keep message */ }
+    if (currentRoute() === "admin") render(true);
+  }
+}
 
 async function runAdminDeleteUser(userId, label = "") {
   if (!isAdminUser()) throw new Error("Forbidden");
