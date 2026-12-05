@@ -45,103 +45,169 @@ Test accounts (emails only — passwords stay in gitignored `secrets/test-accoun
 Passwords: use gitignored `secrets/test-accounts.local.md` only — **never paste them into this file or git**.
 Accounts: `liverton.lola@gmail.com` (primary walkthrough); `vandenheede.pauline2@gmail.com` for Strava if needed.
 Product brainstorm (not a test gate): `docs/brainstorm-plan-types-v4.md`.
+Local: hard-refresh `http://localhost:8000` (or publish SPA) before each pass.
 
 ### Prep
-- [ ] Publish SPA with `feature/v4-testing-bugs` so live UI matches this branch
+- [ ] Publish SPA with `feature/v4-testing-bugs` so live UI matches this branch (or hard-refresh local)
 - [x] Owner deploy: `admin` edge — **done**
 - [x] DB: Half marathon naming migration applied (`Sofico Gent Half Marathon`)
 - [ ] Optional: `npx supabase functions deploy strava-sync --project-ref nwdxrkowrfkzilxlnhrl`
+
+### Lola feedback log (5 Dec evening — Europe/Brussels)
+Use this as the source of “what still needs a pass”. Status = last human note; code may have landed since.
+
+| # | What Lola reported | Last status |
+|---|--------------------|-------------|
+| 1 | Login Enter / Tab | OK |
+| 2 | Theme OK; Settings install eyebrow said “On your phone”; avatar lost colour when menu open (light) | Partial — recheck extras |
+| 3 | Admin visible for Lola → then only Overview left (Settings/Connections gone) | Needs retest |
+| 4.2 | Sport labelled twice; time-goal needs Sport dropdown; STR must hide weekly volume; fitness walk/run option; 0 km + 1 day falsely warned “need ~3”; when **3 days recommended**, grid only had 1 day | Needs retest |
+| 5 | Walk–jog / Start to Run chip in light mode | Original check — retest |
+| 6 | Cancel create from `/plan` flashed / went to `/home` instead of staying on opener page | Needs retest |
+| 7 | Remove plan: browser `confirm`; event follow-up should be Yes/No | Needs retest |
+| 7b | Remove goal event: must ask to drop plan; No = keep both | Needs retest |
+| 8 | Week-1 blank past days + load graph scale | Original check — retest |
+| 9 | Effort switched to agenda page (wanted popup); Park Miles not one entry (20K split); effort UI ugly; Cancel toasted “removed…”; 10‑mile plan still scheduled **today** at ~22:00 | Needs retest |
+| 10 | Agenda “Create your training plan”: Cancel → setup step 1; Skip shown; filling mileage cleared week; 3 recommended days left run row empty; after ticking days + I understand + Create → run row gone + “no run days”; click near I understand felt wrong; Cancel switch-primary wiped old plan | Needs retest |
+| 11 | Multi-distance = one catalog entry → distance popup → effort (smooth, like CrossCup) | Needs retest |
+| 12 | Edit event as popup — design did not match app | Needs retest |
+| 13 | Strava | Wait |
 
 ---
 
 ### 1. Login — Enter submits, Tab email → password
 **Steps:** Sign out. Open `/home`. Click into email, press Tab, then type password and press Enter (do not click Sign in).
 **Expect:** Tab moves focus from email → password. Enter signs in and lands on Home (not blank `/`).
+**Retest:** [ ] Pass
 
-### 2. Appearance toggle (light / dark / system)
-**Steps:** Open Profile → Settings (or `/settings`). Under Appearance, tap System, then Light, then Dark.
-**Expect:** Theme flips immediately; choice persists after refresh. Light mode is not washed-out/unreadable.
-
-### 3. Account menu for non-admins
-**Steps:** As Lola (non-admin), open the account (avatar) menu — with **and** without an active plan.
-**Expect:** **Overview**, **Connections**, and **Settings** are always visible. **Admin** is not shown. (Admin users still see Admin.)
-
-### 4. Create plan — goal toggle + fitness dropdown + 0 km days
+### 2. Appearance + Settings extras
 **Steps:**
-1. Open Create plan. Confirm goal choices **A race / A time goal / General fitness** use the same home-zone toggle style as Today/Week and Events tabs.
-2. Choose **General fitness**. Confirm activity type is a **dropdown** (includes run, triathlon, **duathlon**, **aquathlon**, etc.). Sport appears **once** as the fieldset legend (not also on the select).
-3. Leave weekly volume empty (or `0`). Do not manually change experience.
-4. Look at run-day choices and the week overview.
-**Expect:** Experience defaults to **Beginner**. Day options include **1 / 2 / 3** with 1 (or 2) recommended for near-zero volume. Duathlon/aquathlon still listed. No false “need ~3 days” pressure warn when 1 day is intentionally selected.
+1. Open account menu → **Settings** (`/settings`). Under Appearance, tap System, then Light, then Dark.
+2. On Settings, find the install block eyebrow.
+3. In **light** mode, open the account (avatar) menu and leave it open.
+**Expect:**
+- Theme flips immediately; choice persists after refresh; light mode readable.
+- Install eyebrow says **Install** (not “On your phone”).
+- Avatar keeps its accent colour while the menu is open (does not wash to near-white).
+**Retest:** [ ] Theme  [ ] Install eyebrow  [ ] Avatar colour
+
+### 3. Account menu for non-admins (Lola)
+**Steps:** As Lola, open the account menu **with** an active plan and **after removing** the plan (no plan).
+**Expect:** Always show **Overview**, **Connections**, **Settings**. Never show **Admin**. (Admin users still see Admin.)
+**Retest:** [ ] With plan  [ ] Without plan  [ ] Admin hidden
+
+### 4. Create plan — goals, Sport, fitness / time / STR
+**Steps:**
+1. Open Create plan. Goal choices **A race / A time goal / General fitness** use the same home-zone toggle as Today/Week and Events.
+2. **General fitness:** activity type is a **dropdown** (run, triathlon, **duathlon**, **aquathlon**, walk, …). Fieldset legend is **Sport** once — **not** repeated on the select.
+3. Fitness: confirm **include walk/run** (walkrun) choice is available for standard fitness (not Start to Run).
+4. Fitness + weekly volume `0` / empty, experience left alone: Beginner; day options **1 / 2 / 3**; 1 (or 2) recommended; week has that many days; **no** false “Only 7 free days left (need ~3)” when 1 day is selected.
+5. **A time goal:** Sport is a dropdown (same style as fitness), not only race chips.
+6. Fitness → **Start to Run**: weekly volume field is **hidden** / forced to 0 (not required).
+**Expect:** All of the above.
+**Retest:** [ ] Goal toggle  [ ] One Sport label  [ ] Walk/run option  [ ] 0 km / 1 day no false warn  [ ] Time-goal Sport dropdown  [ ] STR hides weekly
 
 ### 4b. Recommended days prefill the week grid
-**Steps:** Create plan for a race (or fitness with enough weekly volume) so the UI shows **3 days recommended** (or another N).
-**Expect:** The week overview already has **those N run days** marked — not a single lonely day when the recommendation is 3+.
+**Steps:** Race create (or fitness with enough volume) so the UI shows **3 days recommended** (or N). Do not tap day chips yet.
+**Expect:** Week overview already has **those N run days** marked — not a single lonely day when recommendation is 3+.
+**Retest:** [ ] Prefill matches recommendation
 
 ### 5. Walk–jog / Start to Run chips in light mode
-**Steps:** Set Appearance → Light. Create or open a **Start to Run** plan so a Walk–jog / Start to Run chip appears on Home or Plan.
-**Expect:** Chip text is clearly readable (not white-on-light / washed out).
+**Steps:** Appearance → Light. Create or open a **Start to Run** plan so a Walk–jog / Start to Run chip appears on Home or Plan.
+**Expect:** Chip text clearly readable (not white-on-light).
+**Retest:** [ ] Pass
 
-### 6. Cancel create-plan from `/plan` — no `/home` flash
-**Steps:** With an existing plan, go to `/plan` → Create plan (or New plan) → Cancel.
-**Expect:** URL stays **`/plan`** (or returns there). No flash to `/home` then back. Same for Cancel from Events / agenda create-plan → back to **events**, not setup step 1, and no **Skip for now**.
+### 6. Cancel create-plan returns to opener page
+**Steps:**
+1. With a plan, go to **`/plan`** → Create plan → Cancel.
+2. From **Events / agenda**, Create your training plan → Cancel.
+**Expect:**
+- From plan: back on **`/plan`** — no flash/landing on `/home`.
+- From events: back on **events** — **not** setup step 1 of 2; **no** “Skip for now”.
+**Retest:** [ ] From `/plan`  [ ] From events
 
-### 7. Remove plan — friendly copy + optional event delete
-**Steps:** On a plan (ideally Start to Run so there is a linked finish event), tap Remove plan. Read the first confirm, then the second if offered.
-**Expect:** In-app confirms only (no browser `confirm`). First message works for **all plan types**. Second prompt is **Yes / No** for also deleting the linked agenda event.
+### 7. Remove plan — in-app Yes/No
+**Steps:** On a plan with a linked event, tap Remove plan. Read both confirms.
+**Expect:** In-app dialogs only (no browser `window.confirm`). First copy works for all plan types. Second: **Yes** deletes linked agenda event, **No** keeps it (not as goal).
+**Retest:** [ ] In-app only  [ ] Yes/No event
 
 ### 7b. Remove goal event from agenda
-**Steps:** On My agenda, remove the event that is the current plan’s goal.
-**Expect:** In-app popup asks to remove the **plan and event**. **Yes** removes both. **No** keeps both (you cannot remove the goal event alone).
+**Steps:** My agenda → Remove the event that is the current plan’s goal.
+**Expect:** In-app popup: removing the goal event means removing the **plan + event**. **Yes** removes both. **No** keeps both (cannot drop the goal event alone).
+**Retest:** [ ] Yes both gone  [ ] No keeps both
 
 ### 8. First week blank past days + load graph scale
-**Steps:** Create a plan on a **Saturday** (or set machine date to Sat if needed). Open Plan overview and the load/volume chart.
-**Expect:** Mon–Fri of week 1 are empty/rest (no fake sessions before the start day). Chart Y-axis scales to the actual bar peak (e.g. ~5), **not** a fixed ~50 axis with tiny bars.
+**Steps:** Create a plan on a **Saturday** (or machine date Sat). Open Plan overview + load/volume chart.
+**Expect:** Mon–Fri of week 1 empty/rest. Chart Y-axis scales to real peak (e.g. ~5), not a fixed ~50 with tiny bars.
+**Retest:** [ ] Blank past days  [ ] Chart scale
 
-### 9. Browse calendar — multi-distance + effort sheet
-**Steps:** Events → Browse calendar. Find **Baloise Antwerp Park Miles** (and other multi-distance events). Tap **Add**.
-**Expect:** One catalog entry with distance chips. Add → **distance popup** → **effort sheet** opens immediately (same chrome as day-dialog). Cancel undoes the add **quietly** (no “removed from agenda” toast).
+### 9. Browse calendar — Add → distance → effort (stay on calendar)
+**Steps:** Events → Browse calendar. Stay on calendar tab. Find **Baloise Antwerp Park Miles** (and CrossCup / Baloise Antwerp miles). Tap **Add**.
+**Expect:**
+- Multi-distance = **one** list entry with chips (Park Miles **5K / 10K / 20K** together; Antwerp **1 / 5 / 10 Miles** together).
+- Add → **distance popup** → **effort sheet** immediately (no jump to My agenda / other page).
+- Effort sheet chrome matches day-dialog (not a bare confirm dump).
+- Cancel on effort: event not left on agenda; **no** toast “Removed from your agenda”.
+**Retest:** [ ] One entry / chips  [ ] Stay on calendar  [ ] Smooth distance→effort  [ ] Cancel silent
 
-### 9b. New plan starts tomorrow
-**Steps:** Create a plan in the evening (after ~18:00). Open week 1.
+### 9b. New plan starts tomorrow (not today)
+**Steps:** Create a plan in the evening (e.g. after 18:00 / ~22:00). Open week 1 / today.
 **Expect:** **Today** has no training session — first session is **tomorrow** or later.
+**Retest:** [ ] Pass
 
 ### 10. My agenda — Create plan / switch primary
-**Steps:** On an agenda event that is not already the goal, use **Create your training plan** (or **Switch primary** if a plan exists). Confirm if prompted, then **Cancel** the create dialog without saving.
-**Expect:** Create-plan opens prefilled (createOnly, no Skip). Cancel returns to events. **Old plan is still active** after cancelling switch-primary. Completing create replaces the old plan; other agenda races stay as supporting. Week grid is seeded when recommended days are shown.
+**Steps:**
+1. Agenda event (not already goal) → **Create your training plan**.
+2. Confirm createOnly dialog: prefilled event, **no Skip for now**, Cancel → **events**.
+3. Re-open; with values/recommendation showing **3 days**: week grid has those days; typing/changing mileage does **not** wipe the run row.
+4. Tick run days if needed → check **I understand** → **Create my plan** — must succeed (no “choose run days” error, run row must not vanish).
+5. With an existing plan: **Switch primary** → confirm → then **Cancel** create without saving.
+**Expect:** Old plan **still active** after cancel. Completing create replaces old plan; other agenda races stay supporting.
+**Retest:** [ ] createOnly / no Skip  [ ] Cancel→events  [ ] Week seeds / survives mileage  [ ] Create succeeds after I understand  [ ] Switch-primary cancel keeps plan
 
 ### 10b. Own-risk checkbox
-**Steps:** On create-plan, tap near / on **I understand…** without tapping Create.
+**Steps:** On create-plan, tap on / slightly beside **I understand…** without tapping Create.
 **Expect:** Only the checkbox toggles — plan is **not** created.
+**Retest:** [ ] Pass
 
-### 11. Event naming — Half marathon (not “Marathon Half”)
-**Steps:** Search / browse for Gent and Baloise Antwerp distances.
-**Expect:** **Sofico Gent Half Marathon** (not “…Marathon Half”). Distance pills use friendly labels (**Half marathon**, **10 Miles**, **5K**, …). Multi-distance events are one entry (Park Miles 5/10/20K together; Baloise Antwerp 1/5/10 Miles together).
+### 11. Event naming + multi-distance grouping
+**Steps:** Search / browse Gent + Baloise Antwerp + Park Miles.
+**Expect:** **Sofico Gent Half Marathon** (not “Marathon Half”). Friendly chips (**Half marathon**, **10 Miles**, **5K**, **20K**, …). Multi-distance events are single entries as in §9.
+**Retest:** [ ] Naming  [ ] Grouping
 
-### 12. Event open / edit UX (sanity)
-**Steps:** Open an event detail. Edit a **private** event. Edit a **public/catalog** event.
-**Expect:** Detail actions are **Calendar / Edit / Remove** only. Edit opens an **in-app sheet** matching day-dialog chrome (not a bare confirm dump). Private: full fields + Cancel/Save. Public/catalog: effort (+ note) only.
+### 12. Event open / edit UX
+**Steps:** Open event detail. Edit a **private** event. Edit a **public/catalog** event.
+**Expect:** Actions **Calendar / Edit / Remove** only. Edit opens an **in-app sheet** matching day-dialog chrome (not ugly confirm dump). Private: full fields + Cancel/Save. Public/catalog: effort (+ note) only + Cancel/Save.
+**Retest:** [ ] Private sheet  [ ] Public/effort sheet
 
 ### 13. Strava prefill (optional / Pauline2)
 **Steps:** Connect or re-sync Strava on create-plan if `strava-sync` is deployed.
 **Expect:** Last ~4 weeks sync first; weekly volume prefills; Continue stays usable while deeper history syncs.
+**Retest:** [ ] Wait / skip until deploy
 
-### Retest checklist (5 Dec evening — include new fixes)
-- [ ] **3** Account menu: Overview + Connections + Settings; Admin hidden for Lola (with and without a plan)
-- [ ] **4.2** One Sport legend; 0 km fitness offers 1–3 days without false pressure warn
-- [ ] **4b** When UI says N days recommended, week grid already has N days marked
-- [ ] **6** Cancel create from `/plan` or events → back to that page (not `/home` / setup step 1)
-- [ ] **7** Remove plan: in-app Yes/No for linked event
-- [ ] **7b** Remove goal event: Yes = plan+event gone; No = keep both
-- [ ] **9** Multi-distance one entry → distance → effort sheet; cancel silent
-- [ ] **9b** New plan blanks today (first session tomorrow+)
-- [ ] **10** Switch-primary cancel keeps old plan; agenda create seeds week grid
-- [ ] **10b** Own-risk click does not create the plan
-- [ ] **11** Naming + multi-distance grouping
-- [ ] **12** Edit/effort sheets match app chrome
-- [ ] **13** Strava — wait
+---
+
+### Master tick-list (tick only after a fresh hard-refresh pass)
+
+- [ ] 1 Login Enter/Tab
+- [ ] 2 Theme + Install eyebrow + avatar colour (light, menu open)
+- [ ] 3 Account menu: Overview + Connections + Settings; Admin hidden (with **and** without plan)
+- [ ] 4 Goal toggle; one Sport legend; walk/run option; time-goal Sport dropdown; STR hides weekly; 0 km / 1 day no false pressure
+- [ ] 4b Recommended N days → week grid has N days
+- [ ] 5 Walk–jog chip readable in light mode
+- [ ] 6 Cancel create → opener page (`/plan` or events), never `/home` / setup step 1 / Skip
+- [ ] 7 Remove plan: in-app Yes/No for linked event
+- [ ] 7b Remove goal event: Yes = plan+event; No = keep both
+- [ ] 8 Week-1 blank past days + chart scale
+- [ ] 9 Multi-distance one entry; distance→effort on calendar; cancel silent; sheet chrome OK
+- [ ] 9b First session tomorrow+ (not today when creating at night)
+- [ ] 10 Agenda createOnly; week seed; mileage doesn’t wipe days; Create after I understand works; switch-primary cancel keeps plan
+- [ ] 10b Own-risk click does not create
+- [ ] 11 Half marathon naming + multi-distance grouping
+- [ ] 12 Edit/effort sheets match app
+- [ ] 13 Strava (when ready)
 
 ### Sign-off
-- [ ] All v4 items above pass on published SPA
+- [ ] All master tick-list items pass on published SPA (or agreed local build)
 - [ ] No passwords or secrets written into this doc during the run
 
