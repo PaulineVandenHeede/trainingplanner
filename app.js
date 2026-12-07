@@ -5091,6 +5091,7 @@ function renderPlan(acts, now) {
     </section>
 
     ${renderVolumeCard(acts, now)}
+    ${renderCoachReviewCard()}
 
     <div class="weeks">${weeks}</div>
 
@@ -5414,6 +5415,88 @@ function toastCoachResult(data, fallback) {
   if (alert) toast(alert, true);
 }
 
+/** Keep coach chat in sync after any coach job that may have written a message. */
+async function refreshCoachAfterJob(opts = {}) {
+  const previousNote = currentReviewNote();
+  if (typeof window.runPullToRefresh === "function") await window.runPullToRefresh();
+  else {
+    const plan = typeof window.loadActivePlanRow === "function"
+      ? await window.loadActivePlanRow(CURRENT_USER_ID)
+      : null;
+    if (plan) applyPlanRow(plan);
+    [CHANGES, FEEDBACK, BUSY, COACH_MESSAGES] = await Promise.all([
+      loadChanges(),
+      loadFeedback(),
+      loadBusy(),
+      loadCoachMessages(),
+    ]);
+    if (typeof loadProgressReport === "function") {
+      try { await loadProgressReport(); } catch { /* keep cached */ }
+    }
+    render(true);
+  }
+  maybeStampReviewFeedback(previousNote);
+  if (opts.markUnread !== false) markCoachChatUnreadIfHidden();
+  syncCoachChatUi();
+  refreshOpenDay();
+}
+
+function storePlanReviewNote(data) {
+  const text = String(data?.reply || data?.report || data?.summary || "").trim();
+  if (!text) return;
+  PLAN_REVIEW_NOTE = {
+    text,
+    summary: String(data?.summary || "").trim(),
+    at: new Date().toISOString(),
+    week: data?.week ?? null,
+    kind: data?.kind || "review",
+  };
+  try {
+    localStorage.setItem(
+      `plan-review:${CURRENT_USER_ID || "anon"}`,
+      JSON.stringify(PLAN_REVIEW_NOTE),
+    );
+  } catch { /* ignore */ }
+}
+
+function loadPlanReviewNote() {
+  try {
+    const raw = localStorage.getItem(`plan-review:${CURRENT_USER_ID || "anon"}`);
+    PLAN_REVIEW_NOTE = raw ? JSON.parse(raw) : null;
+  } catch {
+    PLAN_REVIEW_NOTE = null;
+  }
+}
+
+function renderCoachReviewCard() {
+  const progressText = typeof progressReportText === "function"
+    ? String(progressReportText() || "").trim()
+    : String(PROGRESS_REPORT?.text || "").trim();
+  const reviewText = String(PLAN_REVIEW_NOTE?.text || "").trim();
+  const text = progressText || reviewText;
+  if (!text) return "";
+  const fromProgress = !!progressText;
+  const whenRaw = fromProgress ? PROGRESS_REPORT?.at : PLAN_REVIEW_NOTE?.at;
+  const when = whenRaw
+    ? fmt(new Date(whenRaw), { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })
+    : "";
+  const paragraphs = text.split(/\n\n+/).filter(Boolean)
+    .map((p) => `<p class="coach-text">${esc(p)}</p>`).join("");
+  return `
+    <section class="card coach-review-card" id="coach-review">
+      <div class="card-head">
+        <div>
+          <div class="eyebrow">${esc(tt("plan.coachReviewEyebrow"))}</div>
+          <h2>${esc(tt("plan.coachReviewTitle"))}</h2>
+        </div>
+        <a class="button ghost small" href="/progress">${esc(tt("plan.progressReport"))}</a>
+      </div>
+      <div class="progress-copy">${paragraphs}</div>
+      ${when ? `<p class="muted small-text">${esc(tt("progress.coachNote", { when }))}</p>` : ""}
+      <p class="muted small-text">${esc(tt("plan.coachReviewChatHint"))}</p>
+    </section>`;
+}
+
 function dueReviewStages(now) {
   const wk = weekOf(now);
   return reviewStages(window.WEEKS).filter((s) => wk === s.wk || wk === s.wk + 1);
@@ -5433,8 +5516,8 @@ async function queueStageReviews(now) {
       user_id: CURRENT_USER_ID,
       id: newId(),
       type: "note",
-      summary: `Stage review · week ${stage.wk}: ${stage.title}. Re-evaluate paces, volume and A-goal from logged sessions.`,
-      details: { stage: stage.id, week: stage.wk },
+      summary: tt("coach.stageReviewPending", { week: stage.wk, title: stage.title }),
+      details: { stage: stage.id, week: stage.wk, auto: true },
       status: "pending",
     };
     const { error } = await sb.from("changes").insert(row);
@@ -5453,6 +5536,7 @@ let WEEK_FEEDBACK_STAMP = null;
 let COACH_MESSAGES = [];
 let COACH_CHAT_SHEET_OPEN = false;
 let COACH_CHAT_UNREAD = false;
+let PLAN_REVIEW_NOTE = null;
 const COACH_CHAT_COLLAPSE_KEY = "coach-chat-collapsed";
 
 function isCoachChatMobile() {
@@ -5921,27 +6005,20 @@ async function sendCoachRequest(opts = {}) {
     const data = await invokeCoach({ action: "start", stage });
     if (data.status === "applied") {
       COACH_STATUS = "idle";
-      toastCoachResult(data, "Plan updated.");
-      const previousNote = currentReviewNote();
-      if (typeof window.runPullToRefresh === "function") await window.runPullToRefresh();
-      else {
-        const plan = typeof window.loadActivePlanRow === "function"
-          ? await window.loadActivePlanRow(CURRENT_USER_ID)
-          : null;
-        if (plan) applyPlanRow(plan);
-        [CHANGES, FEEDBACK, BUSY] = await Promise.all([loadChanges(), loadFeedback(), loadBusy()]);
-        render(true);
-      }
-      maybeStampReviewFeedback(previousNote);
-      refreshOpenDay();
+      storePlanReviewNote(data);
+      toastCoachResult(data, tt("coach.reviewReady"));
+      await refreshCoachAfterJob();
+      await flushPendingEventCoachNotify();
       return data;
     }
     COACH_STATUS = data.jobId ? "reviewing" : "idle";
+    syncCoachChatUi();
     if (!opts.silent) toast(data.existing ? "Coach is already reviewing." : "Coach request sent.");
-    if (data.jobId) pollCoachJob(data.jobId);
+    if (data.jobId) pollCoachJob(data.jobId, { kind: "review" });
     return data;
   } catch (err) {
     COACH_STATUS = "idle";
+    syncCoachChatUi();
     if (!opts.silent) toast(err.message, true);
     return null;
   }
@@ -5970,26 +6047,12 @@ async function pollCoachJob(jobId, opts = {}) {
     if (data.status === "applied") {
       COACH_STATUS = "idle";
       const isChat = data.kind === "chat" || opts.kind === "chat";
-      toastCoachResult(data, isChat ? tt("coach.chatReplied") : "Plan updated.");
-      const previousNote = currentReviewNote();
-      if (typeof window.runPullToRefresh === "function") await window.runPullToRefresh();
-      else {
-        const plan = typeof window.loadActivePlanRow === "function"
-          ? await window.loadActivePlanRow(CURRENT_USER_ID)
-          : null;
-        if (plan) applyPlanRow(plan);
-        [CHANGES, FEEDBACK, BUSY, COACH_MESSAGES] = await Promise.all([
-          loadChanges(),
-          loadFeedback(),
-          loadBusy(),
-          loadCoachMessages(),
-        ]);
-        render(true);
-      }
-      maybeStampReviewFeedback(previousNote);
-      if (isChat) markCoachChatUnreadIfHidden();
-      syncCoachChatUi();
-      refreshOpenDay();
+      if (!isChat) storePlanReviewNote(data);
+      toastCoachResult(
+        data,
+        isChat ? tt("coach.chatReplied") : tt("coach.reviewReady"),
+      );
+      await refreshCoachAfterJob();
       await flushPendingEventCoachNotify();
       return;
     }
@@ -6131,12 +6194,13 @@ async function requestWeekFeedback() {
     const data = await invokeCoach({ action: "feedback", snapshot });
     if (data.status === "applied") {
       stampWeekFeedback(data.week || week.wk, data.fingerprint || snapshot.fingerprint);
-      if (!data.unchanged) FEEDBACK = await loadFeedback();
       FEEDBACK_STATUS = "idle";
       if (data.unchanged) toast("Feedback already matches this week's sessions.");
-      else toastCoachResult(data, "Week feedback updated.");
-      render(true);
-      refreshOpenDay();
+      else {
+        storePlanReviewNote({ ...data, kind: "feedback" });
+        toastCoachResult(data, tt("coach.reviewReady"));
+      }
+      await refreshCoachAfterJob({ markUnread: !data.unchanged });
       return;
     }
     if (data.jobId) pollFeedbackJob(data.jobId);
@@ -6154,11 +6218,12 @@ async function pollFeedbackJob(jobId) {
     if (data.status === "applied") {
       FEEDBACK_STATUS = "idle";
       if (data.week && data.fingerprint) stampWeekFeedback(data.week, data.fingerprint);
-      if (!data.unchanged) FEEDBACK = await loadFeedback();
       if (data.unchanged) toast("Feedback already matches this week's sessions.");
-      else toastCoachResult(data, "Week feedback updated.");
-      render(true);
-      refreshOpenDay();
+      else {
+        storePlanReviewNote({ ...data, kind: "feedback" });
+        toastCoachResult(data, tt("coach.reviewReady"));
+      }
+      await refreshCoachAfterJob({ markUnread: !data.unchanged });
       return;
     }
     if (data.status === "error") {
@@ -9440,7 +9505,10 @@ window.bootApp = function bootApp() {
     if (gen !== APP_BOOT_GEN || window.CURRENT_USER_ID !== bootUserId) return;
     await maybeHandleStravaCallback();
     if (gen !== APP_BOOT_GEN || window.CURRENT_USER_ID !== bootUserId) return;
-    if (hasPlan()) await Promise.all([loadProgressReport(), loadWeekFeedbackStamp()]);
+    if (hasPlan()) {
+      loadPlanReviewNote();
+      await Promise.all([loadProgressReport(), loadWeekFeedbackStamp()]);
+    }
     if (gen !== APP_BOOT_GEN || window.CURRENT_USER_ID !== bootUserId) return;
     APP_READY = true;
     if (hasPlan()) {
@@ -9500,6 +9568,7 @@ window.resetApp = function resetApp() {
   HOME_WEEK = null;
   PROGRESS_STATUS = "idle";
   PROGRESS_REPORT = null;
+  PLAN_REVIEW_NOTE = null;
   COACH_STATUS = "idle";
   FEEDBACK_STATUS = "idle";
   WEEK_FEEDBACK_STAMP = null;

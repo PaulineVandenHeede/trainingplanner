@@ -1447,8 +1447,14 @@ async function requestProgressReport(opts = {}) {
     });
     if (data.status === "applied" && (data.report || data.summary)) {
       storeProgressReport({ ...data, fingerprint: data.fingerprint || fp }, "ai");
-      if (!data.unchanged || opts.force) toastCoachResult(data, "Progress report ready.");
-      render(true);
+      if (!data.unchanged || opts.force) {
+        if (typeof storePlanReviewNote === "function") storePlanReviewNote({ ...data, kind: "progress" });
+        toastCoachResult(data, typeof tt === "function" ? tt("coach.reviewReady") : "Progress report ready.");
+        if (typeof refreshCoachAfterJob === "function") await refreshCoachAfterJob({ markUnread: true });
+        else render(true);
+      } else {
+        render(true);
+      }
       return;
     }
     if (data.jobId) pollProgressJob(data.jobId);
@@ -1467,8 +1473,14 @@ async function pollProgressJob(jobId) {
     const data = await invokeCoach({ action: "status", jobId });
     if (data.status === "applied") {
       storeProgressReport(data, "ai");
-      if (!data.unchanged) toastCoachResult(data, "Progress report ready.");
-      render(true);
+      if (!data.unchanged) {
+        if (typeof storePlanReviewNote === "function") storePlanReviewNote({ ...data, kind: "progress" });
+        toastCoachResult(data, typeof tt === "function" ? tt("coach.reviewReady") : "Progress report ready.");
+        if (typeof refreshCoachAfterJob === "function") await refreshCoachAfterJob({ markUnread: true });
+        else render(true);
+      } else {
+        render(true);
+      }
       return;
     }
     if (data.status === "error") {

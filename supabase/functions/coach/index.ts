@@ -478,6 +478,29 @@ async function insertAssistantMessage(
   return data;
 }
 
+/** Clear auto-queued stage-review notes so they do not linger as pending chat clutter. */
+async function clearStageReviewNotes(
+  userClient: ReturnType<typeof createClient>,
+  userId: string,
+) {
+  const { data } = await userClient
+    .from("changes")
+    .select("id, type, details")
+    .eq("user_id", userId)
+    .eq("status", "pending");
+  const ids = (data || [])
+    .filter((row) => {
+      if (row.type === "adapt") return false;
+      const details = row.details && typeof row.details === "object"
+        ? row.details as Record<string, unknown>
+        : null;
+      return !!(details && details.stage);
+    })
+    .map((row) => row.id);
+  if (!ids.length) return;
+  await userClient.from("changes").update({ status: "applied" }).eq("user_id", userId).in("id", ids);
+}
+
 function assistantReplyFromPatch(patch: Record<string, unknown>) {
   const reply = typeof patch.reply === "string" ? patch.reply.trim() : "";
   const summary = typeof patch.summary === "string" ? patch.summary.trim() : "";
@@ -660,13 +683,16 @@ async function handleStart(userClient: ReturnType<typeof createClient>, userId: 
     ...adaptationRules(),
     "",
     "JSON shape:",
-    '{"summary":"one sentence","alert":null,"hold":false,"paces":null,"weekNotes":{},"weekFeedback":{},"activityFeedback":{},"adaptations":[],"applyChangeIds":[]}',
+    '{"summary":"one short sentence for toasts","reply":"2-6 sentence athlete-facing review that stays in coach chat","alert":null,"hold":false,"paces":null,"weekNotes":{},"weekFeedback":{},"activityFeedback":{},"adaptations":[],"applyChangeIds":[]}',
+    "- summary: one short sentence for a toast only — not the full review.",
+    "- reply: required. This is what the athlete reads in coach chat. Cover the block/plan evaluation and what you changed (or why you held).",
+    "- For stage re-evals: fill weekFeedback for the completed block week you reviewed.",
     '- paces: array of [name, pace, use] like the current paces, or null to leave them.',
     '- weekNotes: { "11": "note" } keys are week numbers. Only weeks you change.',
     '- weekFeedback: { "11": "feedback" } for completed weeks you reviewed.',
     '- activityFeedback: { "<started_at>": "feedback" } using the activity started_at values.',
     "- adaptations: optional array of week rebuild/rescue/niggle proposals (see rules). Stored as pending for the athlete to Accept — not applied automatically.",
-    "- applyChangeIds: pending change ids you accounted for (never adapt ids).",
+    "- applyChangeIds: pending change ids you accounted for (never adapt ids). Include stage-review note ids.",
     "- hold: true if you did not change paces or weekly km.",
     "- alert: null, or one short athlete-facing warning when the plan looks too heavy / paces should ease. Not a second summary.",
   ].filter(Boolean).join("\n");
@@ -1272,6 +1298,13 @@ async function handleStatus(userClient: ReturnType<typeof createClient>, userId:
       result,
       updated_at: new Date().toISOString(),
     }).eq("id", job.id);
+    if (report) {
+      try {
+        await insertAssistantMessage(userClient, userId, report, job.id);
+      } catch {
+        // Report is still available on /progress even if chat insert fails.
+      }
+    }
     return json({
       jobId: job.id,
       status: "applied",
@@ -1302,16 +1335,33 @@ async function handleStatus(userClient: ReturnType<typeof createClient>, userId:
     }
     const summary = String(patch.summary || "Week feedback updated").trim();
     const alert = typeof patch.alert === "string" && patch.alert.trim() ? patch.alert.trim() : null;
+    const weekNote = patch.weekFeedback && typeof patch.weekFeedback === "object"
+      ? String((patch.weekFeedback as Record<string, unknown>)[String(week)] || "").trim()
+      : "";
+    const reply = assistantReplyFromPatch({
+      ...patch,
+      reply: weekNote || (typeof patch.reply === "string" ? patch.reply : ""),
+      summary,
+      alert,
+    });
     await userClient.from("coach_jobs").update({
       status: "applied",
       summary,
-      result: { fingerprint: prev.fingerprint, week, sessions, alert },
+      result: { fingerprint: prev.fingerprint, week, sessions, alert, reply },
       updated_at: new Date().toISOString(),
     }).eq("id", job.id);
+    if (reply) {
+      try {
+        await insertAssistantMessage(userClient, userId, reply, job.id);
+      } catch {
+        // Week feedback is still stored on the plan even if chat insert fails.
+      }
+    }
     return json({
       jobId: job.id,
       status: "applied",
       summary,
+      reply,
       alert,
       week,
       fingerprint: prev.fingerprint || null,
@@ -1332,6 +1382,14 @@ async function handleStatus(userClient: ReturnType<typeof createClient>, userId:
     return json({ jobId: job.id, status: "error", error: message });
   }
 
+  if (job.stage !== "chat") {
+    try {
+      await clearStageReviewNotes(userClient, userId);
+    } catch {
+      // Pending stage notes may linger; athlete can still dismiss them.
+    }
+  }
+
   const alert = typeof patch.alert === "string" && patch.alert.trim() ? patch.alert.trim() : null;
   const reply = assistantReplyFromPatch(patch);
   const summary = String(patch.summary || (job.stage === "chat" ? "Coach replied" : "Plan reviewed")).trim();
@@ -1343,7 +1401,7 @@ async function handleStatus(userClient: ReturnType<typeof createClient>, userId:
     updated_at: new Date().toISOString(),
   }).eq("id", job.id);
 
-  if (job.stage === "chat" && reply) {
+  if (reply) {
     try {
       await insertAssistantMessage(userClient, userId, reply, job.id);
     } catch {
@@ -1357,7 +1415,7 @@ async function handleStatus(userClient: ReturnType<typeof createClient>, userId:
     summary,
     reply,
     alert,
-    kind: job.stage === "chat" ? "chat" : undefined,
+    kind: job.stage === "chat" ? "chat" : "review",
   });
 }
 
