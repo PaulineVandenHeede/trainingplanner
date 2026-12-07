@@ -10,7 +10,8 @@ import { createClient } from "jsr:@supabase/supabase-js@2";
  * - Mutating actions written to admin_audit_log
  *
  * Actions include overview/sync_health/users/audit, public event approve/reject,
- * Strava/Garmin sync triggers, and delete_user (Strava deauth + auth.admin.deleteUser).
+ * Strava/Garmin sync triggers, delete_user (Strava deauth + auth.admin.deleteUser),
+ * and view_as_user (read-only snapshot of another user's plan/events/agenda).
  */
 
 const CORS = {
@@ -201,6 +202,20 @@ Deno.serve(async (req) => {
         name: result.name,
       });
       return json({ ok: true, ...result });
+    }
+    if (action === "view_as_user") {
+      const targetUserId = String(body.userId || "").trim().toLowerCase();
+      if (!/^[0-9a-f-]{36}$/.test(targetUserId)) {
+        return json({ error: "Valid userId required." }, 400);
+      }
+      const result = await handleViewAsUser(admin, targetUserId);
+      await audit(admin, user.id, "view_as_user", targetUserId, {
+        email: result.user?.email || null,
+        hasPlan: !!result.plan,
+        eventCount: Array.isArray(result.events) ? result.events.length : 0,
+        activityCount: Array.isArray(result.activities) ? result.activities.length : 0,
+      });
+      return json({ ok: true, readOnly: true, ...result });
     }
     return json({ error: "Unknown action" }, 400);
   } catch (err) {
@@ -626,6 +641,94 @@ async function handleRejectPublicEvent(admin: Sb, eventUserId: string, eventId: 
     .eq("id", eventId);
   if (updErr) throw new Error(updErr.message);
   return { name: ev.name };
+}
+
+/**
+ * Read-only snapshot for admin "view as user".
+ * Service role only after allowlist — never returns OAuth tokens / API keys.
+ * Does not mint a session for the target user (no real impersonation).
+ */
+async function handleViewAsUser(admin: Sb, targetUserId: string) {
+  const { data: authUser, error: getErr } = await admin.auth.admin.getUserById(targetUserId);
+  if (getErr || !authUser?.user) {
+    throw new Error(getErr?.message || "User not found.");
+  }
+
+  const [
+    { data: profile, error: profileErr },
+    { data: plans, error: plansErr },
+    { data: events, error: eventsErr },
+    { data: busy, error: busyErr },
+    { data: changes, error: changesErr },
+    { data: activities, error: actsErr },
+    { data: weekFeedback, error: wfErr },
+    { data: activityFeedback, error: afErr },
+  ] = await Promise.all([
+    admin.from("profiles")
+      .select("user_id,username,units,language,updated_at")
+      .eq("user_id", targetUserId)
+      .maybeSingle(),
+    admin.from("plans")
+      .select("*")
+      .eq("user_id", targetUserId)
+      .eq("active", true)
+      .order("created_at", { ascending: false })
+      .limit(1),
+    admin.from("events")
+      .select("*")
+      .eq("user_id", targetUserId)
+      .order("date", { ascending: true }),
+    admin.from("busy_days")
+      .select("date,reason,session")
+      .eq("user_id", targetUserId),
+    admin.from("changes")
+      .select("*")
+      .eq("user_id", targetUserId)
+      .order("created_at", { ascending: false })
+      .limit(50),
+    admin.from("activities")
+      .select("activity_type,started_at,title,distance,duration,avg_hr,max_hr,avg_pace,raw")
+      .eq("user_id", targetUserId)
+      .order("started_at", { ascending: false })
+      .limit(400),
+    admin.from("week_feedback")
+      .select("week,text")
+      .eq("user_id", targetUserId),
+    admin.from("activity_feedback")
+      .select("started_at,text")
+      .eq("user_id", targetUserId),
+  ]);
+
+  if (profileErr) throw new Error(profileErr.message);
+  if (plansErr) throw new Error(plansErr.message);
+  if (eventsErr) throw new Error(eventsErr.message);
+  if (busyErr) throw new Error(busyErr.message);
+  if (changesErr) throw new Error(changesErr.message);
+  if (actsErr) throw new Error(actsErr.message);
+  if (wfErr) throw new Error(wfErr.message);
+  if (afErr) throw new Error(afErr.message);
+
+  const plan = Array.isArray(plans) && plans.length ? plans[0] : null;
+
+  return {
+    user: {
+      userId: targetUserId,
+      email: authUser.user.email || null,
+      createdAt: authUser.user.created_at || null,
+      lastSignInAt: authUser.user.last_sign_in_at || null,
+      username: profile?.username || null,
+      language: profile?.language || null,
+      units: profile?.units || null,
+    },
+    profile: profile || null,
+    plan,
+    events: events || [],
+    busyDays: busy || [],
+    changes: changes || [],
+    activities: activities || [],
+    weekFeedback: weekFeedback || [],
+    activityFeedback: activityFeedback || [],
+  };
 }
 
 async function emailMap(admin: Sb, userIds: string[]) {
