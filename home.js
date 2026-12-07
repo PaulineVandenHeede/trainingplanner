@@ -913,6 +913,9 @@ function toggleTodayPanel(name, root) {
 }
 
 async function moveTodaySession(fromDs, toDs) {
+  if (typeof window.guardViewAsWrite === "function" && window.guardViewAsWrite("move session")) {
+    throw new Error("Read-only while viewing as another user.");
+  }
   if (!CURRENT_USER_ID || !hasPlan()) throw new Error(tt("home.todayMoveNeedPlan"));
   const from = planFor(fromDs);
   const to = planFor(toDs);

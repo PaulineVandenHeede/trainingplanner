@@ -804,6 +804,7 @@ function mapDbActivity(row) {
   }
   return mapCsvRows([raw])[0] || null;
 }
+window.mapDbActivity = mapDbActivity;
 
 function skipActsKey() {
   return `skip-acts:${CURRENT_USER_ID || "anon"}`;
@@ -911,6 +912,9 @@ function isCatalogSourceId(id) {
 }
 
 async function loadActivities() {
+  if (typeof window.isViewingAsUser === "function" && window.isViewingAsUser()) {
+    return Array.isArray(window.VIEW_AS?.acts) ? window.VIEW_AS.acts.slice() : [];
+  }
   if (!CURRENT_USER_ID) return [];
   const { data, error } = await sb.from("activities")
     .select("activity_type,started_at,title,distance,duration,avg_hr,max_hr,avg_pace,raw")
@@ -1479,6 +1483,9 @@ function newId() {
 }
 
 async function loadEvents() {
+  if (typeof window.isViewingAsUser === "function" && window.isViewingAsUser()) {
+    return Array.isArray(window.VIEW_AS?.events) ? window.VIEW_AS.events.slice() : [];
+  }
   if (!CURRENT_USER_ID) return [];
   const { data, error } = await sb.from("events").select("*").eq("user_id", CURRENT_USER_ID).order("date");
   if (error) return [];
@@ -1557,12 +1564,18 @@ let CHANGES = [];
 let GEAR = { items: [], assignments: {} };
 
 async function loadBusy() {
+  if (typeof window.isViewingAsUser === "function" && window.isViewingAsUser()) {
+    return { ...(window.VIEW_AS?.busy || {}) };
+  }
   if (!CURRENT_USER_ID) return {};
   const { data, error } = await sb.from("busy_days").select("*").eq("user_id", CURRENT_USER_ID);
   if (error) return {};
   return Object.fromEntries((data || []).map((r) => [r.date, { reason: r.reason, session: r.session }]));
 }
 async function loadChanges() {
+  if (typeof window.isViewingAsUser === "function" && window.isViewingAsUser()) {
+    return Array.isArray(window.VIEW_AS?.changes) ? window.VIEW_AS.changes.slice() : [];
+  }
   if (!CURRENT_USER_ID) return [];
   const { data, error } = await sb.from("changes").select("*").eq("user_id", CURRENT_USER_ID).order("created_at", { ascending: false });
   if (error) return [];
@@ -1570,6 +1583,12 @@ async function loadChanges() {
 }
 
 async function loadFeedback() {
+  if (typeof window.isViewingAsUser === "function" && window.isViewingAsUser()) {
+    const fb = window.VIEW_AS?.feedback;
+    return fb
+      ? { weeks: { ...(fb.weeks || {}) }, activities: { ...(fb.activities || {}) } }
+      : { weeks: {}, activities: {} };
+  }
   if (!CURRENT_USER_ID) return { weeks: {}, activities: {} };
   const [{ data: weeks }, { data: acts }] = await Promise.all([
     sb.from("week_feedback").select("week,text").eq("user_id", CURRENT_USER_ID),
@@ -5233,6 +5252,7 @@ function coachSendableChanges() {
 }
 
 async function queueWeekAdaptations(now = today()) {
+  if (typeof window.isViewingAsUser === "function" && window.isViewingAsUser()) return false;
   if (!CURRENT_USER_ID || !hasPlan()) return false;
   if (typeof proposeWeekAdaptations !== "function") return false;
   const proposals = proposeWeekAdaptations(ACTS, now);
@@ -5265,6 +5285,9 @@ async function queueWeekAdaptations(now = today()) {
 }
 
 async function queueNiggleAdaptation(now = today()) {
+  if (typeof window.guardViewAsWrite === "function" && window.guardViewAsWrite("adapt plan")) {
+    throw new Error("Read-only while viewing as another user.");
+  }
   if (!CURRENT_USER_ID || !hasPlan()) throw new Error("Sign in with a plan first");
   const wk = weekOf(now);
   const week = WEEKS[wk - 1];
@@ -5295,6 +5318,9 @@ async function queueNiggleAdaptation(now = today()) {
 }
 
 async function applyAdaptationChange(changeId) {
+  if (typeof window.guardViewAsWrite === "function" && window.guardViewAsWrite("apply adaptation")) {
+    throw new Error("Read-only while viewing as another user.");
+  }
   if (!CURRENT_USER_ID || !hasPlan()) throw new Error("Sign in with a plan first");
   const change = CHANGES.find((c) => c.id === changeId && c.type === "adapt");
   if (!change) throw new Error("Adaptation not found");
@@ -5334,6 +5360,9 @@ async function applyAdaptationChange(changeId) {
 }
 
 async function dismissAdaptationChange(changeId) {
+  if (typeof window.guardViewAsWrite === "function" && window.guardViewAsWrite("dismiss adaptation")) {
+    throw new Error("Read-only while viewing as another user.");
+  }
   if (!CURRENT_USER_ID) throw new Error("Sign in required");
   const { error } = await sb.from("changes").update({ status: "dismissed" }).eq("user_id", CURRENT_USER_ID).eq("id", changeId);
   if (error) throw error;
@@ -6874,6 +6903,9 @@ function render(force = false) {
 }
 
 async function cloudRequest(method, url, body) {
+  if (method && method !== "GET" && typeof window.guardViewAsWrite === "function" && window.guardViewAsWrite("cloud write")) {
+    throw new Error("Read-only while viewing as another user.");
+  }
   const uid = CURRENT_USER_ID;
   const ev = url.match(/^\/api\/events(?:\/([^/?]+))?$/);
   const busy = url.match(/^\/api\/busy(?:\/([^/?]+))?$/);
@@ -7377,6 +7409,7 @@ async function apiRequest(method, url, body) {
 }
 
 async function clearBusyCoveredByEvents(events = EVENTS) {
+  if (typeof window.isViewingAsUser === "function" && window.isViewingAsUser()) return false;
   if (!CURRENT_USER_ID) return false;
   const covered = new Set();
   (events || []).forEach((ev) => {
@@ -7400,6 +7433,8 @@ async function clearBusyCoveredByEvents(events = EVENTS) {
 }
 
 async function syncPlanWithAgendaEvents(events = EVENTS) {
+  // View-as must show the stored plan as-is — never rewrite another user's weeks.
+  if (typeof window.isViewingAsUser === "function" && window.isViewingAsUser()) return false;
   if (!CURRENT_USER_ID || !hasPlan() || !Array.isArray(window.WEEKS) || !window.WEEKS.length) return false;
   if (typeof window.applyAgendaEventToWeeks !== "function") return false;
   const planStart = PLAN_START || window.CURRENT_PLAN?.start_date;
@@ -9443,9 +9478,10 @@ window.bootApp = function bootApp() {
     if (hasPlan()) await Promise.all([loadProgressReport(), loadWeekFeedbackStamp()]);
     if (gen !== APP_BOOT_GEN || window.CURRENT_USER_ID !== bootUserId) return;
     APP_READY = true;
-    if (hasPlan()) {
+    if (hasPlan() && !(typeof window.isViewingAsUser === "function" && window.isViewingAsUser())) {
       // Coach extras must not block login — a throw here used to dump users back
       // on the sign-in card with a PostgREST / stack-overflow error.
+      // Skip entirely while admin is in read-only view-as mode.
       try {
         const adapted = await queueWeekAdaptations(today());
         if (gen !== APP_BOOT_GEN || window.CURRENT_USER_ID !== bootUserId) return;
@@ -9476,6 +9512,8 @@ window.resetApp = function resetApp() {
   APP_BOOT_GEN += 1;
   APP_READY = false;
   APP_BOOTING = null;
+  window.VIEW_AS = null;
+  if (typeof window.paintViewAsBanner === "function") window.paintViewAsBanner();
   ACTS = [];
   EVENTS = [];
   FEEDBACK = { weeks: {}, activities: {} };

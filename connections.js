@@ -719,6 +719,7 @@ function connectionNeedsTodaySync(status) {
 }
 
 async function maybeAutoSyncConnections() {
+  if (typeof window.isViewingAsUser === "function" && window.isViewingAsUser()) return false;
   if (window.AUTO_SYNC_TRIED) return false;
   const route = typeof currentRoute === "function" ? currentRoute() : "";
   if (route === "setup" || route === "create-plan") return false;

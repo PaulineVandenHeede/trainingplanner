@@ -5496,3 +5496,32 @@ body.recap-open {
 .admin-sync-actions .button {
   white-space: nowrap;
 }
+
+/* Admin read-only view-as banner */
+.view-as-banner {
+  position: sticky;
+  top: 0;
+  z-index: 40;
+  padding: 10px 16px;
+  background: color-mix(in srgb, var(--peak) 14%, var(--surface));
+  border-bottom: 1px solid color-mix(in srgb, var(--peak) 35%, var(--line));
+  color: var(--text);
+}
+.view-as-banner-inner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  max-width: 1100px;
+  margin: 0 auto;
+}
+.view-as-banner strong { font-weight: 700; }
+body.view-as-readonly .view-as-banner .button {
+  flex: 0 0 auto;
+}
+/* Soften write-looking controls while viewing as — hard blocks remain in JS. */
+body.view-as-readonly [data-action="nav-sync"],
+body.view-as-readonly .logout-btn {
+  opacity: 0.55;
+}

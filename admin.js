@@ -1,13 +1,260 @@
 // Admin dashboard — allowlist lives only on the server (`admin` edge function).
 // The client never embeds admin user ids; it asks `action: "session"` after login.
+//
+// View-as is read-only: admin JWT stays yours; we overlay another user's snapshot
+// from the edge function (service role server-side). No real impersonated login.
 
 window.IS_ADMIN = false;
+window.VIEW_AS = null;
 
 function isAdminUser() {
   return window.IS_ADMIN === true;
 }
 
 window.isAdminUser = isAdminUser;
+
+function isViewingAsUser() {
+  return !!(window.VIEW_AS && window.VIEW_AS.userId);
+}
+window.isViewingAsUser = isViewingAsUser;
+
+function guardViewAsWrite(action) {
+  if (!isViewingAsUser()) return false;
+  const detail = action ? ` (${action})` : "";
+  const msg = `Read-only while viewing as another user${detail}. Exit view-as to make changes.`;
+  if (typeof toast === "function") toast(msg, true);
+  else if (typeof window.toast === "function") window.toast(msg, true);
+  return true;
+}
+window.guardViewAsWrite = guardViewAsWrite;
+
+function viewAsLabel(state = window.VIEW_AS) {
+  if (!state) return "";
+  return state.email || state.username || state.userId || "";
+}
+
+function ensureViewAsBanner() {
+  let el = document.getElementById("view-as-banner");
+  if (el) return el;
+  el = document.createElement("div");
+  el.id = "view-as-banner";
+  el.className = "view-as-banner";
+  el.hidden = true;
+  el.setAttribute("role", "status");
+  const header = document.getElementById("app-header");
+  if (header && header.parentNode) header.insertAdjacentElement("afterend", el);
+  else document.body.prepend(el);
+  return el;
+}
+
+function paintViewAsBanner() {
+  const el = ensureViewAsBanner();
+  if (!isViewingAsUser()) {
+    el.hidden = true;
+    el.innerHTML = "";
+    document.body.classList.remove("view-as-readonly");
+    return;
+  }
+  const label = adminEsc(viewAsLabel());
+  const id = adminEsc(window.VIEW_AS.userId);
+  el.hidden = false;
+  document.body.classList.add("view-as-readonly");
+  el.innerHTML = `
+    <div class="view-as-banner-inner">
+      <div>
+        <strong>Viewing as ${label}</strong>
+        <span class="muted"> · read-only · ${id}</span>
+      </div>
+      <button type="button" class="button" data-action="exit-view-as">Exit view-as</button>
+    </div>`;
+}
+window.paintViewAsBanner = paintViewAsBanner;
+
+function cloneJson(value) {
+  try {
+    return JSON.parse(JSON.stringify(value));
+  } catch {
+    return value;
+  }
+}
+
+function captureAdminSnapshot() {
+  return {
+    route: typeof currentRoute === "function" ? currentRoute() : "admin",
+    path: location.pathname + location.search,
+    plan: window.CURRENT_PLAN ? cloneJson(window.CURRENT_PLAN) : null,
+    events: typeof peekEvents === "function" ? cloneJson(peekEvents() || []) : [],
+    acts: typeof peekActivities === "function" ? cloneJson(peekActivities() || []) : [],
+    busy: typeof BUSY !== "undefined" ? cloneJson(BUSY) : {},
+    changes: typeof CHANGES !== "undefined" ? cloneJson(CHANGES) : [],
+    feedback: typeof FEEDBACK !== "undefined" ? cloneJson(FEEDBACK) : { weeks: {}, activities: {} },
+  };
+}
+
+function applyViewAsSnapshot(payload) {
+  const user = payload?.user || {};
+  const plan = payload?.plan || null;
+  const events = Array.isArray(payload?.events) ? payload.events : [];
+  const busyRows = Array.isArray(payload?.busyDays) ? payload.busyDays : [];
+  const busy = Object.fromEntries(
+    busyRows.map((r) => [r.date, { reason: r.reason, session: r.session }]),
+  );
+  const changes = (Array.isArray(payload?.changes) ? payload.changes : [])
+    .map((c) => ({ ...c, createdAt: c.created_at || c.createdAt }));
+  const weekMap = {};
+  for (const row of payload?.weekFeedback || []) weekMap[String(row.week)] = row.text;
+  const actMap = {};
+  for (const row of payload?.activityFeedback || []) {
+    const key = typeof formatStarted === "function"
+      ? formatStarted(row.started_at)
+      : String(row.started_at || "");
+    if (key) actMap[key] = row.text;
+  }
+  const feedback = { weeks: weekMap, activities: actMap };
+
+  let acts = [];
+  if (typeof window.mapDbActivity === "function") {
+    acts = (payload?.activities || []).map(window.mapDbActivity).filter(Boolean);
+  } else if (Array.isArray(payload?.activities)) {
+    acts = payload.activities;
+  }
+
+  if (plan && typeof window.applyPlanRow === "function") {
+    window.applyPlanRow(plan);
+    window.PLAN_SKIPPED = false;
+  } else if (typeof window.clearPlanRow === "function") {
+    window.clearPlanRow();
+    window.PLAN_SKIPPED = true;
+  } else {
+    window.CURRENT_PLAN = null;
+    window.WEEKS = [];
+  }
+
+  if (typeof ACTS !== "undefined") ACTS = acts;
+  if (typeof EVENTS !== "undefined") EVENTS = events;
+  if (typeof BUSY !== "undefined") BUSY = busy;
+  if (typeof CHANGES !== "undefined") CHANGES = changes;
+  if (typeof FEEDBACK !== "undefined") FEEDBACK = feedback;
+  if (typeof syncYearSports === "function") syncYearSports(acts);
+
+  window.VIEW_AS = {
+    userId: user.userId,
+    email: user.email || null,
+    username: user.username || null,
+    events: cloneJson(events),
+    acts: cloneJson(acts),
+    busy: cloneJson(busy),
+    changes: cloneJson(changes),
+    feedback: cloneJson(feedback),
+    snapshot: window.VIEW_AS?.snapshot || null,
+  };
+}
+
+function restoreAdminSnapshot(snapshot) {
+  if (!snapshot) return;
+  if (snapshot.plan && typeof window.applyPlanRow === "function") {
+    window.applyPlanRow(snapshot.plan);
+    window.PLAN_SKIPPED = false;
+  } else if (typeof window.clearPlanRow === "function") {
+    // Keep admin's own skip/plan state — clear then let boot reload if needed.
+    window.clearPlanRow();
+  }
+  if (typeof ACTS !== "undefined") ACTS = Array.isArray(snapshot.acts) ? snapshot.acts : [];
+  if (typeof EVENTS !== "undefined") EVENTS = Array.isArray(snapshot.events) ? snapshot.events : [];
+  if (typeof BUSY !== "undefined") BUSY = snapshot.busy || {};
+  if (typeof CHANGES !== "undefined") CHANGES = Array.isArray(snapshot.changes) ? snapshot.changes : [];
+  if (typeof FEEDBACK !== "undefined") {
+    FEEDBACK = snapshot.feedback || { weeks: {}, activities: {} };
+  }
+  if (typeof syncYearSports === "function") syncYearSports(ACTS || []);
+}
+
+async function enterViewAsUser(userId) {
+  if (!isAdminUser()) throw new Error("Forbidden");
+  const target = String(userId || "").trim().toLowerCase();
+  if (!/^[0-9a-f-]{36}$/.test(target)) throw new Error("Valid user id required.");
+  if (target === String(CURRENT_USER_ID || "").toLowerCase()) {
+    throw new Error("You’re already signed in as that user.");
+  }
+  if (isViewingAsUser()) await exitViewAsUser({ quiet: true });
+
+  ADMIN_STATE.message = `Loading view-as for ${target.slice(0, 8)}…`;
+  ADMIN_STATE.error = "";
+  if (typeof currentRoute === "function" && currentRoute() === "admin") render(true);
+
+  const snapshot = captureAdminSnapshot();
+  const data = await invokeAdmin({ action: "view_as_user", userId: target });
+  window.VIEW_AS = { snapshot };
+  applyViewAsSnapshot(data);
+  paintViewAsBanner();
+
+  // Prefer the plan calendar so race-week layout is visible for debugging.
+  const focusDate = (data.events || []).find((e) => /baloise|antwerp|park miles/i.test(String(e?.name || "")))?.date
+    || data.plan?.event_date
+    || (data.events || []).slice().sort((a, b) => String(b.date).localeCompare(String(a.date)))[0]?.date
+    || null;
+  if (focusDate && Array.isArray(window.WEEKS) && window.PLAN_START && typeof weekOf === "function") {
+    try {
+      const d = typeof parseDate === "function" ? parseDate(String(focusDate).slice(0, 10)) : new Date(focusDate);
+      if (d && !Number.isNaN(d.getTime())) {
+        const wk = weekOf(d);
+        if (wk > 0) {
+          if (typeof PLAN_FOCUS_WEEK !== "undefined") PLAN_FOCUS_WEEK = wk;
+          if (typeof PLAN_OPEN_WEEKS !== "undefined") {
+            PLAN_OPEN_WEEKS = new Set([wk]);
+          }
+        }
+      }
+    } catch { /* best-effort focus */ }
+  }
+
+  history.pushState(null, "", "/plan");
+  if (typeof render === "function") render(true);
+  ADMIN_STATE.message = `Viewing as ${viewAsLabel()}.`;
+}
+
+async function exitViewAsUser({ quiet = false } = {}) {
+  const prev = window.VIEW_AS;
+  const snapshot = prev?.snapshot || null;
+  window.VIEW_AS = null;
+  paintViewAsBanner();
+  restoreAdminSnapshot(snapshot);
+
+  // Re-load the admin's live data so we don't keep a stale overlay.
+  if (typeof window.isAppReady === "function" && window.isAppReady() && window.CURRENT_USER_ID) {
+    try {
+      const [acts, events, feedback, busy, changes] = await Promise.all([
+        typeof loadActivities === "function" ? loadActivities() : Promise.resolve([]),
+        typeof loadEvents === "function" ? loadEvents() : Promise.resolve([]),
+        typeof loadFeedback === "function" ? loadFeedback() : Promise.resolve({ weeks: {}, activities: {} }),
+        typeof loadBusy === "function" ? loadBusy() : Promise.resolve({}),
+        typeof loadChanges === "function" ? loadChanges() : Promise.resolve([]),
+      ]);
+      if (typeof ACTS !== "undefined") ACTS = acts;
+      if (typeof EVENTS !== "undefined") EVENTS = events;
+      if (typeof FEEDBACK !== "undefined") FEEDBACK = feedback;
+      if (typeof BUSY !== "undefined") BUSY = busy;
+      if (typeof CHANGES !== "undefined") CHANGES = changes;
+      if (window.CURRENT_PLAN && typeof window.applyPlanRow === "function") {
+        // Keep restored plan; if missing, try active row.
+      } else if (typeof window.loadActivePlanRow === "function") {
+        const row = await window.loadActivePlanRow(window.CURRENT_USER_ID);
+        if (row && typeof window.applyPlanRow === "function") window.applyPlanRow(row);
+      }
+    } catch (err) {
+      console.warn("Could not refresh after exiting view-as", err);
+    }
+  }
+
+  history.pushState(null, "", "/admin");
+  if (typeof render === "function") render(true);
+  if (!quiet) {
+    ADMIN_STATE.message = "Exited view-as.";
+    if (typeof currentRoute === "function" && currentRoute() === "admin") render(true);
+  }
+}
+window.enterViewAsUser = enterViewAsUser;
+window.exitViewAsUser = exitViewAsUser;
 
 function setAdminOnlyVisibility(allowed) {
   const show = allowed === true;
@@ -257,14 +504,31 @@ function adminUsersTable(users) {
                 </td>
                 <td>${adminEsc(u.activityCount || 0)}</td>
                 <td>
-                  ${adminSyncButtons(u.userId, {
-                    strava: !!u.stravaConnected,
-                    garmin: !!u.garminConnected,
-                    progress: true,
-                    hasPlan: !!u.hasPlan,
-                    allowDelete: true,
-                    label: u.email || u.username || u.userId,
-                  })}
+                  ${(() => {
+                    const sync = adminSyncButtons(u.userId, {
+                      strava: !!u.stravaConnected,
+                      garmin: !!u.garminConnected,
+                      progress: true,
+                      hasPlan: !!u.hasPlan,
+                      allowDelete: true,
+                      label: u.email || u.username || u.userId,
+                    });
+                    const viewBtn = `
+                      <button class="button" type="button"
+                        data-action="admin-view-as"
+                        data-user-id="${adminEsc(u.userId)}"
+                        data-user-label="${adminEsc(u.email || u.username || u.userId)}"
+                        ${ADMIN_STATE.busy || ADMIN_STATE.syncBusyUserId || ADMIN_STATE.deleteBusyUserId ? "disabled" : ""}>
+                        View as
+                      </button>`;
+                    if (sync) {
+                      return sync.replace(
+                        '<div class="admin-sync-actions">',
+                        `<div class="admin-sync-actions">${viewBtn}`,
+                      );
+                    }
+                    return `<div class="admin-sync-actions">${viewBtn}</div>`;
+                  })()}
                 </td>
               </tr>`;
           }).join("")}
@@ -385,7 +649,7 @@ function renderAdmin() {
       <div>
         <div class="eyebrow">Operator</div>
         <h1>Admin</h1>
-        <p class="muted">Sync health, public event approval, usage, user deletion, and controlled Strava / Garmin full syncs. All actions are audited server-side.</p>
+        <p class="muted">Sync health, public event approval, usage, user deletion, controlled Strava / Garmin full syncs, and read-only view-as. All actions are audited server-side.</p>
       </div>
       <div class="hero-actions">
         <button class="button" type="button" data-action="admin-refresh" ${ADMIN_STATE.busy || ADMIN_STATE.syncBusyUserId || ADMIN_STATE.eventBusyKey ? "disabled" : ""}>
@@ -437,7 +701,7 @@ function renderAdmin() {
 
     <section class="admin-panel">
       <h2>Users</h2>
-      <p class="muted" style="margin:0 0 12px">Each user with a plan has <strong>Force progress report</strong> — always rewrites, ignoring the fingerprint cache. <strong>Delete user</strong> permanently removes the account and cascaded data after revoking Strava.</p>
+      <p class="muted" style="margin:0 0 12px"><strong>View as</strong> loads that user’s plan, events, and agenda read-only (your login stays yours). <strong>Force progress report</strong> always rewrites, ignoring the fingerprint cache. <strong>Delete user</strong> permanently removes the account and cascaded data after revoking Strava.</p>
       ${adminUsersTable(ADMIN_STATE.users?.users)}
     </section>
 
@@ -590,6 +854,32 @@ async function runAdminGarminFullSync(userId) {
 }
 
 document.addEventListener("click", (e) => {
+  const exitViewAs = e.target.closest("[data-action=exit-view-as]");
+  if (exitViewAs) {
+    e.preventDefault();
+    exitViewAsUser().catch((err) => {
+      ADMIN_STATE.error = err.message || "Could not exit view-as.";
+      if (typeof toast === "function") toast(ADMIN_STATE.error, true);
+    });
+    return;
+  }
+
+  const viewAsBtn = e.target.closest("[data-action=admin-view-as]");
+  if (viewAsBtn) {
+    e.preventDefault();
+    if (!isAdminUser() || ADMIN_STATE.busy || ADMIN_STATE.syncBusyUserId || ADMIN_STATE.deleteBusyUserId) return;
+    const userId = viewAsBtn.dataset.userId;
+    const label = viewAsBtn.dataset.userLabel || userId;
+    if (!userId) return;
+    if (!confirm(`View as this user (read-only)?\n\n${label}\n${userId}\n\nYour login stays yours. Writes are blocked until you exit.`)) return;
+    enterViewAsUser(userId).catch((err) => {
+      ADMIN_STATE.error = err.message || "View-as failed.";
+      ADMIN_STATE.message = "";
+      if (currentRoute() === "admin") render(true);
+    });
+    return;
+  }
+
   const refresh = e.target.closest("[data-action=admin-refresh]");
   if (refresh) {
     e.preventDefault();
