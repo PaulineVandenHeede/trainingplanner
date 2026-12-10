@@ -597,6 +597,8 @@ document.addEventListener("click", (e) => {
       }
     }
     window.IS_ADMIN = false;
+    window.ADMIN_MFA_REQUIRED = false;
+    window.ADMIN_MFA_OK = true;
     document.querySelectorAll("[data-admin-only]").forEach((node) => { node.hidden = true; });
     pendingRecovery = false;
     // Show auth immediately — don't wait for SIGNED_OUT (avoids /profile + sign-in flash).

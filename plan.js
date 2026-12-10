@@ -64,6 +64,7 @@ function applyPlanRow(row) {
   if (typeof invalidatePlanMatchIndex === "function") invalidatePlanMatchIndex();
   if (typeof window.syncPlanDates === "function") window.syncPlanDates();
 }
+window.applyPlanRow = applyPlanRow;
 
 function clearPlanRow() {
   const skipped = !!window.CURRENT_USER_ID && (storedSkip(window.CURRENT_USER_ID) || window.PLAN_SKIPPED);
@@ -81,6 +82,9 @@ function clearPlanRow() {
 window.clearPlanRow = clearPlanRow;
 
 async function removeCurrentPlan({ navigate = true, keepEvents = true, deleteLinkedEvent = false } = {}) {
+  if (typeof window.guardViewAsWrite === "function" && window.guardViewAsWrite("remove plan")) {
+    throw new Error("Read-only while viewing as another user.");
+  }
   const userId = window.CURRENT_USER_ID;
   if (!userId) throw new Error("Sign in required");
   const planId = window.CURRENT_PLAN?.id;
@@ -3018,6 +3022,9 @@ function paintSetupEventLegs(form) {
 window.paintSetupEventLegs = paintSetupEventLegs;
 
 async function saveGeneratedPlan(userId, input) {
+  if (typeof window.guardViewAsWrite === "function" && window.guardViewAsWrite("save plan")) {
+    throw new Error("Read-only while viewing as another user.");
+  }
   const generated = generateTrainingPlan(input);
   const acts = typeof window.peekActivities === "function" ? window.peekActivities() : [];
   if (typeof window.personalizePlanPaces === "function" && acts.length) {

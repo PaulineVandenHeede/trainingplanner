@@ -2092,6 +2092,7 @@ function pacesDiffer(a, b) {
 }
 
 async function maybeSeedPlanPacesFromFitness(acts) {
+  if (typeof window.isViewingAsUser === "function" && window.isViewingAsUser()) return false;
   if (typeof hasPlan === "function" && !hasPlan()) return false;
   if (!window.CURRENT_USER_ID || typeof sb === "undefined") return false;
   const current = Array.isArray(window.PACES) ? window.PACES : [];
