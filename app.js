@@ -2776,6 +2776,9 @@ function profilePrefsPayload(extra = {}) {
 
 /** Insert-or-update prefs. Avoid upsert: column-level grants + ON CONFLICT DO UPDATE fail under PostgREST. */
 async function saveProfilePrefs(extra = {}) {
+  if (typeof window.guardViewAsWrite === "function" && window.guardViewAsWrite("save profile")) {
+    throw new Error("Read-only while viewing as another user.");
+  }
   const payload = profilePrefsPayload(extra);
   const userId = payload.user_id;
   if (!userId) throw new Error("Sign in required");
@@ -2821,6 +2824,9 @@ async function saveUsernameQuiet(username) {
 window.saveUsernameQuiet = saveUsernameQuiet;
 
 async function saveUnitsQuiet(unitsRaw) {
+  if (typeof window.guardViewAsWrite === "function" && window.guardViewAsWrite("save units")) {
+    throw new Error("Read-only while viewing as another user.");
+  }
   const units = normalizeUnits(unitsRaw);
   const current = normalizeUnits(window.CURRENT_PROFILE?.units);
   if (units === current && window.CURRENT_PROFILE?.units) {
@@ -2834,6 +2840,9 @@ async function saveUnitsQuiet(unitsRaw) {
 window.saveUnitsQuiet = saveUnitsQuiet;
 
 async function saveLanguageQuiet(langRaw) {
+  if (typeof window.guardViewAsWrite === "function" && window.guardViewAsWrite("save language")) {
+    throw new Error("Read-only while viewing as another user.");
+  }
   const normalize = window.I18N?.normalizeLang || ((v) => (v === "nl" ? "nl" : "en"));
   const language = normalize(langRaw);
   const current = profileLanguage();

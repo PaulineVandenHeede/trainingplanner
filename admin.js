@@ -63,7 +63,12 @@ function paintViewAsBanner() {
     <div class="view-as-banner-inner">
       <div>
         <strong>Viewing as ${label}</strong>
-        <span class="muted"> · read-only · ${id}</span>
+        <span class="muted"> · read-only · ${id}${(() => {
+          const bits = [];
+          if (window.VIEW_AS?.language) bits.push(adminEsc(String(window.VIEW_AS.language).toUpperCase()));
+          if (window.VIEW_AS?.units) bits.push(window.VIEW_AS.units === "imperial" ? "mi/lb" : "km/kg");
+          return bits.length ? ` · ${bits.join(" · ")}` : "";
+        })()}</span>
       </div>
       <button type="button" class="button" data-action="exit-view-as">Exit view-as</button>
     </div>`;
@@ -79,6 +84,9 @@ function cloneJson(value) {
 }
 
 function captureAdminSnapshot() {
+  const language = window.I18N?.language
+    || window.CURRENT_PROFILE?.language
+    || "en";
   return {
     route: typeof currentRoute === "function" ? currentRoute() : "admin",
     path: location.pathname + location.search,
@@ -88,11 +96,40 @@ function captureAdminSnapshot() {
     busy: typeof BUSY !== "undefined" ? cloneJson(BUSY) : {},
     changes: typeof CHANGES !== "undefined" ? cloneJson(CHANGES) : [],
     feedback: typeof FEEDBACK !== "undefined" ? cloneJson(FEEDBACK) : { weeks: {}, activities: {} },
+    profile: window.CURRENT_PROFILE ? cloneJson(window.CURRENT_PROFILE) : null,
+    language,
   };
+}
+
+function normalizeViewAsUnits(raw) {
+  if (typeof window.normalizeUnits === "function") return window.normalizeUnits(raw);
+  return raw === "imperial" ? "imperial" : "metric";
+}
+
+function normalizeViewAsLanguage(raw) {
+  if (typeof window.I18N?.normalizeLang === "function") return window.I18N.normalizeLang(raw);
+  return raw === "nl" ? "nl" : "en";
+}
+
+/** Apply language/units for display only — never persist over the admin's prefs. */
+function applyViewAsPrefs({ units, language, username } = {}) {
+  const nextUnits = normalizeViewAsUnits(units);
+  const nextLang = normalizeViewAsLanguage(language);
+  window.CURRENT_PROFILE = {
+    ...(window.CURRENT_PROFILE || {}),
+    username: username != null ? String(username || "") : (window.CURRENT_PROFILE?.username || ""),
+    units: nextUnits,
+    language: nextLang,
+  };
+  if (typeof window.setLanguage === "function") {
+    window.setLanguage(nextLang, { persist: false, silent: true });
+  }
+  if (typeof window.applyDomI18n === "function") window.applyDomI18n();
 }
 
 function applyViewAsSnapshot(payload) {
   const user = payload?.user || {};
+  const profile = payload?.profile || null;
   const plan = payload?.plan || null;
   const events = Array.isArray(payload?.events) ? payload.events : [];
   const busyRows = Array.isArray(payload?.busyDays) ? payload.busyDays : [];
@@ -119,6 +156,12 @@ function applyViewAsSnapshot(payload) {
     acts = payload.activities;
   }
 
+  applyViewAsPrefs({
+    username: user.username || profile?.username || "",
+    units: user.units || profile?.units,
+    language: user.language || profile?.language,
+  });
+
   if (plan && typeof window.applyPlanRow === "function") {
     window.applyPlanRow(plan);
     window.PLAN_SKIPPED = false;
@@ -140,7 +183,9 @@ function applyViewAsSnapshot(payload) {
   window.VIEW_AS = {
     userId: user.userId,
     email: user.email || null,
-    username: user.username || null,
+    username: user.username || profile?.username || null,
+    units: normalizeViewAsUnits(user.units || profile?.units),
+    language: normalizeViewAsLanguage(user.language || profile?.language),
     events: cloneJson(events),
     acts: cloneJson(acts),
     busy: cloneJson(busy),
@@ -152,6 +197,13 @@ function applyViewAsSnapshot(payload) {
 
 function restoreAdminSnapshot(snapshot) {
   if (!snapshot) return;
+  if (snapshot.profile || snapshot.language) {
+    applyViewAsPrefs({
+      username: snapshot.profile?.username,
+      units: snapshot.profile?.units,
+      language: snapshot.language || snapshot.profile?.language,
+    });
+  }
   if (snapshot.plan && typeof window.applyPlanRow === "function") {
     window.applyPlanRow(snapshot.plan);
     window.PLAN_SKIPPED = false;
