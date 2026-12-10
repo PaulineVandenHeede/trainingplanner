@@ -28,11 +28,12 @@ function dayActivityMatchLine(a, dayMatch, planKind, opts = {}) {
         ${activityLine(a)} <span class="muted small-text">${esc(tt("day.matchedOtherDay", { day: forDay }))}</span>
       </div>`;
   }
-  // Walks / e-bikes on non-matching days stay quiet — not a failed training match.
-  if (a.cat === "walk" && !plannedSportCats(planKind).includes("walk")) {
+  // Commute walks / e-bikes stay quiet. Intentional ones show as Extra.
+  const commute = typeof activityIsCommute === "function" && activityIsCommute(a);
+  if (commute && a.cat === "walk" && !plannedSportCats(planKind).includes("walk")) {
     return `<div class="actual k-${a.cat}">${activityLine(a)}</div>`;
   }
-  if (a.cat === "ebike" && !plannedSportCats(planKind).includes("ebike")) {
+  if (commute && a.cat === "ebike" && !plannedSportCats(planKind).includes("ebike")) {
     return `<div class="actual k-${a.cat}">${activityLine(a)}</div>`;
   }
   return `
@@ -148,7 +149,9 @@ function plannedSessionBar(plan, dayMatch, ds, { open = false, includeBusy = tru
   if (!plan) return "";
   const evs = typeof eventsOn === "function" ? eventsOn(ds) : [];
   const guides = evs.length ? [] : guidesFor(plan.kind, plan.label, plan.km);
-  const quietExtra = (a) => a.cat === "walk" || a.cat === "ebike";
+  const quietExtra = (a) => typeof activityIsCommute === "function"
+    ? activityIsCommute(a)
+    : (a.cat === "walk" || a.cat === "ebike");
   let matchChip = "";
   if (dayMatch?.trainable && dayMatch.done) {
     const conf = dayMatch.match?.confidence || "low";
@@ -285,7 +288,9 @@ function renderDayDetail(ds) {
   // Agenda event cards already include today’s disciplines + game plan — skip duplicate guides.
   const guides = evs.length ? [] : (plan ? guidesFor(plan.kind, plan.label, plan.km) : []);
   const showGuidesOpen = !dayActs.length;
-  const quietExtra = (a) => a.cat === "walk" || a.cat === "ebike";
+  const quietExtra = (a) => typeof activityIsCommute === "function"
+    ? activityIsCommute(a)
+    : (a.cat === "walk" || a.cat === "ebike");
   const flexBits = typeof matchSummaryExtras === "function" && dayMatch.done ? matchSummaryExtras(dayMatch) : [];
   const matchSummary = !fromActivities && dayMatch.trainable && dayMatch.done
     ? `<p class="match-summary conf-${dayMatch.match?.confidence || "low"}"><span class="match-tag matched">${esc(tt("day.matched"))}</span> ${esc([matchConfidenceLabel(dayMatch.match?.confidence), ...flexBits].filter(Boolean).join(" · "))}${dayMatch.unmatched.some((a) => !quietExtra(a)) ? ` · ${esc(tt("day.extraLogged"))}` : ""}</p>`

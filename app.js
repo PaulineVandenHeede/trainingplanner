@@ -160,14 +160,37 @@ function matchDistanceScore(planned, act) {
   return { points, relErr };
 }
 
+/** Strava commute flag (preferred) or light title heuristic when the flag is missing. */
+function activityIsCommute(act) {
+  const raw = act?.raw || {};
+  if (raw.commute === true || raw.stravaCommute === true) return true;
+  if (raw.commute === false || raw.stravaCommute === false) return false;
+  const title = String(act?.title || raw.Title || "").toLowerCase();
+  // Common Dutch/English commute-ish titles — only when Strava did not send the flag yet.
+  if (/\b(commute|woon-?werk|naar het werk|from work|to work)\b/i.test(title)) return true;
+  if (/^(ochtend|middag|namiddag|avond)(wandeling|rit)\b/i.test(title.trim())) return true;
+  return false;
+}
+window.activityIsCommute = activityIsCommute;
+
 function scoreActivityAgainstPlan(act, plan) {
   if (!act || !plan) return null;
   const wanted = plannedSportCats(plan.kind);
   if (!wanted.length || !wanted.includes(act.cat)) return null;
+  // Commutes / easy transport should not satisfy a planned training session.
+  // (No separate "effort" field on activities today — Strava commute + workout_type are the signals.)
+  const commute = activityIsCommute(act);
+  if (commute && plan.kind !== "walk" && plan.kind !== "ebike") return null;
   const planned = parsePlannedDistance(plan);
   const dist = matchDistanceScore(planned, act);
   const time = matchTimeBonus(plan, act);
-  const score = Math.min(100, MATCH_SPORT_SCORE + dist.points + time);
+  let score = Math.min(100, MATCH_SPORT_SCORE + dist.points + time);
+  // Walk/ebike plan days may still accept a commute, but never as a high-confidence hit.
+  if (commute) score = Math.min(score, 50);
+  // Quality / long / race / brick need a real distance signal — sport-only is too weak.
+  if (MATCH_SPACING_HARD_KINDS.has(plan.kind) && !(planned?.value > 0 && dist.points >= 12)) {
+    return null;
+  }
   const confidence = score >= 78 ? "high" : score >= 55 ? "medium" : "low";
   return {
     score,
@@ -175,6 +198,7 @@ function scoreActivityAgainstPlan(act, plan) {
     sportOk: true,
     relErr: dist.relErr,
     plannedDist: planned,
+    commute,
   };
 }
 
@@ -387,6 +411,12 @@ function buildPlanMatchIndex(allActs) {
   const candidates = [];
 
   for (const { plan, ds } of planDays) {
+    // Busy days stay unmatched — do not let their planned session claim an activity
+    // on another day (e.g. Sunday bike marked busy grabbing Monday's commute ride).
+    // Agenda events own the day and clear the busy overlay in the UI.
+    const hasAgendaEvent = typeof eventsOn === "function" && eventsOn(ds).length > 0;
+    if (!hasAgendaEvent && typeof BUSY !== "undefined" && BUSY[ds]) continue;
+
     const planDate = parseDate(ds);
     // Group multi-leg sports by the actual calendar day they were done.
     for (let delta = -MATCH_FLEX_DAYS; delta <= MATCH_FLEX_DAYS; delta++) {
@@ -397,6 +427,9 @@ function buildPlanMatchIndex(allActs) {
       if (!hit) continue;
       if (plan.kind === "brick" && !hit.done && !hit.partial) continue;
       const adjusted = hit.score - Math.abs(delta) * MATCH_OFFSET_PENALTY;
+      // Off-day claims need a credible score so sport-only filler days (bike "—")
+      // cannot steal a neighbouring commute.
+      if (delta !== 0 && adjusted < 55) continue;
       // Prefer complete bricks over partial when assigning.
       const completeness = plan.kind === "brick" ? (hit.done ? 2 : 1) : 2;
       candidates.push({
@@ -483,13 +516,16 @@ function planMatchIndexKey(acts) {
   const tail = list.length ? list[list.length - 1]?.datetime || "" : "";
   const weeks = typeof WEEKS !== "undefined" && Array.isArray(WEEKS) ? WEEKS : [];
   const start = typeof START !== "undefined" && START ? ymd(START) : "";
+  const busyKey = typeof BUSY !== "undefined" && BUSY
+    ? Object.keys(BUSY).sort().join(",")
+    : "";
   const fingerprint = weeks.map((w) => (w.days || []).map((d) => {
     const kind = typeof window.dayKind === "function" ? window.dayKind(d) : (d?.kind || d?.[0] || "");
     const km = typeof window.dayKm === "function" ? window.dayKm(d) : (d?.km ?? d?.[2] ?? "");
     const hours = typeof window.dayHours === "function" ? window.dayHours(d) : (d?.hours ?? "");
     return `${kind}:${km}:${hours}`;
   }).join(",")).join("|");
-  return `${list.length}:${head}:${mid}:${tail}:${weeks.length}:${start}:${fingerprint}`;
+  return `${list.length}:${head}:${mid}:${tail}:${weeks.length}:${start}:${busyKey}:${fingerprint}`;
 }
 
 function invalidatePlanMatchIndex() {

@@ -653,6 +653,17 @@ function minutesToKm(minutes, zone) {
   return minutes / (paceZones()[zone].sec / 60);
 }
 
+/** Cool-down km after the main set — keep in sync with workout-export coolDownMeters. */
+function coolDownKm(totalKm, usedKm) {
+  const left = Math.round(((Number(totalKm) || 0) - (Number(usedKm) || 0)) * 100) / 100;
+  // Always keep a cool-down on structured sessions. Timed reps sized from the
+  // athlete's paces can consume the whole planned km (especially slower athletes),
+  // which used to drop the cool-down from the graph/estimate while the watch
+  // export still appended ~1.5 km.
+  if (left >= 0.3) return left;
+  return 1.5;
+}
+
 function finishSegments(raw, totalKm) {
   const segments = raw.map((s) => {
     const km = s.km != null ? s.km : minutesToKm(s.minutes, s.zone);
@@ -660,10 +671,10 @@ function finishSegments(raw, totalKm) {
     if (s.minutes != null && Number(s.minutes) > 0) out.minutes = Number(s.minutes);
     return out;
   }).filter((s) => s.km > 0);
-  if (totalKm) {
+  if (totalKm != null && Number(totalKm) > 0) {
     const used = segments.reduce((sum, s) => sum + s.km, 0);
-    const left = Math.round((totalKm - used) * 100) / 100;
-    if (left >= 0.3) segments.push({ name: "Cool-down", km: left, zone: "easy" });
+    const cool = coolDownKm(totalKm, used);
+    if (cool > 0) segments.push({ name: "Cool-down", km: cool, zone: "easy" });
   }
   return segments;
 }

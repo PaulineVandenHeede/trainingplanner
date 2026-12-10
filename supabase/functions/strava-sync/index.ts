@@ -974,6 +974,8 @@ async function mapStravaToRow(
   const avgPower = src.average_watts ?? summary.average_watts;
   const cadence = src.average_cadence ?? summary.average_cadence;
   const workoutType = src.workout_type ?? summary.workout_type;
+  const commuteRaw = src.commute ?? summary.commute;
+  const trainerRaw = src.trainer ?? summary.trainer;
 
   const distDisplay = distance == null
     ? ""
@@ -1000,6 +1002,14 @@ async function mapStravaToRow(
     typeFamily: resolved.family,
   };
   if (workoutType != null && workoutType !== "") raw.stravaWorkoutType = workoutType;
+  if (typeof commuteRaw === "boolean") {
+    raw.commute = commuteRaw;
+    raw.stravaCommute = commuteRaw;
+  }
+  if (typeof trainerRaw === "boolean") {
+    raw.trainer = trainerRaw;
+    raw.stravaTrainer = trainerRaw;
+  }
   const splits = extractStravaSplits(detail, cat);
   if (splits.length) raw.splits = splits;
 
