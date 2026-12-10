@@ -205,6 +205,7 @@ function renderAuthLoading() {
   document.getElementById("day-dialog")?.close();
   const app = document.getElementById("app");
   if (app) app.innerHTML = `<p class="muted auth-loading">${tt("common.loading")}</p>`;
+  if (typeof syncCoachChatUi === "function") syncCoachChatUi();
 }
 
 function renderLogin(message = "", options = {}) {
@@ -231,9 +232,9 @@ function renderLogin(message = "", options = {}) {
         <button class="auth-tab" type="button" data-auth-mode="signup">${tt("auth.signUp")}</button>
       </div>
       <form class="auth-form" data-mode="signin" novalidate>
-        <label class="email-row">${tt("auth.email")}<input type="email" name="email" required autocomplete="email" /></label>
-        <label class="password-row">${tt("auth.password")}<input type="password" name="password" required autocomplete="current-password" aria-describedby="password-rules" /></label>
-        <label class="confirm-row" hidden>${tt("auth.confirmPassword")}<input type="password" name="confirm" autocomplete="new-password" /></label>
+        <label class="email-row">${tt("auth.email")}<input type="email" name="email" required autocomplete="email" tabindex="1" /></label>
+        <label class="password-row">${tt("auth.password")}<input type="password" name="password" required autocomplete="current-password" aria-describedby="password-rules" tabindex="2" /></label>
+        <label class="confirm-row" hidden>${tt("auth.confirmPassword")}<input type="password" name="confirm" autocomplete="new-password" tabindex="-1" disabled /></label>
         ${passwordRulesHtml()}
         <p class="form-error" role="alert"></p>
         <p class="form-note" role="status"></p>
@@ -257,6 +258,7 @@ function renderLogin(message = "", options = {}) {
     form.dataset.awaitConfirm = "1";
     startConfirmResendCooldown(form);
   }
+  if (typeof syncCoachChatUi === "function") syncCoachChatUi();
 }
 
 function renderPasswordReset(email = "", message = "") {
@@ -303,6 +305,7 @@ function renderPasswordReset(email = "", message = "") {
     if (message) form.querySelector(".form-error").textContent = message;
     paintPasswordRules(form);
   }
+  if (typeof syncCoachChatUi === "function") syncCoachChatUi();
 }
 
 function setAuthMode(mode) {
@@ -312,7 +315,15 @@ function setAuthMode(mode) {
   const signup = mode === "signup";
   const forgot = mode === "forgot";
   form.querySelector(".confirm-row").hidden = !signup;
+  const confirmInput = form.confirm;
+  if (confirmInput) {
+    confirmInput.disabled = !signup;
+    confirmInput.tabIndex = signup ? 3 : -1;
+    if (!signup) confirmInput.value = "";
+  }
   form.querySelector(".password-row").hidden = forgot;
+  if (form.password) form.password.tabIndex = forgot ? -1 : 2;
+  if (form.email) form.email.tabIndex = 1;
   form.querySelector(".password-rules").hidden = !signup;
   form.querySelector(".forgot-row").hidden = mode !== "signin";
   form.querySelector(".back-row").hidden = !forgot;
@@ -441,12 +452,25 @@ async function enterApp(session) {
   enterAppUserId = uid;
   enterAppInFlight = (async () => {
     const stillCurrent = () => gen === enterAppGen && window.CURRENT_USER_ID === uid;
+    if (typeof window.restorePlanDayAccessors === "function") window.restorePlanDayAccessors();
     const hasSetupUi = !!document.querySelector(".setup-form, .setup-connect-step, .setup-creating");
     // Keep a centered loading screen instead of leaving the sign-in card
     // uncentered after logged-out layout is cleared.
     if (!hasSetupUi) renderAuthLoading();
     window.CURRENT_USER_ID = uid;
     await loadProfile(uid);
+    if (!stillCurrent()) return;
+    // Signing in during a pending deletion cancels it (30-day grace period).
+    try {
+      const { data: cancelData } = await sb.functions.invoke("account-deletion", {
+        body: { action: "cancel_if_pending" },
+      });
+      if (cancelData?.cancelled && typeof window.toast === "function") {
+        window.toast(tt("settings.deleteCancelled"));
+      }
+    } catch {
+      // Non-fatal: app still loads if the cancel call fails.
+    }
     if (!stillCurrent()) return;
     showUser(session.user);
     try {
@@ -460,10 +484,22 @@ async function enterApp(session) {
       // account must not skip the DB load or reopen onboarding for someone who already has a plan.
       const ready = typeof window.ensurePlan === "function" ? await window.ensurePlan(session.user) : true;
       if (!stillCurrent()) return;
-      const liveRoute = location.pathname.replace(/^\/+|\/+$/g, "").split("/")[0] || "";
+      let liveRoute = location.pathname.replace(/^\/+|\/+$/g, "").split("/")[0] || "";
+      // After logout the URL may still be "/" — send no-plan / returning users to /home.
+      if (!liveRoute || liveRoute === "index.html") {
+        history.replaceState(null, "", "/home" + location.search);
+        liveRoute = "home";
+      }
       if (liveRoute === "create-plan") {
-        const hasForm = document.querySelector(".setup-form[data-create-only='1']");
-        if (!hasForm && typeof window.renderCreatePlan === "function") window.renderCreatePlan();
+        // ensurePlan already loaded any active plan; open the create dialog over Home.
+        const hasCreateUi = typeof window.hasCreatePlanUi === "function"
+          ? window.hasCreatePlanUi()
+          : !!document.querySelector(".setup-form[data-create-only='1'], .setup-creating, #create-plan-dialog[open]");
+        if (!hasCreateUi && typeof window.renderCreatePlan === "function") window.renderCreatePlan();
+        // Still boot so activities/events load under the dialog (bootApp keeps an open dialog).
+        if (ready && typeof window.bootApp === "function") {
+          try { await window.bootApp(); } catch { /* dialog already open */ }
+        }
         return;
       }
       if (document.body.classList.contains("onboarding")
@@ -555,10 +591,18 @@ document.addEventListener("click", (e) => {
       window.CURRENT_USER_EMAIL = "";
       if (typeof window.clearPlanRow === "function") window.clearPlanRow();
       else window.CURRENT_PLAN = null;
+      const pathBase = location.pathname.replace(/^\/+|\/+$/g, "").split("/")[0] || "";
+      if (pathBase && pathBase !== "index.html") {
+        history.replaceState(null, "", "/" + (location.search || ""));
+      }
     }
     window.IS_ADMIN = false;
+    window.ADMIN_MFA_REQUIRED = false;
+    window.ADMIN_MFA_OK = true;
     document.querySelectorAll("[data-admin-only]").forEach((node) => { node.hidden = true; });
     pendingRecovery = false;
+    // Show auth immediately — don't wait for SIGNED_OUT (avoids /profile + sign-in flash).
+    renderLogin();
     sb.auth.signOut();
   }
 });
@@ -569,6 +613,19 @@ document.addEventListener("input", (e) => {
   if (!["password", "confirm", "email"].includes(e.target.name)) return;
   paintPasswordRules(form);
   form.querySelector(".form-error").textContent = "";
+});
+
+// Enter in email/password always submits (some browsers skip submit with novalidate + extra buttons).
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "Enter") return;
+  const input = e.target.closest?.(".auth-form input");
+  if (!input || input.disabled) return;
+  const form = input.form || input.closest(".auth-form");
+  if (!form || form.dataset.mode === "recovery" && input.name === "confirm") return;
+  if (!["email", "password", "confirm"].includes(input.name)) return;
+  e.preventDefault();
+  if (typeof form.requestSubmit === "function") form.requestSubmit();
+  else form.dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
 });
 
 document.addEventListener("submit", async (e) => {

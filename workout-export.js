@@ -1,16 +1,30 @@
 // Structured workout export for Garmin (.fit) and Apple Watch (.workout).
-// Builds interval/rep workouts from the same quality labels sessionProfile understands.
+// Builds interval/rep workouts from the same quality labels sessionProfile understands,
+// and simple distance/time goals for easy, long, swim, bike, walk, ski, and similar sessions.
 // Garmin Training API push can plug in later once a Connect Developer Program app exists.
 // Apple uses vendored @bibixx/workoutkit (window.AppleWorkoutKit) for the .workout binary.
 
 (function () {
-  const SPORT_RUNNING = 1;
+  const FIT_SPORT = {
+    running: 1,
+    cycling: 2,
+    swimming: 5,
+    walking: 11,
+    crossCountrySkiing: 43,
+    strength: 44, // training
+  };
+
   const FILE_WORKOUT = 5;
   const MANUFACTURER_DEVELOPMENT = 255;
 
   const DURATION = { time: 0, distance: 1, open: 5, repeatUntilStepsCmplt: 6 };
   const TARGET = { speed: 0, open: 2 };
   const INTENSITY = { active: 0, rest: 1, warmup: 2, cooldown: 3, recovery: 4, interval: 5 };
+
+  const EXPORTABLE_KINDS = new Set([
+    "run", "quality", "long", "walk", "walkrun", "walkswim",
+    "swim", "bike", "ebike", "ski", "brick", "race", "event", "strength",
+  ]);
 
   function zoneBand(zone) {
     const key = zone === "cruise" ? "steady" : zone === "stride" ? "interval" : zone;
@@ -94,16 +108,237 @@
   }
 
   function coolDownMeters(totalKm, usedKm) {
+    // Mirror coach.js coolDownKm: at least 1.5 km, or leftover when the budget has more room.
+    if (typeof coolDownKm === "function") {
+      return Math.round(coolDownKm(totalKm, usedKm) * 1000);
+    }
     const left = Math.round(((Number(totalKm) || 0) - usedKm) * 1000);
-    if (left >= 300) return left;
-    return 1500;
+    return Math.max(1500, left);
+  }
+
+  function parseLabelHoursLocal(label) {
+    const text = String(label || "");
+    if (!text) return 0;
+    let total = 0;
+    const hourChunks = text.matchAll(/(\d+(?:\.\d+)?)\s*[–-]\s*(\d+(?:\.\d+)?)\s*h\b|\b(\d+(?:\.\d+)?)\s*h\b/gi);
+    for (const m of hourChunks) {
+      if (m[1] != null && m[2] != null) total += (Number(m[1]) + Number(m[2])) / 2;
+      else if (m[3] != null) total += Number(m[3]);
+    }
+    if (total > 0) return total;
+    const setMatch = text.match(/(\d+)\s*[×x]\s*(\d+)\s*[–-]\s*(\d+)\s*'?/i)
+      || text.match(/(\d+)\s*[×x]\s*(\d+)\s*'/i);
+    if (setMatch) {
+      const count = Number(setMatch[1]);
+      const mid = setMatch[3] != null
+        ? (Number(setMatch[2]) + Number(setMatch[3])) / 2
+        : Number(setMatch[2]);
+      if (count > 0 && mid > 0) return (count * mid) / 60;
+    }
+    const minuteChunks = [...text.matchAll(/(\d+)\s*[–-]\s*(\d+)\s*'|(\d+)\s*'/g)];
+    if (minuteChunks.length) {
+      for (const m of minuteChunks) {
+        if (m[1] != null && m[2] != null) total += (Number(m[1]) + Number(m[2])) / 2;
+        else if (m[3] != null) total += Number(m[3]);
+      }
+      if (total > 0) return total / 60;
+    }
+    const minWord = text.match(/(\d+)\s*[–-]\s*(\d+)\s*min(?:ute)?s?\b|\b(\d+)\s*min(?:ute)?s?\b/i);
+    if (minWord) {
+      if (minWord[1] != null && minWord[2] != null) {
+        return ((Number(minWord[1]) + Number(minWord[2])) / 2) / 60;
+      }
+      return Number(minWord[3]) / 60;
+    }
+    return 0;
+  }
+
+  function parseLabelKm(label) {
+    const text = String(label || "");
+    const km = text.match(/(\d+(?:\.\d+)?)\s*km\b/i);
+    if (km) return Number(km[1]);
+    const meters = text.match(/(\d+)\s*m\b/i);
+    if (meters && Number(meters[1]) >= 100) return Number(meters[1]) / 1000;
+    return 0;
+  }
+
+  function resolveExportSport(kind, label) {
+    const k = String(kind || "").toLowerCase();
+    const l = String(label || "").toLowerCase();
+    const trimmed = String(label || "").trim();
+    if (k === "strength" || /^strength$/i.test(trimmed) || /^strength\b/i.test(trimmed) && !/run|swim|bike|ride|walk|ski/i.test(l)) {
+      return "strength";
+    }
+    if (k === "swim" || k === "walkswim") return "swimming";
+    if (k === "bike" || k === "ebike" || k === "brick") return "cycling";
+    if (k === "ski") return "crossCountrySkiing";
+    if (k === "walk") return "walking";
+    if (k === "walkrun" || k === "quality" || k === "long" || k === "run") return "running";
+    if (/swim/.test(l) && !/run|bike|ride|walk|jog/.test(l)) return "swimming";
+    if (/\b(bike|ride|spin|cycle|cycling)\b/.test(l)) return "cycling";
+    if (/\bwalk\b/.test(l) && !/run|jog/.test(l)) return "walking";
+    if (/\bski\b/.test(l)) return "crossCountrySkiing";
+    if (/\bstrength\b/.test(l) && !/run|swim|bike|ride|walk|ski|jog/.test(l)) return "strength";
+    return "running";
+  }
+
+  function appleActivityFor(sport) {
+    if (sport === "swimming") return "swimming";
+    if (sport === "cycling") return "cycling";
+    if (sport === "walking") return "walking";
+    if (sport === "crossCountrySkiing") return "crossCountrySkiing";
+    if (sport === "strength") return "traditionalStrengthTraining";
+    return "running";
+  }
+
+  function fitSportFor(sport) {
+    return FIT_SPORT[sport] ?? FIT_SPORT.running;
+  }
+
+  function workoutDisplayName(kind, label, sport) {
+    const raw = String(label || "").replace(/^run\s*~?\s*[\d.]+\s*·\s*/i, "").trim();
+    if (raw) return raw.slice(0, 90);
+    const fallback = {
+      swimming: "Swim",
+      cycling: "Ride",
+      walking: "Walk",
+      crossCountrySkiing: "Ski",
+      strength: "Strength",
+      running: kind === "long" ? "Long run" : kind === "quality" ? "Quality session" : "Run",
+    };
+    return fallback[sport] || "Workout";
+  }
+
+  function defaultHoursForSport(sport, kind) {
+    if (sport === "swimming") return 0.75;
+    if (sport === "cycling") return kind === "brick" || /long|key/i.test(String(kind || "")) ? 2 : 1;
+    if (sport === "walking") return 0.75;
+    if (sport === "crossCountrySkiing") return 1;
+    if (sport === "strength") return 0.5;
+    return 0.75;
+  }
+
+  function simpleGoal(sport, kind, label, km, hours) {
+    const fromHours = Number(hours) > 0 ? Number(hours) : parseLabelHoursLocal(label);
+    const fromKm = Number(km) > 0 ? Number(km) : parseLabelKm(label);
+    const name = workoutDisplayName(kind, label, sport);
+
+    // Distance-first for run / walk / swim when we know how far.
+    if ((sport === "running" || sport === "walking") && fromKm > 0) {
+      return {
+        mode: "simple",
+        sport,
+        appleActivity: appleActivityFor(sport),
+        fitSport: fitSportFor(sport),
+        name,
+        kind,
+        label,
+        km: fromKm,
+        goalType: "distance",
+        goalMeters: Math.round(fromKm * 1000),
+      };
+    }
+    if (sport === "swimming" && fromKm > 0) {
+      return {
+        mode: "simple",
+        sport,
+        appleActivity: "swimming",
+        fitSport: FIT_SPORT.swimming,
+        name,
+        kind,
+        label,
+        km: fromKm,
+        goalType: "distance",
+        goalMeters: Math.round(fromKm * 1000),
+        swimmingLocation: /open\s*water|ow\b/i.test(String(label || "")) ? "openWater" : "pool",
+      };
+    }
+    if (sport === "cycling" && fromKm > 0 && !(fromHours > 0)) {
+      return {
+        mode: "simple",
+        sport,
+        appleActivity: "cycling",
+        fitSport: FIT_SPORT.cycling,
+        name,
+        kind,
+        label,
+        km: fromKm,
+        goalType: "distance",
+        goalMeters: Math.round(fromKm * 1000),
+      };
+    }
+
+    const hrs = fromHours > 0 ? fromHours : defaultHoursForSport(sport, kind);
+    const seconds = Math.max(60, Math.round(hrs * 3600));
+    return {
+      mode: "simple",
+      sport,
+      appleActivity: appleActivityFor(sport),
+      fitSport: fitSportFor(sport),
+      name,
+      kind,
+      label,
+      km: fromKm || null,
+      goalType: "time",
+      goalSeconds: seconds,
+      swimmingLocation: sport === "swimming"
+        ? (/open\s*water|ow\b/i.test(String(label || "")) ? "openWater" : "pool")
+        : undefined,
+    };
+  }
+
+  function buildWalkRunWorkout(kind, label, km) {
+    const l = String(label || "");
+    const warm = Number((l.match(/warm-up walk\s+([\d.]+)/i) || [])[1] || 5);
+    const cool = Number((l.match(/cool-down walk\s+([\d.]+)/i) || [])[1] || 5);
+    const cont = l.match(/continuous jog\s+([\d.]+)/i);
+    const name = workoutDisplayName(kind, label, "running");
+    if (!cont) {
+      const bout = l.match(/jog\s+([\d.]+)'\s*\/\s*walk\s+([\d.]+)'\s*[×x]\s*(\d+)/i);
+      const jogMin = Number(bout?.[1] || 1);
+      const walkMin = Number(bout?.[2] || 2);
+      const reps = Number(bout?.[3] || 6);
+      return {
+        mode: "structured",
+        sport: "running",
+        appleActivity: "running",
+        fitSport: FIT_SPORT.running,
+        name,
+        kind,
+        label,
+        km: Number(km) || null,
+        warmup: timeStep(warm * 60, "easy", "warmup"),
+        block: {
+          iterations: reps,
+          steps: [
+            timeStep(jogMin * 60, "easy", "work"),
+            ...(walkMin > 0 ? [timeStep(walkMin * 60, "easy", "recovery")] : []),
+          ],
+        },
+        cooldown: timeStep(cool * 60, "easy", "cooldown"),
+      };
+    }
+    // Continuous jog: express as simple time goal when no reps.
+    const totalMin = warm + (Number(cont[1]) || 20) + cool;
+    return {
+      mode: "simple",
+      sport: "running",
+      appleActivity: "running",
+      fitSport: FIT_SPORT.running,
+      name,
+      kind,
+      label,
+      km: Number(km) || null,
+      goalType: "time",
+      goalSeconds: Math.round(totalMin * 60),
+    };
   }
 
   /**
-   * Structured workout with real repeat blocks (not expanded segments).
+   * Structured quality run with real repeat blocks (not expanded segments).
    * Returns null when the session is not a good FIT workout candidate.
    */
-  function buildStructuredWorkout(kind, label, km) {
+  function buildQualityRunWorkout(kind, label, km) {
     const l = String(label || "").toLowerCase();
     const total = Number(km) || 0;
     const exportable =
@@ -113,7 +348,7 @@
       || /interval|vo\s*?2|vo₂|400m|800m|1000m/i.test(l);
     if (!exportable) return null;
 
-    const name = String(label || "Quality session").replace(/^run\s*~?\s*[\d.]+\s*·\s*/i, "").trim() || "Quality session";
+    const name = workoutDisplayName(kind, label, "running");
     const warmup = distStep(2200, "easy", "warmup");
     let block = null;
     let usedKm = 2.2;
@@ -184,7 +419,10 @@
 
     const cooldownM = coolDownMeters(total || usedKm + 1.5, usedKm);
     return {
+      mode: "structured",
       sport: "running",
+      appleActivity: "running",
+      fitSport: FIT_SPORT.running,
       name: name.slice(0, 90),
       kind,
       label,
@@ -195,7 +433,74 @@
     };
   }
 
+  function buildExportWorkout(planOrKind, maybeLabel, maybeKm, maybeHours) {
+    const plan = planOrKind && typeof planOrKind === "object"
+      ? planOrKind
+      : { kind: planOrKind, label: maybeLabel, km: maybeKm, hours: maybeHours };
+    const kind = String(plan?.kind || "");
+    const label = plan?.label || "";
+    const km = plan?.km;
+    const hours = plan?.hours;
+    const l = String(label).toLowerCase();
+
+    if (!kind && !label) return null;
+    if (kind === "rest" || kind === "busy") return null;
+    if (kind && !EXPORTABLE_KINDS.has(kind) && !/^strength$/i.test(String(label).trim())) return null;
+
+    // Quality / interval runs keep structured repeats + pace targets.
+    if (kind === "quality" || kind === "run" || kind === "long" || !kind) {
+      const quality = buildQualityRunWorkout(kind || "quality", label, km);
+      if (quality) return quality;
+    }
+
+    if (kind === "walkrun" || /warm-up walk|jog\s+[\d.]+'\s*\/\s*walk|continuous jog/i.test(l)) {
+      return buildWalkRunWorkout(kind || "walkrun", label, km);
+    }
+
+    const sport = resolveExportSport(kind, label);
+    // Easy / long / swim / bike / walk / ski / race / brick / strength → simple goal.
+    if (
+      sport !== "running"
+      || kind === "run"
+      || kind === "long"
+      || kind === "race"
+      || kind === "event"
+      || kind === "walk"
+      || /easy|long|strides|mp|aerobic|recovery/i.test(l)
+    ) {
+      return simpleGoal(sport, kind, label, km, hours);
+    }
+
+    return simpleGoal(sport, kind, label, km, hours);
+  }
+
+  // Back-compat for callers / debugging.
+  function buildStructuredWorkout(kind, label, km, hours) {
+    return buildExportWorkout(kind, label, km, hours);
+  }
+
   function flattenToFitSteps(workout) {
+    if (workout.mode === "simple") {
+      const step = workout.goalType === "distance"
+        ? {
+            name: workout.name,
+            durationType: DURATION.distance,
+            durationValue: Math.max(1, Math.round((workout.goalMeters || 0) * 100)),
+            intensity: INTENSITY.active,
+            targetType: TARGET.open,
+            targetValue: 0,
+          }
+        : {
+            name: workout.name,
+            durationType: DURATION.time,
+            durationValue: Math.max(1, Math.round((workout.goalSeconds || 0) * 1000)),
+            intensity: INTENSITY.active,
+            targetType: TARGET.open,
+            targetValue: 0,
+          };
+      return [{ ...step, messageIndex: 0 }];
+    }
+
     const steps = [];
     const push = (step) => {
       steps.push({ ...step, messageIndex: steps.length });
@@ -272,6 +577,7 @@
     const steps = flattenToFitSteps(workout);
     const created = fitTimestamp();
     const parts = [];
+    const sportEnum = workout.fitSport ?? FIT_SPORT.running;
 
     // file_id definition + data (local 0)
     parts.push(defLocal(0, 0, [
@@ -297,7 +603,7 @@
       { num: 8, size: 48, baseType: 7 },  // wkt_name string
     ]));
     parts.push(dataLocal(1, [
-      SPORT_RUNNING,
+      sportEnum,
       ...u16(steps.length),
       ...nameBytes,
     ]));
@@ -399,7 +705,7 @@
 
   async function downloadGarminWorkout(plan) {
     if (!plan) return { ok: false, reason: "no-plan" };
-    const workout = buildStructuredWorkout(plan.kind, plan.label, plan.km);
+    const workout = buildExportWorkout(plan);
     if (!workout) return { ok: false, reason: "unsupported" };
     const bytes = encodeGarminWorkoutFit(workout);
     const transfer = await downloadBytes(bytes, `${slugName(workout.name)}.fit`);
@@ -409,7 +715,7 @@
 
   function canExportGarminWorkout(plan) {
     if (!plan) return false;
-    return !!buildStructuredWorkout(plan.kind, plan.label, plan.km);
+    return !!buildExportWorkout(plan);
   }
 
   // Placeholder for official Training API once enrolled:
@@ -457,33 +763,58 @@
     return String(raw).toUpperCase();
   }
 
+  function appleLocationFor(workout) {
+    if (workout.appleActivity === "swimming") return "indoor";
+    if (workout.appleActivity === "traditionalStrengthTraining") return "indoor";
+    return "outdoor";
+  }
+
   function encodeAppleWorkoutFile(workout) {
     const kit = appleKit();
     if (!kit?.WorkoutPlan || !kit.encode) {
       throw new Error("Apple workout library not loaded");
     }
     const plan = new kit.WorkoutPlan({ referenceId: appleReferenceId() });
+    const activity = workout.appleActivity || "running";
+    const location = appleLocationFor(workout);
+
+    if (workout.mode === "simple") {
+      const goal = workout.goalType === "distance"
+        ? new kit.DistanceGoal(new kit.Distance(Math.max(1, workout.goalMeters || 0), "meters"))
+        : new kit.TimeGoal(new kit.Duration(Math.max(1, workout.goalSeconds || 0), "seconds"));
+      const goalInit = {
+        activity,
+        location,
+        goal,
+      };
+      if (activity === "swimming") {
+        goalInit.swimmingLocation = workout.swimmingLocation || "pool";
+      }
+      plan.asGoal(goalInit);
+      return kit.encode(plan);
+    }
+
     const custom = plan.asCustom({
-      activity: "running",
-      location: "outdoor",
+      activity,
+      location,
       displayName: workout.name,
     });
     custom.warmup = new kit.Step(
       appleGoalFromStep(workout.warmup, kit),
       workout.warmup.name || "Warm-up",
-      applePaceAlert(workout.warmup.zone || "easy")
+      activity === "running" ? applePaceAlert(workout.warmup.zone || "easy") : undefined
     );
     const block = custom.addBlock(workout.block.iterations);
     workout.block.steps.forEach((step) => {
       const role = step.intensity === INTENSITY.recovery || step.zone === "easy" ? "recovery" : "work";
       // Work gets pace alert; recovery is open ("Jog or walk") with no pace.
-      const alert = role === "work" ? applePaceAlert(step.zone) : undefined;
+      const alert = role === "work" && activity === "running" ? applePaceAlert(step.zone) : undefined;
       block.addStep(role, appleGoalFromStep(step, kit), step.name || undefined, alert);
     });
     custom.cooldown = new kit.Step(
       appleGoalFromStep(workout.cooldown, kit),
       workout.cooldown.name || "Cool-down",
-      applePaceAlert(workout.cooldown.zone || "easy")
+      activity === "running" ? applePaceAlert(workout.cooldown.zone || "easy") : undefined
     );
     return kit.encode(plan);
   }
@@ -491,7 +822,7 @@
   async function downloadAppleWorkout(plan) {
     if (!plan) return { ok: false, reason: "no-plan" };
     if (!appleKit()?.encode) return { ok: false, reason: "no-library" };
-    const workout = buildStructuredWorkout(plan.kind, plan.label, plan.km);
+    const workout = buildExportWorkout(plan);
     if (!workout) return { ok: false, reason: "unsupported" };
     const bytes = encodeAppleWorkoutFile(workout);
     const transfer = await downloadBytes(bytes, `${slugName(workout.name)}.workout`);
@@ -501,10 +832,11 @@
 
   function canExportAppleWorkout(plan) {
     if (!plan || !appleKit()?.encode) return false;
-    return !!buildStructuredWorkout(plan.kind, plan.label, plan.km);
+    return !!buildExportWorkout(plan);
   }
 
   window.buildStructuredWorkout = buildStructuredWorkout;
+  window.buildExportWorkout = buildExportWorkout;
   window.encodeGarminWorkoutFit = encodeGarminWorkoutFit;
   window.downloadGarminWorkout = downloadGarminWorkout;
   window.canExportGarminWorkout = canExportGarminWorkout;

@@ -1,6 +1,7 @@
 // Progress stats, charts, race prediction, and /progress page (extracted from app.js).
 function fmtSportDist(cat, dist) {
   const n = Number(dist) || 0;
+  if (cat === "strength" || cat === "other") return "";
   if (cat === "swim") {
     return n >= 1000 ? fmtDistWithUnit(n / 1000, 1) : `${Math.round(n)} m`;
   }
@@ -11,19 +12,31 @@ function yearActs(acts, year) {
   return (acts || []).filter((a) => a.date && a.date.startsWith(String(year)));
 }
 
-const YEAR_SPORTS = ["run", "swim", "bike", "ebike", "walk", "ski"];
+function YEAR_SPORTS_LIST(acts) {
+  if (typeof window.activityYearSports === "function") return window.activityYearSports(acts);
+  return ["run", "swim", "bike", "ebike", "walk", "ski", "strength", "water", "other"];
+}
+/** @deprecated Prefer YEAR_SPORTS_LIST(ACTS) — kept as a getter-like array for older call sites. */
+let YEAR_SPORTS = ["run", "swim", "bike", "ebike", "walk", "ski", "strength", "water", "other"];
+
+function syncYearSports(acts) {
+  YEAR_SPORTS = YEAR_SPORTS_LIST(acts || (typeof ACTS !== "undefined" ? ACTS : []));
+  return YEAR_SPORTS;
+}
 
 function yearSportStats(acts, year) {
+  const sports = syncYearSports(acts);
   const rows = yearActs(acts, year);
-  const totals = Object.fromEntries(YEAR_SPORTS.map((cat) => [cat, { dist: 0, count: 0 }]));
+  const totals = Object.fromEntries(sports.map((cat) => [cat, { dist: 0, count: 0 }]));
   rows.forEach((a) => {
-    if (!totals[a.cat]) return;
+    if (!totals[a.cat]) totals[a.cat] = { dist: 0, count: 0 };
     totals[a.cat].dist += a.dist || 0;
     totals[a.cat].count += 1;
   });
   return { year, rows, totals, count: rows.length };
 }
 function YEAR_SPORT_LABEL(cat) {
+  if (typeof window.activityFamilyLabel === "function") return window.activityFamilyLabel(cat);
   const key = `sport.${cat}`;
   const value = tt(key);
   return value === key ? String(cat || "") : value;
@@ -33,14 +46,15 @@ const PROFILE_PANELS = new Set(["plan", "year", "streak"]);
 
 function selectedYearSport() {
   const sport = routeExtra();
-  return YEAR_SPORTS.includes(sport) ? sport : "run";
+  const sports = syncYearSports();
+  return sports.includes(sport) ? sport : "run";
 }
 
 /** Hub | plan | year | streak — sports route into the year panel. */
 function profilePanel() {
   const extra = typeof routeExtra === "function" ? routeExtra() : "";
   if (PROFILE_PANELS.has(extra)) return extra;
-  if (YEAR_SPORTS.includes(extra)) return "year";
+  if (syncYearSports().includes(extra)) return "year";
   return "hub";
 }
 
@@ -71,12 +85,24 @@ function chartDist(cat, dist) {
 }
 
 function activityVolume(rows, filter) {
+  const list = rows || [];
+  const durationOnly = filter === "strength" || filter === "other"
+    || (list.length && list.every((a) => a.metrics === "duration" || a.cat === "strength" || a.cat === "other"));
+  if (durationOnly) {
+    const sec = list.reduce((s, a) => s + (typeof durationSec === "function" ? durationSec(a.time) : 0), 0);
+    if (sec > 0) {
+      const h = Math.floor(sec / 3600);
+      const m = Math.round((sec % 3600) / 60);
+      return { value: h ? `${h}h ${m}m` : `${m}m`, unit: "" };
+    }
+    return { value: String(list.length), unit: list.length === 1 ? "session" : "sessions" };
+  }
   if (filter === "swim") {
-    const dist = (rows || []).reduce((s, a) => s + (Number(a.dist) || 0), 0);
+    const dist = list.reduce((s, a) => s + (Number(a.dist) || 0), 0);
     if (dist >= 1000) return { value: fmtDist(dist / 1000, 1), unit: distUnit() };
     return { value: String(Math.round(dist)), unit: "m" };
   }
-  const km = (rows || []).reduce((s, a) => s + chartDist(a.cat, a.dist || 0), 0);
+  const km = list.reduce((s, a) => s + chartDist(a.cat, a.dist || 0), 0);
   return { value: fmtDist(km, 1), unit: distUnit() };
 }
 
@@ -180,6 +206,7 @@ function weekSportStats(acts, start) {
   const from = ymd(start);
   const to = ymd(addDays(start, 6));
   const weekActs = (acts || []).filter((a) => a.date >= from && a.date <= to);
+  syncYearSports(acts);
   const byCat = Object.fromEntries(YEAR_SPORTS.map((cat) => [cat, 0]));
   weekActs.forEach((a) => {
     if (byCat[a.cat] != null) byCat[a.cat] += 1;
@@ -219,14 +246,28 @@ function planProgressStats(acts, now) {
     week.days.forEach((day, i) => {
       const date = addDays(weekStart(week.wk), i);
       const ds = ymd(date);
-      const [kind, label, km] = day;
+      const kind = typeof window.dayKind === "function" ? window.dayKind(day) : (day?.kind || day?.[0]);
+      const label = typeof window.dayLabel === "function" ? window.dayLabel(day) : (day?.label || day?.[1] || "");
+      const km = typeof window.dayKm === "function" ? window.dayKm(day) : (Number(day?.km ?? day?.[2]) || null);
       const wanted = plannedSportCats(kind);
       if (!wanted.length || BUSY[ds]) return;
       if (date > now) return;
       planned += 1;
-      if (km) plannedKm += km;
+      const effKm = typeof planEffectiveKm === "function"
+        ? planEffectiveKm({ kind, label: fmtPlanLabel(label), km })
+        : km;
+      if (effKm) plannedKm += effKm;
       const dayActs = acts.filter((a) => a.date === ds);
-      const plan = { week, i, kind, label: fmtPlanLabel(label), km };
+      const plan = {
+        week,
+        i,
+        kind,
+        label: fmtPlanLabel(label),
+        km,
+        hours: typeof window.dayHours === "function" ? window.dayHours(day) : null,
+        legs: typeof window.dayLegs === "function" ? window.dayLegs(day) : null,
+        day,
+      };
       if (planDayDone(plan, dayActs, acts)) done += 1;
       loggedKm += dayActs.filter((a) => a.cat === "run").reduce((s, a) => s + (a.dist || 0), 0);
     });
@@ -421,13 +462,19 @@ function renderYearStatsDetail(acts, now) {
   const year = now.getFullYear();
   const stats = yearSportStats(acts, year);
   const selected = selectedYearSport();
-  const cards = YEAR_SPORTS.map((cat) => {
-    const row = stats.totals[cat];
+  const cards = syncYearSports(acts).map((cat) => {
+    const row = stats.totals[cat] || { dist: 0, count: 0 };
     const on = cat === selected;
+    const distLabel = row.count
+      ? (fmtSportDist(cat, row.dist) || activityVolume(
+        yearActs(acts, year).filter((a) => a.cat === cat),
+        cat,
+      ).value)
+      : "—";
     return `
       <a class="year-stat k-${cat}${on ? " active" : ""}" href="/profile/${cat}"${on ? ' aria-current="true"' : ""}>
         <span>${YEAR_SPORT_LABEL(cat)}</span>
-        <strong>${row.count ? fmtSportDist(cat, row.dist) : "—"}</strong>
+        <strong>${distLabel}</strong>
         <em>${row.count ? `${row.count} session${row.count === 1 ? "" : "s"}` : "No sessions yet"}</em>
       </a>`;
   }).join("");
@@ -518,7 +565,7 @@ function monthDayActivityVisual(acts, now = new Date()) {
   const counts = Array.from({ length: daysInMonth + 1 }, () => 0);
   (acts || []).forEach((a) => {
     if (!a?.date || !String(a.date).startsWith(prefix)) return;
-    if (a.cat && YEAR_SPORTS.includes(a.cat) === false) return;
+    if (a.cat && syncYearSports().includes(a.cat) === false) return;
     const day = Number(String(a.date).slice(8, 10));
     if (day >= 1 && day <= daysInMonth) counts[day] += 1;
   });
@@ -617,9 +664,130 @@ function renderProfilePanel(acts, now) {
 window.renderProfilePanel = renderProfilePanel;
 window.profilePanel = profilePanel;
 
-function renderChart(acts, now) {
+function planLoadSports(plan = window.CURRENT_PLAN) {
+  const sport = String(plan?.sport || "run").toLowerCase();
+  if (sport === "triathlon") return ["swim", "bike", "run"];
+  if (sport === "duathlon") return ["bike", "run"];
+  if (sport === "aquathlon") return ["swim", "run"];
+  return ["run"];
+}
+
+function weekLoggedHoursBySport(week, acts, sports) {
+  const from = ymd(weekStart(week.wk));
+  const to = ymd(addDays(weekStart(week.wk), 6));
+  const out = Object.fromEntries(sports.map((s) => [s, 0]));
+  (acts || []).forEach((a) => {
+    if (!a.date || a.date < from || a.date > to) return;
+    const cat = a.cat === "ebike" ? "bike" : a.cat;
+    if (!sports.includes(cat)) return;
+    const sec = typeof durationSec === "function" ? durationSec(a.time) : 0;
+    if (sec > 0) out[cat] += sec / 3600;
+  });
+  sports.forEach((s) => { out[s] = Math.round(out[s] * 20) / 20; });
+  return out;
+}
+
+function fmtPlanHours(h) {
+  const n = Number(h) || 0;
+  if (!(n > 0)) return "0h";
+  const rounded = Math.round(n * 10) / 10;
+  return Number.isInteger(rounded) ? `${rounded}h` : `${rounded.toFixed(1)}h`;
+}
+
+function renderMultiSportLoadChart(acts, now) {
+  const sports = planLoadSports();
   const W = 900, H = 220, pad = 28, n = WEEKS.length;
-  const max = Math.max(55, ...WEEKS.map((w) => w.km + 5));
+  const rows = WEEKS.map((w) => {
+    const planned = typeof weekHoursBySport === "function"
+      ? weekHoursBySport(w)
+      : {};
+    const bySport = Object.fromEntries(sports.map((s) => [s, Number(planned[s]) || 0]));
+    const total = sports.reduce((sum, s) => sum + bySport[s], 0);
+    const logged = weekStart(w.wk) <= now ? weekLoggedHoursBySport(w, acts, sports) : null;
+    const loggedTotal = logged
+      ? sports.reduce((sum, s) => sum + (logged[s] || 0), 0)
+      : null;
+    return { w, bySport, total, logged, loggedTotal };
+  });
+  const peak = Math.max(
+    0,
+    ...rows.map((r) => r.total || 0),
+    ...rows.map((r) => r.loggedTotal || 0),
+  );
+  // Scale to the data (Start-to-Run ~5h must not sit under a fixed 6–50 axis).
+  const { max, step } = chartAxis(Math.max(peak * 1.05, peak + (peak < 4 ? 0.5 : 1), peak || 1));
+  const bw = (W - pad * 2) / n;
+  const y = (v) => H - pad - (v / max) * (H - pad * 2);
+  const curWk = weekOf(now);
+  const bars = [];
+  const hovers = [];
+  rows.forEach((row, i) => {
+    const x = pad + i * bw;
+    const s = weekStart(row.w.wk), e = addDays(s, 6);
+    const dates = `${short(s)} – ${short(e)}`;
+    let top = H - pad;
+    const stack = sports.map((sport) => {
+      const val = row.bySport[sport] || 0;
+      if (!(val > 0)) return "";
+      const h = Math.max(2, H - pad - y(val));
+      top -= h;
+      return `<rect class="b-${sport}" x="${x + 3}" y="${top}" width="${bw - 6}" height="${h}" rx="2"></rect>`;
+    }).join("");
+    const tipSide = i < 2 ? " tip-start" : i >= n - 2 ? " tip-end" : "";
+    const sportBits = sports
+      .filter((sport) => row.bySport[sport] > 0)
+      .map((sport) => `${YEAR_SPORT_LABEL(sport)} ${fmtPlanHours(row.bySport[sport])}`)
+      .join(", ");
+    const loggedBit = row.loggedTotal != null ? `, logged ${fmtPlanHours(row.loggedTotal)}` : "";
+    const aria = `Week ${row.w.wk}, ${dates}: ${fmtPlanHours(row.total)} planned (${sportBits || "rest"})${loggedBit}`;
+    bars.push(`
+      <g class="wkbar ${row.w.wk === curWk ? "cur" : ""}">
+        ${stack}
+        ${row.loggedTotal != null ? `<circle class="b-actual" cx="${x + bw / 2}" cy="${y(row.loggedTotal)}" r="4"></circle>` : ""}
+        <text x="${x + bw / 2}" y="${H - 10}" text-anchor="middle">${row.w.wk}</text>
+      </g>`);
+    const tipStats = [
+      `<span>${tt("plan.weekly")} <strong>${esc(fmtPlanHours(row.total))}</strong></span>`,
+      ...sports.filter((sport) => row.bySport[sport] > 0).map((sport) => (
+        `<span>${YEAR_SPORT_LABEL(sport)} <strong>${esc(fmtPlanHours(row.bySport[sport]))}</strong></span>`
+      )),
+      ...(row.loggedTotal != null
+        ? [`<span>${tt("plan.progress")} <strong>${esc(fmtPlanHours(row.loggedTotal))}</strong></span>`]
+        : []),
+    ].join("");
+    hovers.push(`
+      <a class="chart-hover${tipSide}${row.w.wk === curWk ? " cur" : ""}" href="/plan/${row.w.wk}" style="left:${(x / W) * 100}%;width:${(bw / W) * 100}%" aria-label="${esc(aria)}">
+        <span class="chart-tip">
+          <em>${tt("plan.weekN", { week: row.w.wk })}</em>
+          <em class="chart-tip-dates">${esc(dates)}</em>
+          ${tipStats}
+        </span>
+      </a>`);
+  });
+  const ticks = [];
+  for (let v = step; v < max - step * 0.05; v += step) ticks.push(Math.round(v * 10) / 10);
+  const grid = ticks.map((v) => `<line x1="${pad}" x2="${W - pad}" y1="${y(v)}" y2="${y(v)}"></line><text class="axis" x="${pad - 6}" y="${y(v) + 4}" text-anchor="end">${formatChartTick(v)}</text>`).join("");
+  const legend = [
+    ...sports.map((sport) => `<span><i class="lg-${sport}"></i>${YEAR_SPORT_LABEL(sport)}</span>`),
+    `<span><i class="lg-actual"></i>${tt("plan.loggedHours")}</span>`,
+  ].join("");
+  return `<div class="chart-scroll"><div class="chart-inner">
+      <svg class="chart week-vol-chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="Weekly training hours">${grid}${bars.join("")}</svg>
+      <div class="chart-hovers">${hovers.join("")}</div>
+    </div></div>
+    <div class="legend week-vol-legend">${legend}</div>`;
+}
+
+function renderChart(acts, now) {
+  if (typeof isMultiDisciplineSport === "function" && isMultiDisciplineSport(window.CURRENT_PLAN?.sport)) {
+    return renderMultiSportLoadChart(acts, now);
+  }
+  const W = 900, H = 220, pad = 28, n = WEEKS.length;
+  const plannedKm = WEEKS.map((w) => (
+    typeof weekPlannedRunKm === "function" ? weekPlannedRunKm(w) : (Number(w.km) || 0)
+  ));
+  const peakKm = Math.max(0, ...plannedKm);
+  const { max, step } = chartAxis(Math.max(peakKm * 1.05, peakKm + (peakKm < 8 ? 0.5 : 1), peakKm || 1));
   const bw = (W - pad * 2) / n;
   const y = (v) => H - pad - (v / max) * (H - pad * 2);
   const curWk = weekOf(now);
@@ -629,14 +797,15 @@ function renderChart(acts, now) {
     const x = pad + i * bw;
     const s = weekStart(w.wk), e = addDays(s, 6);
     const dates = `${short(s)} – ${short(e)}`;
-    const longKm = Math.min(w.long, w.km);
+    const weekKm = plannedKm[i] || 0;
+    const longKm = Math.min(Number(w.long) || 0, weekKm);
     const actual = s <= now ? weekRunKm(w, acts) : null;
     const progress = actual !== null ? fmtDistWithUnit(actual, 1) : "—";
-    const aria = `Week ${w.wk}, ${dates}: ${fmtDistWithUnit(w.km, 0)}, long ${fmtDistWithUnit(w.long, 0)}, progress ${actual !== null ? fmtDistWithUnit(actual, 1) : "not started"}`;
+    const aria = `Week ${w.wk}, ${dates}: ${fmtDistWithUnit(weekKm, 1)}, long ${fmtDistWithUnit(w.long, 0)}, progress ${actual !== null ? fmtDistWithUnit(actual, 1) : "not started"}`;
     const tipSide = i < 2 ? " tip-start" : i >= n - 2 ? " tip-end" : "";
     bars.push(`
       <g class="wkbar ${w.wk === curWk ? "cur" : ""}">
-        <rect class="b-total p-${w.phase}" x="${x + 3}" y="${y(w.km)}" width="${bw - 6}" height="${H - pad - y(w.km)}" rx="3"></rect>
+        <rect class="b-total p-${w.phase}" x="${x + 3}" y="${y(weekKm)}" width="${bw - 6}" height="${H - pad - y(weekKm)}" rx="3"></rect>
         <rect class="b-long" x="${x + 3}" y="${y(longKm)}" width="${bw - 6}" height="${H - pad - y(longKm)}" rx="3"></rect>
         ${actual !== null ? `<circle class="b-actual" cx="${x + bw / 2}" cy="${y(actual)}" r="4"></circle>` : ""}
         <text x="${x + bw / 2}" y="${H - 10}" text-anchor="middle">${w.wk}</text>
@@ -646,15 +815,15 @@ function renderChart(acts, now) {
         <span class="chart-tip">
           <em>${tt("plan.weekN", { week: w.wk })}</em>
           <em class="chart-tip-dates">${esc(dates)}</em>
-          <span>${tt("plan.weekly")} <strong>${fmtDistWithUnit(w.km, 0)}</strong></span>
+          <span>${tt("plan.weekly")} <strong>${fmtDistWithUnit(weekKm, 1)}</strong></span>
           <span>${tt("plan.long")} <strong>${fmtDistWithUnit(w.long, 0)}</strong></span>
           <span>${tt("plan.progress")} <strong>${esc(progress)}</strong></span>
         </span>
       </a>`);
   });
   const ticks = [];
-  for (let v = 10; v < max; v += 10) ticks.push(v);
-  const grid = ticks.map((v) => `<line x1="${pad}" x2="${W - pad}" y1="${y(v)}" y2="${y(v)}"></line><text class="axis" x="${pad - 6}" y="${y(v) + 4}" text-anchor="end">${v}</text>`).join("");
+  for (let v = step; v < max - step * 0.05; v += step) ticks.push(Math.round(v * 10) / 10);
+  const grid = ticks.map((v) => `<line x1="${pad}" x2="${W - pad}" y1="${y(v)}" y2="${y(v)}"></line><text class="axis" x="${pad - 6}" y="${y(v) + 4}" text-anchor="end">${formatChartTick(v)}</text>`).join("");
   return `<div class="chart-scroll"><div class="chart-inner">
       <svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="Weekly run ${distUnit()}">${grid}${bars.join("")}</svg>
       <div class="chart-hovers">${hovers.join("")}</div>

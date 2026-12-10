@@ -1,25 +1,25 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "jsr:@supabase/supabase-js@2";
-
 /**
  * Admin dashboard API.
  * Security:
  * - JWT required (gateway verify_jwt + getUser)
- * - Hard allowlist of admin user ids (env ADMIN_USER_IDS + hardcoded)
- * - Service role only after allowlist passes
+ * - Admin via app_metadata (role=admin / admin=true) and/or ADMIN_USER_IDS secret
+ * - No hardcoded admin UIDs in git
+ * - Optional ADMIN_REQUIRE_MFA=true for privileged actions (aal2)
+ * - Service role only after admin check passes
  * - Never returns OAuth tokens / API keys
  * - Mutating actions written to admin_audit_log
+ *
+ * Actions include overview/sync_health/users/audit, public event approve/reject,
+ * Strava/Garmin sync triggers, delete_user (Strava deauth + auth.admin.deleteUser),
+ * and view_as_user (read-only snapshot of another user's plan/events/agenda).
  */
 
 const CORS = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
 };
-
-/** Hardcoded owners — env can add more, never remove these. */
-const HARD_ADMIN_IDS = new Set([
-  "d2ca7333-0d4f-4afe-92af-41d40e6158ac",
-]);
 
 const STRAVA_TOKEN = "https://www.strava.com/oauth/token";
 const STRAVA_API = "https://www.strava.com/api/v3";
@@ -37,8 +37,14 @@ function json(body: unknown, status = 200) {
   });
 }
 
-function adminIds(): Set<string> {
-  const out = new Set(HARD_ADMIN_IDS);
+/** Inlined from _shared/admin-auth.ts (deploy ships index.ts only). */
+type AdminAuthUser = {
+  id: string;
+  app_metadata?: Record<string, unknown> | null;
+} | null | undefined;
+
+function envAdminIds(): Set<string> {
+  const out = new Set<string>();
   const extra = Deno.env.get("ADMIN_USER_IDS") || "";
   for (const part of extra.split(",")) {
     const id = part.trim().toLowerCase();
@@ -47,8 +53,59 @@ function adminIds(): Set<string> {
   return out;
 }
 
-function isAdmin(userId: string) {
-  return adminIds().has(String(userId || "").toLowerCase());
+function hasAdminMetadata(user: AdminAuthUser): boolean {
+  const meta = user?.app_metadata || {};
+  if (meta.admin === true || meta.admin === "true" || meta.admin === 1) return true;
+  const role = String(meta.role || "").trim().toLowerCase();
+  return role === "admin";
+}
+
+function isAdminUser(user: AdminAuthUser): boolean {
+  if (!user?.id) return false;
+  if (hasAdminMetadata(user)) return true;
+  return envAdminIds().has(String(user.id).toLowerCase());
+}
+
+function jwtAal(authHeader: string): string {
+  try {
+    const token = String(authHeader || "").replace(/^Bearer\s+/i, "").trim();
+    const part = token.split(".")[1];
+    if (!part) return "aal1";
+    const b64 = part.replace(/-/g, "+").replace(/_/g, "/");
+    const pad = "=".repeat((4 - (b64.length % 4)) % 4);
+    const payload = JSON.parse(atob(b64 + pad)) as { aal?: string };
+    return String(payload.aal || "aal1").toLowerCase();
+  } catch {
+    return "aal1";
+  }
+}
+
+function adminMfaRequired(): boolean {
+  const raw = String(Deno.env.get("ADMIN_REQUIRE_MFA") || "").trim().toLowerCase();
+  return raw === "1" || raw === "true" || raw === "yes";
+}
+
+function assertAdminMfa(authHeader: string): { ok: true } | { ok: false; error: string } {
+  if (!adminMfaRequired()) return { ok: true };
+  if (jwtAal(authHeader) === "aal2") return { ok: true };
+  return {
+    ok: false,
+    error: "Admin MFA required. Enable multi-factor authentication, then sign in again.",
+  };
+}
+
+/** Target-user admin check (env allowlist or their app_metadata via service role). */
+async function isAdminUserId(admin: Sb, userId: string): Promise<boolean> {
+  const id = String(userId || "").trim().toLowerCase();
+  if (!/^[0-9a-f-]{36}$/.test(id)) return false;
+  if (envAdminIds().has(id)) return true;
+  try {
+    const { data, error } = await admin.auth.admin.getUserById(id);
+    if (error || !data?.user) return false;
+    return hasAdminMetadata(data.user);
+  } catch {
+    return false;
+  }
 }
 
 Deno.serve(async (req) => {
@@ -78,6 +135,8 @@ Deno.serve(async (req) => {
     before?: number | null;
     enrichOnly?: boolean;
     today?: string;
+    eventId?: string;
+    eventUserId?: string;
   } = {};
   try {
     body = await req.json();
@@ -88,11 +147,19 @@ Deno.serve(async (req) => {
   const action = body.action || "overview";
 
   // Any signed-in user may ask "am I admin?" — returns a boolean only (no allowlist leak).
+  // MFA is not required here so the UI can still show Admin and prompt to enroll.
   if (action === "session") {
-    return json({ ok: true, admin: isAdmin(user.id) });
+    return json({
+      ok: true,
+      admin: isAdminUser(user),
+      mfaRequired: adminMfaRequired(),
+      mfaOk: !adminMfaRequired() || jwtAal(auth) === "aal2",
+    });
   }
 
-  if (!isAdmin(user.id)) return json({ error: "Forbidden" }, 403);
+  if (!isAdminUser(user)) return json({ error: "Forbidden" }, 403);
+  const mfa = assertAdminMfa(auth);
+  if (!mfa.ok) return json({ error: mfa.error }, 403);
 
   const admin = createClient(supabaseUrl, serviceKey);
   try {
@@ -159,6 +226,59 @@ Deno.serve(async (req) => {
       });
       return json({ ok: true, ...result });
     }
+    if (action === "delete_user") {
+      const targetUserId = String(body.userId || "").trim().toLowerCase();
+      if (!/^[0-9a-f-]{36}$/.test(targetUserId)) {
+        return json({ error: "Valid userId required." }, 400);
+      }
+      const result = await handleDeleteUser(admin, user.id, targetUserId);
+      return json({ ok: true, ...result });
+    }
+    if (action === "public_events") {
+      const data = await handlePublicEvents(admin);
+      return json({ ok: true, ...data });
+    }
+    if (action === "approve_public_event") {
+      const eventId = String(body.eventId || "").trim();
+      const eventUserId = String(body.eventUserId || body.userId || "").trim().toLowerCase();
+      if (!eventId || !/^[0-9a-f-]{36}$/.test(eventUserId)) {
+        return json({ error: "eventId and eventUserId required." }, 400);
+      }
+      const result = await handleApprovePublicEvent(admin, eventUserId, eventId);
+      await audit(admin, user.id, "approve_public_event", eventUserId, {
+        eventId,
+        catalogId: result.catalogId,
+        name: result.name,
+      });
+      return json({ ok: true, ...result });
+    }
+    if (action === "reject_public_event") {
+      const eventId = String(body.eventId || "").trim();
+      const eventUserId = String(body.eventUserId || body.userId || "").trim().toLowerCase();
+      if (!eventId || !/^[0-9a-f-]{36}$/.test(eventUserId)) {
+        return json({ error: "eventId and eventUserId required." }, 400);
+      }
+      const result = await handleRejectPublicEvent(admin, eventUserId, eventId);
+      await audit(admin, user.id, "reject_public_event", eventUserId, {
+        eventId,
+        name: result.name,
+      });
+      return json({ ok: true, ...result });
+    }
+    if (action === "view_as_user") {
+      const targetUserId = String(body.userId || "").trim().toLowerCase();
+      if (!/^[0-9a-f-]{36}$/.test(targetUserId)) {
+        return json({ error: "Valid userId required." }, 400);
+      }
+      const result = await handleViewAsUser(admin, targetUserId);
+      await audit(admin, user.id, "view_as_user", targetUserId, {
+        email: result.user?.email || null,
+        hasPlan: !!result.plan,
+        eventCount: Array.isArray(result.events) ? result.events.length : 0,
+        activityCount: Array.isArray(result.activities) ? result.activities.length : 0,
+      });
+      return json({ ok: true, readOnly: true, ...result });
+    }
     return json({ error: "Unknown action" }, 400);
   } catch (err) {
     const message = err instanceof Error ? err.message : "Admin request failed";
@@ -211,6 +331,77 @@ async function runGarminAdminSync(
     rateLimited: data.rateLimited === true,
     retryAfterSec: data.retryAfterSec != null ? Number(data.retryAfterSec) : null,
     lastSyncStatus: data.lastSyncStatus || null,
+  };
+}
+
+async function deauthorizeStrava(admin: Sb, userId: string) {
+  const { data: conn } = await admin
+    .from("strava_connections")
+    .select("access_token")
+    .eq("user_id", userId)
+    .maybeSingle();
+  if (!conn?.access_token) return false;
+  try {
+    await fetch(`${STRAVA_API.replace("/api/v3", "")}/oauth/deauthorize`, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ access_token: conn.access_token }),
+    });
+    return true;
+  } catch {
+    // Continue with local delete even if Strava deauth fails.
+    return false;
+  }
+}
+
+async function handleDeleteUser(admin: Sb, actorId: string, targetUserId: string) {
+  if (targetUserId === String(actorId || "").toLowerCase()) {
+    throw new Error("You cannot delete your own admin account.");
+  }
+  if (await isAdminUserId(admin, targetUserId)) {
+    throw new Error("Refusing to delete another admin account.");
+  }
+
+  const { data: authUser, error: getErr } = await admin.auth.admin.getUserById(targetUserId);
+  if (getErr || !authUser?.user) {
+    throw new Error(getErr?.message || "User not found.");
+  }
+
+  const { data: strava } = await admin
+    .from("strava_connections")
+    .select("user_id")
+    .eq("user_id", targetUserId)
+    .maybeSingle();
+  const { data: garmin } = await admin
+    .from("garmin_connections")
+    .select("user_id")
+    .eq("user_id", targetUserId)
+    .maybeSingle();
+
+  const stravaDeauthorized = strava ? await deauthorizeStrava(admin, targetUserId) : false;
+
+  try {
+    await admin.auth.admin.signOut(targetUserId, "global");
+  } catch (err) {
+    console.warn("admin delete signOut failed", err);
+  }
+
+  const { error: delErr } = await admin.auth.admin.deleteUser(targetUserId);
+  if (delErr) throw new Error(delErr.message);
+
+  await audit(admin, actorId, "delete_user", targetUserId, {
+    email: authUser.user.email || null,
+    hadStrava: !!strava,
+    hadGarmin: !!garmin,
+    stravaDeauthorized,
+  });
+
+  return {
+    userId: targetUserId,
+    email: authUser.user.email || null,
+    hadStrava: !!strava,
+    hadGarmin: !!garmin,
+    stravaDeauthorized,
   };
 }
 
@@ -390,6 +581,218 @@ async function handleAudit(admin: Sb) {
   return { entries: data || [] };
 }
 
+/** Public agenda submissions awaiting catalog approval (private events excluded). */
+async function handlePublicEvents(admin: Sb) {
+  const { data, error } = await admin
+    .from("events")
+    .select("id,user_id,name,date,end_date,km,location,sport,kind,source_id,event_note,created_at,is_public")
+    .eq("is_public", true)
+    .order("created_at", { ascending: false })
+    .limit(200);
+  if (error) throw new Error(error.message);
+
+  const { data: catalog, error: catErr } = await admin
+    .from("race_catalog")
+    .select("id,name,date,km");
+  if (catErr) throw new Error(catErr.message);
+
+  const catalogKeys = new Set(
+    (catalog || []).map((row) =>
+      `${String(row.name || "").trim().toLowerCase()}|${String(row.date || "").slice(0, 10)}|${Number(row.km).toFixed(1)}`
+    ),
+  );
+  const catalogByKey = new Map(
+    (catalog || []).map((row) => [
+      `${String(row.name || "").trim().toLowerCase()}|${String(row.date || "").slice(0, 10)}|${Number(row.km).toFixed(1)}`,
+      row.id,
+    ]),
+  );
+
+  const emails = await emailMap(admin, (data || []).map((e) => e.user_id));
+  const events = (data || []).map((ev) => {
+    const key = `${String(ev.name || "").trim().toLowerCase()}|${String(ev.date || "").slice(0, 10)}|${Number(ev.km || 0).toFixed(1)}`;
+    const inCatalog = catalogKeys.has(key) || !!ev.source_id;
+    return {
+      id: ev.id,
+      userId: ev.user_id,
+      email: emails.get(ev.user_id) || "",
+      name: ev.name,
+      date: ev.date,
+      endDate: ev.end_date,
+      km: ev.km,
+      location: ev.location || "",
+      sport: ev.sport || "run",
+      kind: ev.kind || "race",
+      sourceId: ev.source_id || catalogByKey.get(key) || null,
+      eventNote: ev.event_note || "",
+      createdAt: ev.created_at,
+      approved: inCatalog,
+    };
+  });
+
+  return {
+    events,
+    pending: events.filter((e) => !e.approved).length,
+    approved: events.filter((e) => e.approved).length,
+  };
+}
+
+async function handleApprovePublicEvent(admin: Sb, eventUserId: string, eventId: string) {
+  const { data: ev, error } = await admin
+    .from("events")
+    .select("*")
+    .eq("user_id", eventUserId)
+    .eq("id", eventId)
+    .maybeSingle();
+  if (error) throw new Error(error.message);
+  if (!ev) throw new Error("Event not found");
+  if (!ev.is_public) throw new Error("Only public events can be approved.");
+
+  const name = String(ev.name || "").trim();
+  const date = String(ev.date || "").slice(0, 10);
+  const km = Number(ev.km);
+  if (!name || !date || !(km > 0)) throw new Error("Event needs name, date, and distance.");
+
+  let catalogId = ev.source_id || null;
+  if (!catalogId) {
+    const { data: existing } = await admin
+      .from("race_catalog")
+      .select("id")
+      .eq("name", name)
+      .eq("date", date)
+      .eq("km", km)
+      .maybeSingle();
+    catalogId = existing?.id || null;
+  }
+  if (!catalogId) {
+    const { data: inserted, error: insErr } = await admin
+      .from("race_catalog")
+      .insert({ name, date, km })
+      .select("id")
+      .single();
+    if (insErr) throw new Error(insErr.message);
+    catalogId = inserted.id;
+  }
+
+  // Link matching public rows to the catalog entry.
+  await admin
+    .from("events")
+    .update({ source_id: catalogId, is_public: true })
+    .eq("is_public", true)
+    .eq("name", name)
+    .eq("date", date)
+    .eq("km", km)
+    .is("source_id", null);
+
+  return { catalogId, name, date, km };
+}
+
+async function handleRejectPublicEvent(admin: Sb, eventUserId: string, eventId: string) {
+  const { data: ev, error } = await admin
+    .from("events")
+    .select("id,name,is_public")
+    .eq("user_id", eventUserId)
+    .eq("id", eventId)
+    .maybeSingle();
+  if (error) throw new Error(error.message);
+  if (!ev) throw new Error("Event not found");
+  const { error: updErr } = await admin
+    .from("events")
+    .update({ is_public: false })
+    .eq("user_id", eventUserId)
+    .eq("id", eventId);
+  if (updErr) throw new Error(updErr.message);
+  return { name: ev.name };
+}
+
+/**
+ * Read-only snapshot for admin "view as user".
+ * Service role only after allowlist — never returns OAuth tokens / API keys.
+ * Does not mint a session for the target user (no real impersonation).
+ */
+async function handleViewAsUser(admin: Sb, targetUserId: string) {
+  const { data: authUser, error: getErr } = await admin.auth.admin.getUserById(targetUserId);
+  if (getErr || !authUser?.user) {
+    throw new Error(getErr?.message || "User not found.");
+  }
+
+  const [
+    { data: profile, error: profileErr },
+    { data: plans, error: plansErr },
+    { data: events, error: eventsErr },
+    { data: busy, error: busyErr },
+    { data: changes, error: changesErr },
+    { data: activities, error: actsErr },
+    { data: weekFeedback, error: wfErr },
+    { data: activityFeedback, error: afErr },
+  ] = await Promise.all([
+    admin.from("profiles")
+      .select("user_id,username,units,language,updated_at")
+      .eq("user_id", targetUserId)
+      .maybeSingle(),
+    admin.from("plans")
+      .select("*")
+      .eq("user_id", targetUserId)
+      .eq("active", true)
+      .order("created_at", { ascending: false })
+      .limit(1),
+    admin.from("events")
+      .select("*")
+      .eq("user_id", targetUserId)
+      .order("date", { ascending: true }),
+    admin.from("busy_days")
+      .select("date,reason,session")
+      .eq("user_id", targetUserId),
+    admin.from("changes")
+      .select("*")
+      .eq("user_id", targetUserId)
+      .order("created_at", { ascending: false })
+      .limit(50),
+    admin.from("activities")
+      .select("activity_type,started_at,title,distance,duration,avg_hr,max_hr,avg_pace,raw")
+      .eq("user_id", targetUserId)
+      .order("started_at", { ascending: false })
+      .limit(400),
+    admin.from("week_feedback")
+      .select("week,text")
+      .eq("user_id", targetUserId),
+    admin.from("activity_feedback")
+      .select("started_at,text")
+      .eq("user_id", targetUserId),
+  ]);
+
+  if (profileErr) throw new Error(profileErr.message);
+  if (plansErr) throw new Error(plansErr.message);
+  if (eventsErr) throw new Error(eventsErr.message);
+  if (busyErr) throw new Error(busyErr.message);
+  if (changesErr) throw new Error(changesErr.message);
+  if (actsErr) throw new Error(actsErr.message);
+  if (wfErr) throw new Error(wfErr.message);
+  if (afErr) throw new Error(afErr.message);
+
+  const plan = Array.isArray(plans) && plans.length ? plans[0] : null;
+
+  return {
+    user: {
+      userId: targetUserId,
+      email: authUser.user.email || null,
+      createdAt: authUser.user.created_at || null,
+      lastSignInAt: authUser.user.last_sign_in_at || null,
+      username: profile?.username || null,
+      language: profile?.language || null,
+      units: profile?.units || null,
+    },
+    profile: profile || null,
+    plan,
+    events: events || [],
+    busyDays: busy || [],
+    changes: changes || [],
+    activities: activities || [],
+    weekFeedback: weekFeedback || [],
+    activityFeedback: activityFeedback || [],
+  };
+}
+
 async function emailMap(admin: Sb, userIds: string[]) {
   const map = new Map<string, string>();
   const unique = [...new Set(userIds.filter(Boolean))];
@@ -513,7 +916,7 @@ async function runStravaChunk(
   let detailBudget = DETAIL_BUDGET;
 
   for (const summary of summaries) {
-    const row = mapRow(userId, summary, null);
+    const row = await mapRow(admin, userId, summary, null);
     if (!row) continue;
     total += 1;
     const key = `${row.activity_type}|${row.started_at}`;
@@ -534,7 +937,7 @@ async function runStravaChunk(
         }
       }
     }
-    const finalRow = mapRow(userId, summary, detail) || row;
+    const finalRow = (await mapRow(admin, userId, summary, detail)) || row;
     const { error: upErr } = await admin.from("activities").upsert(finalRow, {
       onConflict: "user_id,activity_type,started_at",
     });
@@ -713,29 +1116,16 @@ function formatPace(secPerUnit: number | null) {
   return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}`;
 }
 
-function categorize(type: string) {
-  const t = String(type || "").toLowerCase();
-  if (t.includes("run") || t.includes("track") || t.includes("trail") || t.includes("treadmill")) return "run";
-  if (t.includes("swim") || t.includes("lap_swimming") || t.includes("open_water")) return "swim";
-  if (/e[\s_-]*bike|electric[\s_-]*bike|ebiking/.test(t)) return "ebike";
-  if (t.includes("cycl") || t.includes("bik") || t.includes("ride") || t.includes("virtualride") || t.includes("gravel")) return "bike";
-  if (t.includes("ski") || t.includes("snowboard") || t.includes("piste")) return "ski";
-  if (t.includes("walk") || t.includes("hik")) return "walk";
-  return null;
-}
-
-function displayTypeName(typeKey: string) {
-  return String(typeKey || "Activity")
-    .replace(/_/g, " ")
-    .replace(/([a-z])([A-Z])/g, "$1 $2")
-    .replace(/\b\w/g, (c) => c.toUpperCase());
-}
-
-function mapRow(userId: string, summary: Record<string, unknown>, detail: Record<string, unknown> | null) {
+async function mapRow(
+  sb: ReturnType<typeof createClient>,
+  userId: string,
+  summary: Record<string, unknown>,
+  detail: Record<string, unknown> | null,
+) {
   const src = detail || summary;
   const typeKey = String(src.sport_type || src.type || summary.sport_type || summary.type || "");
-  const cat = categorize(typeKey);
-  if (!cat) return null;
+  const resolved = await resolveActivityType(sb, "strava", typeKey);
+  const cat = resolved.family;
   const started = formatStarted(src.start_date_local || summary.start_date_local || src.start_date || summary.start_date);
   if (!started) return null;
   const meters = Number(src.distance ?? summary.distance);
@@ -751,10 +1141,12 @@ function mapRow(userId: string, summary: Record<string, unknown>, detail: Record
   if (Number.isFinite(avgSpeed) && avgSpeed > 0) {
     if (cat === "run" || cat === "walk") avgPace = formatPace(1000 / avgSpeed);
     else if (cat === "swim") avgPace = formatPace(100 / avgSpeed);
-    else if (cat === "bike" || cat === "ebike") avgPace = (avgSpeed * 3.6).toFixed(1);
+    else if (cat === "bike" || cat === "ebike" || cat === "water" || cat === "ski") {
+      avgPace = (avgSpeed * 3.6).toFixed(1);
+    }
   }
-  const activityType = displayTypeName(typeKey);
-  const title = String(src.name || summary.name || activityType);
+  const activityType = resolved.slug;
+  const title = String(src.name || summary.name || resolved.name);
   const id = Number(src.id ?? summary.id);
   return {
     user_id: userId,
@@ -767,7 +1159,7 @@ function mapRow(userId: string, summary: Record<string, unknown>, detail: Record
     max_hr: Number.isFinite(maxHr) ? Math.round(maxHr) : null,
     avg_pace: avgPace || null,
     raw: {
-      "Activity Type": activityType,
+      "Activity Type": resolved.name,
       Date: started,
       Title: title,
       Distance: distance == null ? "" : String(cat === "swim" ? Math.round(distance) : Number(distance.toFixed(2))),
@@ -778,6 +1170,286 @@ function mapRow(userId: string, summary: Record<string, unknown>, detail: Record
       Source: "strava-api",
       stravaActivityId: Number.isFinite(id) ? id : null,
       stravaTypeKey: typeKey,
+      typeSlug: resolved.slug,
+      typeFamily: resolved.family,
     },
   };
+}
+
+/** Inlined activity-type resolver (deploy tooling only ships index.ts). */
+
+// deno-lint-ignore no-explicit-any
+type ActivityTypeSb = any;
+
+type ActivityFamily =
+  | "run"
+  | "swim"
+  | "bike"
+  | "ebike"
+  | "walk"
+  | "ski"
+  | "strength"
+  | "water"
+  | "other";
+
+type ActivityMetrics = "distance_pace" | "distance_speed" | "swim" | "duration";
+
+type ActivityProvider = "strava" | "garmin" | "manual" | "legacy";
+
+type ActivityTypeRow = {
+  slug: string;
+  name: string;
+  family: ActivityFamily;
+  metrics: ActivityMetrics;
+  user_id?: string | null;
+};
+
+type ResolvedActivityType = ActivityTypeRow & {
+  providerKey: string;
+  created: boolean;
+};
+
+const FAMILIES: ActivityFamily[] = [
+  "run", "swim", "bike", "ebike", "walk", "ski", "strength", "water", "other",
+];
+
+/** Compact key: lowercase, no spaces/underscores/hyphens (Strava TrailRun → trailrun). */
+function compactProviderKey(raw: string): string {
+  return String(raw || "")
+    .trim()
+    .replace(/([a-z])([A-Z])/g, "$1$2")
+    .toLowerCase()
+    .replace(/[\s_-]+/g, "");
+}
+
+/** Spaced key: lowercase words (TrailRun / trail_running → trail run). */
+function spacedProviderKey(raw: string): string {
+  return String(raw || "")
+    .trim()
+    .replace(/([a-z])([A-Z])/g, "$1 $2")
+    .replace(/[_-]+/g, " ")
+    .toLowerCase()
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/** Slug form: trail_run */
+function slugifyTypeKey(raw: string): string {
+  const spaced = spacedProviderKey(raw);
+  const slug = spaced
+    .replace(/\s+/g, "_")
+    .replace(/[^a-z0-9_]/g, "")
+    .replace(/_+/g, "_")
+    .replace(/^_|_$/g, "");
+  return slug || "other";
+}
+
+function titleCaseName(raw: string): string {
+  const spaced = spacedProviderKey(raw) || "other";
+  return spaced.replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
+/** Heuristic family when no alias exists yet. */
+function inferFamily(raw: string): ActivityFamily {
+  const t = spacedProviderKey(raw);
+  const compact = compactProviderKey(raw);
+  if (!t && !compact) return "other";
+  if (/e\s*bike|ebike|electric.*bike|ebiking/.test(t) || /ebike/.test(compact)) return "ebike";
+  if (/\brun|trail|treadmill|track\b/.test(t) || /run|trail|treadmill|track/.test(compact)) return "run";
+  if (/\bswim|lap swimming|open water\b/.test(t) || /swim/.test(compact)) return "swim";
+  if (/\bcycl|bike|ride|gravel|virtual ride\b/.test(t) || /cycl|bike|ride|gravel/.test(compact)) return "bike";
+  if (/\bski|snowboard|piste\b/.test(t) || /ski|snowboard/.test(compact)) return "ski";
+  if (/\bwalk|hik\b/.test(t) || /walk|hik/.test(compact)) return "walk";
+  if (/\bstrength|weight|crossfit\b/.test(t) || /strength|weighttraining|crossfit/.test(compact)) {
+    return "strength";
+  }
+  if (/\bkayak|row|canoe|paddle|surf|sail\b/.test(t) || /kayak|row|canoe|paddle|surf|sail/.test(compact)) {
+    return "water";
+  }
+  return "other";
+}
+
+function metricsForFamily(family: ActivityFamily): ActivityMetrics {
+  if (family === "swim") return "swim";
+  if (family === "bike" || family === "ebike" || family === "water") return "distance_speed";
+  if (family === "run" || family === "walk" || family === "ski") return "distance_pace";
+  return "duration";
+}
+
+function defaultSlugForFamily(family: ActivityFamily): string {
+  if (family === "bike") return "ride";
+  if (family === "swim") return "swim";
+  if (family === "run") return "run";
+  if (family === "walk") return "walk";
+  if (family === "ski") return "alpine_ski";
+  if (family === "ebike") return "ebike";
+  if (family === "strength") return "strength";
+  if (family === "water") return "kayaking";
+  return "other";
+}
+
+function asTypeRow(data: Record<string, unknown> | null | undefined): ActivityTypeRow | null {
+  if (!data) return null;
+  const slug = String(data.slug || "");
+  const name = String(data.name || "");
+  const family = String(data.family || "other") as ActivityFamily;
+  const metrics = String(data.metrics || "duration") as ActivityMetrics;
+  if (!slug || !name) return null;
+  if (!FAMILIES.includes(family)) return null;
+  return {
+    slug,
+    name,
+    family,
+    metrics,
+    user_id: data.user_id == null ? null : String(data.user_id),
+  };
+}
+
+function candidateKeys(raw: string): string[] {
+  const spaced = spacedProviderKey(raw);
+  const compact = compactProviderKey(raw);
+  const underscored = spaced.replace(/\s+/g, "_");
+  const slug = slugifyTypeKey(raw);
+  return [...new Set([spaced, compact, underscored, slug, raw.trim().toLowerCase()].filter(Boolean))];
+}
+
+async function lookupTypeBySlug(sb: ActivityTypeSb, slug: string): Promise<ActivityTypeRow | null> {
+  if (!slug) return null;
+  const { data, error } = await sb
+    .from("activity_types")
+    .select("slug,name,family,metrics,user_id")
+    .eq("slug", slug)
+    .maybeSingle();
+  if (error) return null;
+  return asTypeRow(data);
+}
+
+async function lookupAlias(
+  sb: ActivityTypeSb,
+  provider: ActivityProvider,
+  keys: string[],
+): Promise<ActivityTypeRow | null> {
+  for (const key of keys) {
+    if (!key) continue;
+    const { data, error } = await sb
+      .from("activity_type_aliases")
+      .select("type_slug")
+      .eq("provider", provider)
+      .eq("provider_key", key)
+      .maybeSingle();
+    if (error || !data?.type_slug) continue;
+    const type = await lookupTypeBySlug(sb, String(data.type_slug));
+    if (type) return type;
+  }
+  return null;
+}
+
+async function ensureAlias(
+  sb: ActivityTypeSb,
+  provider: ActivityProvider,
+  providerKey: string,
+  typeSlug: string,
+): Promise<void> {
+  if (!providerKey || !typeSlug) return;
+  await sb.from("activity_type_aliases").upsert(
+    { provider, provider_key: providerKey, type_slug: typeSlug },
+    { onConflict: "provider,provider_key", ignoreDuplicates: true },
+  );
+}
+
+async function createType(
+  sb: ActivityTypeSb,
+  draft: { slug: string; name: string; family: ActivityFamily; metrics: ActivityMetrics },
+): Promise<ActivityTypeRow> {
+  const existing = await lookupTypeBySlug(sb, draft.slug);
+  if (existing) return existing;
+
+  const { error } = await sb.from("activity_types").insert({
+    slug: draft.slug,
+    name: draft.name,
+    family: draft.family,
+    metrics: draft.metrics,
+    user_id: null,
+  });
+  if (error) {
+    const again = await lookupTypeBySlug(sb, draft.slug);
+    if (again) return again;
+    const other = await lookupTypeBySlug(sb, "other");
+    if (other) return other;
+    return { slug: "other", name: "Other", family: "other", metrics: "duration", user_id: null };
+  }
+  const created = await lookupTypeBySlug(sb, draft.slug);
+  if (created) return created;
+  const other = await lookupTypeBySlug(sb, "other");
+  return other || { slug: "other", name: "Other", family: "other", metrics: "duration", user_id: null };
+}
+
+/**
+ * Resolve a provider sport key to a canonical activity type.
+ * Creates a system type + alias when unknown so sync never drops the activity.
+ */
+async function resolveActivityType(
+  sb: ActivityTypeSb,
+  provider: ActivityProvider,
+  rawKey: string,
+  fallbackName = "",
+): Promise<ResolvedActivityType> {
+  const raw = String(rawKey || fallbackName || "").trim();
+  const keys = candidateKeys(raw);
+  if (fallbackName) {
+    for (const k of candidateKeys(fallbackName)) {
+      if (!keys.includes(k)) keys.push(k);
+    }
+  }
+
+  let type = await lookupAlias(sb, provider, keys);
+  if (!type) type = await lookupAlias(sb, "legacy", keys);
+  if (!type) {
+    for (const k of keys) {
+      type = await lookupTypeBySlug(sb, slugifyTypeKey(k));
+      if (type) break;
+    }
+  }
+
+  let created = false;
+  if (!type) {
+    const family = inferFamily(raw || fallbackName);
+    const slugBase = slugifyTypeKey(raw || fallbackName || family);
+    const slug = (!slugBase || slugBase === family || FAMILIES.includes(slugBase as ActivityFamily))
+      ? defaultSlugForFamily(family)
+      : slugBase;
+    const name = titleCaseName(raw || fallbackName || slug);
+    type = await createType(sb, {
+      slug,
+      name,
+      family,
+      metrics: metricsForFamily(family),
+    });
+    created = true;
+  }
+
+  const primaryKey = provider === "strava"
+    ? (compactProviderKey(raw) || spacedProviderKey(raw))
+    : provider === "garmin"
+    ? (spacedProviderKey(raw).replace(/\s+/g, "_") || slugifyTypeKey(raw))
+    : (spacedProviderKey(raw) || compactProviderKey(raw));
+
+  if (primaryKey) await ensureAlias(sb, provider, primaryKey, type.slug);
+  for (const k of keys.slice(0, 4)) {
+    await ensureAlias(sb, "legacy", k, type.slug);
+  }
+
+  return { ...type, providerKey: primaryKey || type.slug, created };
+}
+
+/** Family from a stored activity_type slug (sync twin matching). */
+async function familyForStoredType(sb: ActivityTypeSb, activityType: string): Promise<ActivityFamily> {
+  const type = await lookupTypeBySlug(sb, String(activityType || ""));
+  if (type) return type.family;
+  return inferFamily(String(activityType || ""));
+}
+
+/** Local family inference (no DB). Never returns null. */
+function categorizeLocal(type: string): ActivityFamily {
+  return inferFamily(type);
 }

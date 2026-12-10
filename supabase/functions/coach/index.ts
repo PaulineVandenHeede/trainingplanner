@@ -6,13 +6,14 @@ const CORS = {
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
 };
 
-/** Same allowlist spine as the admin edge function. */
-const HARD_ADMIN_IDS = new Set([
-  "d2ca7333-0d4f-4afe-92af-41d40e6158ac",
-]);
+/** Inlined from _shared/admin-auth.ts (deploy ships index.ts only). */
+type AdminAuthUser = {
+  id: string;
+  app_metadata?: Record<string, unknown> | null;
+} | null | undefined;
 
-function adminIds(): Set<string> {
-  const out = new Set(HARD_ADMIN_IDS);
+function envAdminIds(): Set<string> {
+  const out = new Set<string>();
   const extra = Deno.env.get("ADMIN_USER_IDS") || "";
   for (const part of extra.split(",")) {
     const id = part.trim().toLowerCase();
@@ -21,8 +22,45 @@ function adminIds(): Set<string> {
   return out;
 }
 
-function isAdmin(userId: string) {
-  return adminIds().has(String(userId || "").toLowerCase());
+function hasAdminMetadata(user: AdminAuthUser): boolean {
+  const meta = user?.app_metadata || {};
+  if (meta.admin === true || meta.admin === "true" || meta.admin === 1) return true;
+  const role = String(meta.role || "").trim().toLowerCase();
+  return role === "admin";
+}
+
+function isAdminUser(user: AdminAuthUser): boolean {
+  if (!user?.id) return false;
+  if (hasAdminMetadata(user)) return true;
+  return envAdminIds().has(String(user.id).toLowerCase());
+}
+
+function jwtAal(authHeader: string): string {
+  try {
+    const token = String(authHeader || "").replace(/^Bearer\s+/i, "").trim();
+    const part = token.split(".")[1];
+    if (!part) return "aal1";
+    const b64 = part.replace(/-/g, "+").replace(/_/g, "/");
+    const pad = "=".repeat((4 - (b64.length % 4)) % 4);
+    const payload = JSON.parse(atob(b64 + pad)) as { aal?: string };
+    return String(payload.aal || "aal1").toLowerCase();
+  } catch {
+    return "aal1";
+  }
+}
+
+function adminMfaRequired(): boolean {
+  const raw = String(Deno.env.get("ADMIN_REQUIRE_MFA") || "").trim().toLowerCase();
+  return raw === "1" || raw === "true" || raw === "yes";
+}
+
+function assertAdminMfa(authHeader: string): { ok: true } | { ok: false; error: string } {
+  if (!adminMfaRequired()) return { ok: true };
+  if (jwtAal(authHeader) === "aal2") return { ok: true };
+  return {
+    ok: false,
+    error: "Admin MFA required. Enable multi-factor authentication, then sign in again.",
+  };
 }
 
 function json(body: unknown, status = 200) {
@@ -118,7 +156,16 @@ function compactWeeks(weeks: Record<string, unknown>[]) {
 }
 
 const PLAN_FIELDS =
-  "sport, distance_preset, event_name, event_date, start_date, run_days, weekly_km, paces, weeks, notes, swim_m, bike_km, run_km, swim_weekdays, bike_weekdays, run_weekdays, include_strength, experience";
+  "id, sport, distance_preset, event_name, event_date, start_date, run_days, weekly_km, paces, weeks, notes, swim_m, bike_km, run_km, swim_weekdays, bike_weekdays, run_weekdays, include_strength, experience";
+
+/** One live plan per user (historical rows stay with active=false). */
+function activePlanQuery(
+  userClient: ReturnType<typeof createClient>,
+  userId: string,
+  fields: string,
+) {
+  return userClient.from("plans").select(fields).eq("user_id", userId).eq("active", true).maybeSingle();
+}
 
 function compactWellness(rows: Record<string, unknown>[] | null) {
   return (rows || []).slice(0, 14).map((row) => ({
@@ -410,7 +457,9 @@ Deno.serve(async (req) => {
   if (body.action === "status") {
     const targetId = String(body.userId || "").trim().toLowerCase();
     if (targetId && targetId !== user.id.toLowerCase()) {
-      if (!isAdmin(user.id)) return json({ error: "Forbidden" }, 403);
+      if (!isAdminUser(user)) return json({ error: "Forbidden" }, 403);
+      const mfa = assertAdminMfa(auth);
+      if (!mfa.ok) return json({ error: mfa.error }, 403);
       if (!/^[0-9a-f-]{36}$/.test(targetId)) return json({ error: "Valid userId required." }, 400);
       const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "";
       if (!serviceKey) return json({ error: "Server misconfigured" }, 500);
@@ -422,7 +471,9 @@ Deno.serve(async (req) => {
     const targetId = String(body.userId || "").trim().toLowerCase();
     const force = !!body.force || (!!targetId && targetId !== user.id.toLowerCase());
     if (targetId && targetId !== user.id.toLowerCase()) {
-      if (!isAdmin(user.id)) return json({ error: "Forbidden" }, 403);
+      if (!isAdminUser(user)) return json({ error: "Forbidden" }, 403);
+      const mfa = assertAdminMfa(auth);
+      if (!mfa.ok) return json({ error: mfa.error }, 403);
       if (!/^[0-9a-f-]{36}$/.test(targetId)) return json({ error: "Valid userId required." }, 400);
       const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "";
       if (!serviceKey) return json({ error: "Server misconfigured" }, 500);
@@ -503,7 +554,7 @@ async function applyStructuredBusyText(
   userId: string,
   texts: { id?: string; summary: string }[],
 ) {
-  const { data: plan } = await userClient.from("plans").select("start_date, event_date, weeks").eq("user_id", userId).maybeSingle();
+  const { data: plan } = await activePlanQuery(userClient, userId, "id, start_date, event_date, weeks");
   const notes = texts.filter((c) => /busy|ski|holiday|remove|rest/i.test(c.summary || ""));
   if (!plan || !notes.length) return null;
 
@@ -540,7 +591,9 @@ async function applyStructuredBusyText(
   }
   if (!dates.length) return null;
 
-  const { error: planErr } = await userClient.from("plans").update({ weeks }).eq("user_id", userId);
+  let planUpd = userClient.from("plans").update({ weeks });
+  planUpd = plan.id ? planUpd.eq("id", plan.id) : planUpd.eq("user_id", userId).eq("active", true);
+  const { error: planErr } = await planUpd;
   if (planErr) throw planErr;
   if (appliedIds.length) {
     const { error: chErr } = await userClient.from("changes").update({ status: "applied" }).eq("user_id", userId).in("id", appliedIds);
@@ -592,7 +645,7 @@ async function handleStart(userClient: ReturnType<typeof createClient>, userId: 
   if (open?.[0]) return json({ jobId: open[0].id, status: open[0].status, existing: true });
 
   const [{ data: plan }, { data: changes }, { data: acts }, recovery, lang] = await Promise.all([
-    userClient.from("plans").select(PLAN_FIELDS).eq("user_id", userId).maybeSingle(),
+    activePlanQuery(userClient, userId, PLAN_FIELDS),
     userClient.from("changes").select("id, type, summary, details, status, created_at").eq("user_id", userId).eq("status", "pending").order("created_at", { ascending: false }),
     userClient.from("activities").select("started_at, activity_type, distance, avg_pace, avg_hr, title").eq("user_id", userId).order("started_at", { ascending: false }).limit(200),
     loadRecovery(userClient, userId),
@@ -750,7 +803,7 @@ async function handleChat(userClient: ReturnType<typeof createClient>, userId: s
   if (open?.[0]) return json({ jobId: open[0].id, status: open[0].status, existing: true, kind: "chat" });
 
   const [{ data: plan }, { data: changes }, { data: acts }, recovery, lang] = await Promise.all([
-    userClient.from("plans").select(PLAN_FIELDS).eq("user_id", userId).maybeSingle(),
+    activePlanQuery(userClient, userId, PLAN_FIELDS),
     userClient.from("changes").select("id, type, summary, details, status, created_at").eq("user_id", userId).eq("status", "pending").order("created_at", { ascending: false }),
     userClient.from("activities").select("started_at, activity_type, distance, avg_pace, avg_hr, title").eq("user_id", userId).order("started_at", { ascending: false }).limit(200),
     loadRecovery(userClient, userId),
@@ -918,7 +971,7 @@ async function handleProgress(
   }
 
   const [{ data: plan }, { data: acts }, recovery, lang] = await Promise.all([
-    userClient.from("plans").select(PLAN_FIELDS).eq("user_id", userId).maybeSingle(),
+    activePlanQuery(userClient, userId, PLAN_FIELDS),
     userClient.from("activities").select("started_at, activity_type, distance, avg_pace, avg_hr, title").eq("user_id", userId).order("started_at", { ascending: false }).limit(200),
     loadRecovery(userClient, userId),
     loadAthleteLanguage(userClient, userId),
@@ -1085,7 +1138,7 @@ async function handleFeedback(userClient: ReturnType<typeof createClient>, userI
   }
 
   const [{ data: plan }, recovery, lang] = await Promise.all([
-    userClient.from("plans").select(PLAN_FIELDS).eq("user_id", userId).maybeSingle(),
+    activePlanQuery(userClient, userId, PLAN_FIELDS),
     loadRecovery(userClient, userId),
     loadAthleteLanguage(userClient, userId),
   ]);
@@ -1467,7 +1520,7 @@ async function queueCoachAdaptations(
 }
 
 async function applyPatch(userClient: ReturnType<typeof createClient>, userId: string, patch: Record<string, unknown>) {
-  const { data: plan, error: planErr } = await userClient.from("plans").select("weeks, paces").eq("user_id", userId).maybeSingle();
+  const { data: plan, error: planErr } = await activePlanQuery(userClient, userId, "id, weeks, paces");
   if (planErr) throw planErr;
   if (!plan) throw new Error("No plan");
 
@@ -1482,7 +1535,9 @@ async function applyPatch(userClient: ReturnType<typeof createClient>, userId: s
     updates.weeks = weeks;
   }
   if (Object.keys(updates).length) {
-    const { error } = await userClient.from("plans").update(updates).eq("user_id", userId);
+    let planUpd = userClient.from("plans").update(updates);
+    planUpd = plan.id ? planUpd.eq("id", plan.id) : planUpd.eq("user_id", userId).eq("active", true);
+    const { error } = await planUpd;
     if (error) throw error;
   }
 

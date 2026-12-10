@@ -87,6 +87,395 @@ window.isMultiDisciplineSport = function isMultiDisciplineSport(sport) {
   return (window.eventDisciplineSlots(sport) || []).length > 0;
 };
 
+/** Round duration to 3-minute steps (0.05 h). */
+function roundPlanHours(h) {
+  const n = Number(h);
+  if (!(n > 0)) return 0;
+  return Math.round(n * 20) / 20;
+}
+
+/** Midpoint hours from labels like "3×40–50'", "90–180'", "45'", "2 h". */
+function parseLabelHours(label) {
+  const text = String(label || "");
+  if (!text) return 0;
+  let total = 0;
+
+  // "2 h" / "2.5h" / "3–5 h"
+  const hourChunks = text.matchAll(/(\d+(?:\.\d+)?)\s*[–-]\s*(\d+(?:\.\d+)?)\s*h\b|\b(\d+(?:\.\d+)?)\s*h\b/gi);
+  for (const m of hourChunks) {
+    if (m[1] != null && m[2] != null) total += (Number(m[1]) + Number(m[2])) / 2;
+    else if (m[3] != null) total += Number(m[3]);
+  }
+  if (total > 0) return roundPlanHours(total);
+
+  // "3×40–50'" or "3x45'" (sets × minutes)
+  const setMatch = text.match(/(\d+)\s*[×x]\s*(\d+)\s*[–-]\s*(\d+)\s*'?/i)
+    || text.match(/(\d+)\s*[×x]\s*(\d+)\s*'/i);
+  if (setMatch) {
+    const count = Number(setMatch[1]);
+    const mid = setMatch[3] != null
+      ? (Number(setMatch[2]) + Number(setMatch[3])) / 2
+      : Number(setMatch[2]);
+    if (count > 0 && mid > 0) return roundPlanHours((count * mid) / 60);
+  }
+
+  // Sum minute ranges / singles: "20–30' … + 8'" or "45–60'"
+  const minuteChunks = [...text.matchAll(/(\d+)\s*[–-]\s*(\d+)\s*'|(\d+)\s*'/g)];
+  if (minuteChunks.length) {
+    for (const m of minuteChunks) {
+      if (m[1] != null && m[2] != null) total += (Number(m[1]) + Number(m[2])) / 2;
+      else if (m[3] != null) total += Number(m[3]);
+    }
+    if (total > 0) return roundPlanHours(total / 60);
+  }
+
+  // "45 min" / "90 minutes"
+  const minWord = text.match(/(\d+)\s*[–-]\s*(\d+)\s*min(?:ute)?s?\b|\b(\d+)\s*min(?:ute)?s?\b/i);
+  if (minWord) {
+    if (minWord[1] != null && minWord[2] != null) {
+      return roundPlanHours(((Number(minWord[1]) + Number(minWord[2])) / 2) / 60);
+    }
+    return roundPlanHours(Number(minWord[3]) / 60);
+  }
+  return 0;
+}
+
+function estimateRunHours(km) {
+  const dist = Number(km);
+  if (!(dist > 0)) return 0.5;
+  // Easy-effort baseline ~6:00/km.
+  return roundPlanHours(dist * 0.1);
+}
+
+function estimateSwimHours(label) {
+  const fromLabel = parseLabelHours(label);
+  if (fromLabel > 0) return fromLabel;
+  return 0.75;
+}
+
+function estimateBikeHours(label, { key = false } = {}) {
+  const fromLabel = parseLabelHours(label);
+  if (fromLabel > 0) return fromLabel;
+  return key ? 2 : 1;
+}
+
+function estimateStrengthHours() {
+  return 0.5;
+}
+
+function estimateWalkHours(km, label) {
+  const fromLabel = parseLabelHours(label);
+  if (fromLabel > 0) return fromLabel;
+  const dist = Number(km);
+  if (dist > 0) return roundPlanHours(dist / 5.5);
+  return 0.75;
+}
+
+/** Split brick labels into sport legs with hours (and optional run km). */
+function estimateBrickLegs(label, { runKm = null, sportHint = "triathlon" } = {}) {
+  const text = String(label || "");
+  const lower = text.toLowerCase();
+  const legs = [];
+
+  const push = (sport, hours, km) => {
+    const h = roundPlanHours(hours);
+    if (!(h > 0) && !(km > 0)) return;
+    const leg = { sport, hours: h > 0 ? h : (sport === "run" && km > 0 ? estimateRunHours(km) : 0.25) };
+    if (km > 0) leg.km = Number(km);
+    legs.push(leg);
+  };
+
+  // Duathlon R-B-R
+  if (/r-b-r|run\s*[→+\-].*bike.*run|first run|second run/i.test(text) || sportHint === "duathlon") {
+    const mins = [...text.matchAll(/(\d+)\s*[–-]\s*(\d+)\s*'|(\d+)\s*'/g)].map((m) => (
+      m[1] != null ? (Number(m[1]) + Number(m[2])) / 2 : Number(m[3])
+    ));
+    if (mins.length >= 3) {
+      push("run", mins[0] / 60);
+      push("bike", mins[1] / 60);
+      push("run", mins[2] / 60, runKm > 0 ? runKm : null);
+      return legs;
+    }
+    push("run", 0.35);
+    push("bike", parseLabelHours(text) || 1);
+    push("run", 0.25, runKm > 0 ? runKm : null);
+    return legs;
+  }
+
+  // Aquathlon swim → run
+  if (/swim\s*[→+\-]|swim→run|off the water/i.test(lower) || sportHint === "aquathlon") {
+    const swimH = /swim/i.test(text) ? (parseLabelHours(text.match(/swim[^·+]*/i)?.[0] || "") || 0.5) : 0.5;
+    const runPart = text.match(/run[^·+]*/i)?.[0] || text;
+    const runH = parseLabelHours(runPart) || (runKm > 0 ? estimateRunHours(runKm) : 0.25);
+    push("swim", swimH);
+    push("run", runH, runKm > 0 ? runKm : null);
+    return legs;
+  }
+
+  // Default triathlon / T2: bike + run
+  const bikePart = text.match(/bike[^·+]*/i)?.[0]
+    || text.match(/ride[^·+]*/i)?.[0]
+    || text.match(/(\d+\s*[–-]\s*\d+\s*h|\d+\s*h|\d+\s*[–-]\s*\d+\s*'|\d+\s*')[^·]*?(?:bike|ride|spin)?/i)?.[0]
+    || "";
+  const runPart = text.match(/(?:\+|·|,)\s*[^·+]*run[^·+]*/i)?.[0]
+    || text.match(/run[^·+]*/i)?.[0]
+    || "";
+  let bikeH = parseLabelHours(bikePart) || parseLabelHours(text);
+  // If the whole label parsed once and also mentions run minutes, peel run off the total when possible.
+  const runH = parseLabelHours(runPart) || (runKm > 0 ? estimateRunHours(runKm) : 0.25);
+  if (bikeH > 0 && runPart && parseLabelHours(text) === bikeH && parseLabelHours(runPart) > 0) {
+    // bikeH already from bike-only chunk
+  } else if (!bikePart && bikeH > runH) {
+    bikeH = roundPlanHours(Math.max(0.25, bikeH - runH));
+  }
+  if (!(bikeH > 0)) bikeH = /short|mini|easy brick/i.test(lower) ? 0.6 : 1.5;
+  push("bike", bikeH);
+  push("run", runH, runKm > 0 ? runKm : null);
+  return legs;
+}
+
+function sportForPlanKind(kind) {
+  const k = String(kind || "");
+  if (k === "quality" || k === "long" || k === "walkrun") return "run";
+  if (k === "walkswim") return "swim";
+  if (k === "ebike") return "bike";
+  if (k === "ski") return "bike";
+  if (["run", "swim", "bike", "walk", "strength"].includes(k)) return k;
+  return k;
+}
+
+function estimateDayHoursFields(kind, label, km) {
+  const k = String(kind || "rest");
+  if (k === "rest" || k === "busy") return { hours: 0 };
+  if (k === "brick") {
+    const legs = estimateBrickLegs(label, { runKm: km > 0 ? km : null });
+    const hours = roundPlanHours(legs.reduce((s, leg) => s + (leg.hours || 0), 0));
+    return { hours, legs };
+  }
+  if (k === "strength") return { hours: estimateStrengthHours() };
+  if (k === "swim" || k === "walkswim") return { hours: estimateSwimHours(label) };
+  if (k === "bike" || k === "ebike" || k === "ski") {
+    return { hours: estimateBikeHours(label, { key: /long|key|brick|endurance|race/i.test(String(label || "")) }) };
+  }
+  if (k === "walk") return { hours: estimateWalkHours(km, label) };
+  if (["run", "quality", "long", "walkrun", "race", "event"].includes(k)) {
+    const fromLabel = parseLabelHours(label);
+    if (fromLabel > 0 && !(km > 0)) return { hours: fromLabel };
+    return { hours: estimateRunHours(km) || fromLabel || 0.5 };
+  }
+  const fromLabel = parseLabelHours(label);
+  return { hours: fromLabel || 0 };
+}
+
+/**
+ * Canonical plan day object.
+ * Single sport: { kind, label, km?, hours }
+ * Brick / multi-leg: { kind: "brick", label, km?, hours, legs: [{ sport, hours, km? }] }
+ */
+window.makePlanDay = function makePlanDay(kind, label, opts = {}) {
+  const k = kind || "rest";
+  const day = {
+    kind: k,
+    label: label == null ? (k === "rest" ? "Rest" : "") : String(label),
+  };
+  const km = opts.km != null && Number(opts.km) > 0 ? Number(opts.km) : null;
+  if (km != null) day.km = km;
+
+  if (Array.isArray(opts.legs) && opts.legs.length) {
+    day.legs = opts.legs
+      .map((leg) => {
+        const sport = String(leg.sport || "").toLowerCase();
+        const hours = roundPlanHours(leg.hours);
+        const out = { sport, hours: hours > 0 ? hours : 0 };
+        if (leg.km != null && Number(leg.km) > 0) out.km = Number(leg.km);
+        return out;
+      })
+      .filter((leg) => leg.sport && (leg.hours > 0 || leg.km > 0));
+    const total = roundPlanHours(day.legs.reduce((s, leg) => s + (leg.hours || 0), 0));
+    if (total > 0) day.hours = total;
+    return day;
+  }
+
+  if (opts.hours != null && Number(opts.hours) > 0) {
+    day.hours = roundPlanHours(opts.hours);
+    return day;
+  }
+
+  if (opts.estimate !== false && k !== "rest") {
+    const estimated = estimateDayHoursFields(k, day.label, day.km);
+    if (estimated.legs?.length) day.legs = estimated.legs;
+    if (estimated.hours > 0) day.hours = estimated.hours;
+  }
+  return day;
+};
+
+// Keep stable refs. Classic-script `function dayKm(){ return window.dayKm() }`
+// would overwrite window.dayKm and recurse — restorePlanDayAccessors() puts these back.
+function planDayKind(day) {
+  if (!day) return "rest";
+  if (Array.isArray(day)) return day[0] || "rest";
+  return day.kind || "rest";
+}
+
+function planDayLabel(day) {
+  if (!day) return "";
+  if (Array.isArray(day)) return day[1] || "";
+  return day.label || "";
+}
+
+function planDayKm(day) {
+  if (!day) return 0;
+  if (Array.isArray(day)) {
+    const n = Number(day[2]);
+    return Number.isFinite(n) && n > 0 ? n : 0;
+  }
+  if (Number(day.km) > 0) return Number(day.km);
+  if (Array.isArray(day.legs)) {
+    return day.legs.reduce((s, leg) => {
+      if (leg.sport !== "run" && leg.sport !== "walk") return s;
+      return s + (Number(leg.km) > 0 ? Number(leg.km) : 0);
+    }, 0);
+  }
+  return 0;
+}
+
+function planDayLegs(day) {
+  if (!day) return [];
+  if (Array.isArray(day)) {
+    const kind = day[0] || "rest";
+    if (kind !== "brick") return [];
+    return estimateBrickLegs(day[1], { runKm: day[2] });
+  }
+  if (Array.isArray(day.legs) && day.legs.length) return day.legs.slice();
+  if (day.kind === "brick") return estimateBrickLegs(day.label, { runKm: day.km });
+  return [];
+}
+
+function planDayHours(day) {
+  if (!day) return 0;
+  if (!Array.isArray(day) && Number(day.hours) > 0) return Number(day.hours);
+  const legs = planDayLegs(day);
+  if (legs.length) return roundPlanHours(legs.reduce((s, leg) => s + (Number(leg.hours) || 0), 0));
+  if (Array.isArray(day)) {
+    return estimateDayHoursFields(day[0], day[1], day[2]).hours || 0;
+  }
+  return estimateDayHoursFields(day.kind, day.label, day.km).hours || 0;
+}
+
+window.restorePlanDayAccessors = function restorePlanDayAccessors() {
+  window.dayKind = planDayKind;
+  window.dayLabel = planDayLabel;
+  window.dayKm = planDayKm;
+  window.dayLegs = planDayLegs;
+  window.dayHours = planDayHours;
+};
+window.restorePlanDayAccessors();
+
+/** Hours keyed by sport for load charts (bricks split across legs). */
+window.dayHoursBySport = function dayHoursBySport(day) {
+  const out = {};
+  const add = (sport, hours) => {
+    const s = String(sport || "");
+    const h = Number(hours) || 0;
+    if (!s || !(h > 0)) return;
+    out[s] = roundPlanHours((out[s] || 0) + h);
+  };
+  const legs = window.dayLegs(day);
+  if (legs.length) {
+    legs.forEach((leg) => add(leg.sport, leg.hours));
+    return out;
+  }
+  const kind = window.dayKind(day);
+  if (kind === "rest" || kind === "busy") return out;
+  if (kind === "strength") {
+    add("strength", window.dayHours(day));
+    return out;
+  }
+  const sport = sportForPlanKind(kind);
+  if (["run", "swim", "bike", "walk"].includes(sport)) add(sport, window.dayHours(day));
+  return out;
+};
+
+window.normalizePlanDay = function normalizePlanDay(day) {
+  if (!day) return window.makePlanDay("rest", "Rest", { estimate: false });
+  if (!Array.isArray(day) && day.kind) {
+    const next = {
+      kind: day.kind,
+      label: day.label == null ? "" : String(day.label),
+    };
+    if (Number(day.km) > 0) next.km = Number(day.km);
+    if (Array.isArray(day.legs) && day.legs.length) {
+      next.legs = day.legs
+        .map((leg) => {
+          const sport = String(leg.sport || "").toLowerCase();
+          const hours = roundPlanHours(leg.hours);
+          const row = { sport, hours: hours > 0 ? hours : 0 };
+          if (Number(leg.km) > 0) row.km = Number(leg.km);
+          return row;
+        })
+        .filter((leg) => leg.sport && (leg.hours > 0 || leg.km > 0));
+      const total = roundPlanHours(next.legs.reduce((s, leg) => s + (leg.hours || 0), 0));
+      if (total > 0) next.hours = total;
+      else if (Number(day.hours) > 0) next.hours = roundPlanHours(day.hours);
+      return next;
+    }
+    if (Number(day.hours) > 0) {
+      next.hours = roundPlanHours(day.hours);
+      return next;
+    }
+    if (next.kind !== "rest") {
+      const estimated = estimateDayHoursFields(next.kind, next.label, next.km);
+      if (estimated.legs?.length) next.legs = estimated.legs;
+      if (estimated.hours > 0) next.hours = estimated.hours;
+    }
+    return next;
+  }
+  if (Array.isArray(day)) {
+    return window.makePlanDay(day[0] || "rest", day[1], { km: day[2] });
+  }
+  return window.makePlanDay("rest", "Rest", { estimate: false });
+};
+
+window.normalizePlanWeeks = function normalizePlanWeeks(weeks) {
+  if (!Array.isArray(weeks)) return [];
+  return weeks.map((week) => {
+    if (!week || typeof week !== "object") return week;
+    const days = Array.isArray(week.days)
+      ? week.days.map((d) => window.normalizePlanDay(d))
+      : week.days;
+    const hoursBySport = {};
+    (days || []).forEach((d) => {
+      const part = window.dayHoursBySport(d);
+      Object.keys(part).forEach((sport) => {
+        hoursBySport[sport] = roundPlanHours((hoursBySport[sport] || 0) + part[sport]);
+      });
+    });
+    const hoursTotal = roundPlanHours(
+      Object.keys(hoursBySport).reduce((s, key) => s + hoursBySport[key], 0)
+    );
+    return {
+      ...week,
+      days,
+      hoursBySport,
+      hours: hoursTotal,
+    };
+  });
+};
+
+window.weekHoursBySport = function weekHoursBySport(week) {
+  if (week?.hoursBySport && typeof week.hoursBySport === "object") {
+    return { ...week.hoursBySport };
+  }
+  const out = {};
+  (week?.days || []).forEach((d) => {
+    const part = window.dayHoursBySport(d);
+    Object.keys(part).forEach((sport) => {
+      out[sport] = roundPlanHours((out[sport] || 0) + part[sport]);
+    });
+  });
+  return out;
+};
+
 window.sportLabel = function sportLabel(s) {
   const key = `sport.${s}Full`;
   if (typeof window.t === "function") {
@@ -738,6 +1127,21 @@ const pgAdd = (d, n) => { const x = new Date(d); x.setDate(x.getDate() + n); ret
 const pgDays = (a, b) => Math.round((b - a) / 864e5);
 const pgMonday = (d) => pgAdd(d, -((d.getDay() + 6) % 7));
 
+/** Week 1 starts on Monday — blank through today so the first session is tomorrow onwards. */
+function blankPastDaysInFirstWeek(weeks, planStart, todayDate) {
+  if (!Array.isArray(weeks) || !weeks.length || !planStart || !todayDate) return weeks;
+  const week = weeks[0];
+  if (!week || !Array.isArray(week.days)) return weeks;
+  // Always leave today empty when creating a plan (evening creates shouldn't load today).
+  const firstTrainYmd = pgYmd(pgAdd(todayDate, 1));
+  for (let i = 0; i < 7; i++) {
+    const dayDate = pgAdd(planStart, i);
+    if (pgYmd(dayDate) >= firstTrainYmd) break;
+    week.days[i] = window.makePlanDay("rest", "", { estimate: false });
+  }
+  return weeks;
+}
+
 function resolveDistances(sport, presetId, custom) {
   const preset = (EVENT_PRESETS[sport] || []).find((p) => p.id === presetId);
   if (!preset) throw new Error("Choose a distance.");
@@ -1344,11 +1748,16 @@ window.defaultTrainingBlocks = function defaultTrainingBlocks(sport, recDays, wa
   const busy = new Set(normalizeWeekdays(busyDays, []));
   const free = (days) => days.filter((d) => !busy.has(d));
   const startToRun = !!opts.startToRun;
-  const n = startToRun
-    ? Math.max(1, Math.min(3, Number(recDays) || 1))
-    : Math.max(2, Math.min(6, Number(recDays) || 3));
-  const wantsRun = sport === "run" || sport === "triathlon" || sport === "duathlon" || sport === "aquathlon";
-  const run = free(wantsRun ? (startToRun ? window.startToRunDaySlots(n) : runDaySlots(n)) : []);
+  const wantDays = Math.max(1, Number(recDays) || (startToRun ? 1 : 3));
+  // Allow 1–2 day on-ramps (Start to Run / near-zero fitness); otherwise keep 2–6.
+  const n = startToRun || wantDays <= 2
+    ? Math.max(1, Math.min(3, wantDays))
+    : Math.max(2, Math.min(6, wantDays));
+  const wantsRun = sport === "run" || sport === "walk" || sport === "triathlon" || sport === "duathlon" || sport === "aquathlon";
+  const useGentleSlots = startToRun || n <= 2;
+  const run = free(wantsRun
+    ? (useGentleSlots ? window.startToRunDaySlots(n) : runDaySlots(n))
+    : []);
   const strength = wantStrength && run.length ? free([run.includes(0) ? 0 : run[0]]) : [];
   // Triathlon week template (Triathlete 20-week / ~15-55-30 time split):
   // ~3 swim (frequency for technique), 2–3 bike (volume on the bike), run days as chosen.
@@ -1467,9 +1876,11 @@ window.inferPresetFromEvent = function inferPresetFromEvent(sport, ev) {
 
 // Sport-specific weekly volume → experience. Cycling 50 km/week is still beginner;
 // swimming uses km of swimming (e.g. 2 km/week beginner, 6+ advanced).
+// Run: ~20 km/week is already past beginner (easy long-run territory for many); 45+ advanced.
 window.experienceFromWeeklyKm = function experienceFromWeeklyKm(km, sport = "run") {
   const n = Number(km);
-  if (!(n > 0)) return "intermediate";
+  // 0 / blank = just starting (Start to Run / fitness), not intermediate.
+  if (!(n > 0)) return "beginner";
   if (sport === "bike") {
     if (n < 100) return "beginner";
     if (n < 180) return "intermediate";
@@ -1485,9 +1896,14 @@ window.experienceFromWeeklyKm = function experienceFromWeeklyKm(km, sport = "run
     if (n < 150) return "intermediate";
     return "advanced";
   }
-  // run + walk + triathlon / duathlon / aquathlon (run leg volume)
-  if (n < 25) return "beginner";
-  if (n < 50) return "intermediate";
+  if (sport === "walk") {
+    if (n < 15) return "beginner";
+    if (n < 35) return "intermediate";
+    return "advanced";
+  }
+  // run + triathlon / duathlon / aquathlon (run leg volume)
+  if (n < 20) return "beginner";
+  if (n < 45) return "intermediate";
   return "advanced";
 };
 
@@ -1500,8 +1916,8 @@ window.experienceThresholds = function experienceThresholds(sport = "run") {
     };
   }
   if (sport === "swim") return { beginner: 3, intermediate: 6, unit: "km/week in the pool" };
-  if (sport === "walk") return { beginner: 20, intermediate: 40, unit: "km/week of walking" };
-  return { beginner: 25, intermediate: 50, unit: "km/week of running" };
+  if (sport === "walk") return { beginner: 15, intermediate: 35, unit: "km/week of walking" };
+  return { beginner: 20, intermediate: 45, unit: "km/week of running" };
 };
 
 window.needsDedicatedLongDay = function needsDedicatedLongDay(sport, presetId, custom) {
@@ -1615,7 +2031,7 @@ window.eventReachability = function eventReachability({
   };
 };
 
-// Display-only km text (same as Garmin): keep full-precision values in day[2].
+// Display-only km text (same as Garmin): keep full-precision values in day.km.
 const fmtKmLabel = (n) => {
   const x = Number(n);
   if (!Number.isFinite(x)) return String(n ?? "");
@@ -1627,9 +2043,26 @@ function daysFor(sport, phase, km, longKm, raceDay, isRaceWeek, distances, opts 
   const wantStrength = !!opts.strength;
   // Base gets lighter VO₂ / interval quality; Build/Peak mix intervals, cruise and MP.
   const hasQuality = ["Base", "Build", "Peak"].includes(phase) && !isRaceWeek;
-  const days = Array.from({ length: 7 }, () => ["rest", "Rest"]);
+  const days = Array.from({ length: 7 }, () => window.makePlanDay("rest", "Rest", { estimate: false }));
 
-  const set = (i, kind, label, run) => { days[i] = run != null ? [kind, label, run] : [kind, label]; };
+  const set = (i, kind, label, run) => {
+    days[i] = window.makePlanDay(kind, label, { km: run });
+  };
+  const setBrick = (i, label, runKm) => {
+    const legs = estimateBrickLegs(label, {
+      runKm: runKm > 0 ? runKm : null,
+      sportHint: sport,
+    });
+    days[i] = window.makePlanDay("brick", label, { km: runKm, legs });
+  };
+  const appendToDay = (i, addText) => {
+    const cur = window.normalizePlanDay(days[i]);
+    days[i] = window.makePlanDay(cur.kind, `${cur.label} + ${addText}`, {
+      km: cur.km,
+      hours: cur.hours,
+      legs: cur.legs,
+    });
+  };
 
   if (isRaceWeek) {
     const name = distances.label || "Race";
@@ -1671,7 +2104,8 @@ function daysFor(sport, phase, km, longKm, raceDay, isRaceWeek, distances, opts 
             ];
         for (const [i, day] of preRace) {
           if (i < 0 || used.has(i)) continue;
-          set(i, day[0], day[1], day[2]);
+          if (day[0] === "brick") setBrick(i, day[1], day[2]);
+          else set(i, day[0], day[1], day[2]);
           used.add(i);
         }
       }
@@ -1713,16 +2147,15 @@ function daysFor(sport, phase, km, longKm, raceDay, isRaceWeek, distances, opts 
     set(longSwim, "swim", `Long swim ${fmtKmLabel(longKm)} km`);
     if (wantStrength) {
       freeSwim(opts.strengthWeekdays, [otherSwim[0] ?? swimIdx[0] ?? 0]).forEach((i) => {
-        const [kind, label, run] = days[i];
-        if (kind === "rest") set(i, "swim", "Strength");
-        else days[i] = [kind, `${label} + strength`, run];
+        if (window.dayKind(days[i]) === "rest") set(i, "swim", "Strength");
+        else appendToDay(i, "strength");
       });
     }
     freeSwim(opts.runWeekdays, []).forEach((i) => {
-      if (days[i][0] === "rest") set(i, "run", "Easy run 30–40'", 5);
+      if (window.dayKind(days[i]) === "rest") set(i, "run", "Easy run 30–40'", 5);
     });
     freeSwim(opts.bikeWeekdays, []).forEach((i) => {
-      if (days[i][0] === "rest") set(i, "bike", "Easy spin 45–60'");
+      if (window.dayKind(days[i]) === "rest") set(i, "bike", "Easy spin 45–60'");
     });
     return days;
   }
@@ -1749,16 +2182,15 @@ function daysFor(sport, phase, km, longKm, raceDay, isRaceWeek, distances, opts 
     set(longBike, kind, longLabel);
     if (wantStrength) {
       freeBike(opts.strengthWeekdays, [otherBike[0] ?? bikeIdx[0] ?? 0]).forEach((i) => {
-        const [dayKind, label, run] = days[i];
-        if (dayKind === "rest") set(i, kind, "Strength");
-        else days[i] = [dayKind, `${label} + strength`, run];
+        if (window.dayKind(days[i]) === "rest") set(i, kind, "Strength");
+        else appendToDay(i, "strength");
       });
     }
     freeBike(opts.runWeekdays, []).forEach((i) => {
-      if (days[i][0] === "rest") set(i, "run", "Easy run 30–40'", 5);
+      if (window.dayKind(days[i]) === "rest") set(i, "run", "Easy run 30–40'", 5);
     });
     freeBike(opts.swimWeekdays, []).forEach((i) => {
-      if (days[i][0] === "rest") set(i, "swim", "Swim technique + easy");
+      if (window.dayKind(days[i]) === "rest") set(i, "swim", "Swim technique + easy");
     });
     return days;
   }
@@ -1782,16 +2214,15 @@ function daysFor(sport, phase, km, longKm, raceDay, isRaceWeek, distances, opts 
     set(longIdxW, "long", `Long walk ${fmtKmLabel(longKm)}`, longKm);
     if (wantStrength) {
       freeWalk(opts.strengthWeekdays, [easyIdxW[0] ?? walkIdx[0] ?? 0]).forEach((i) => {
-        const [kind, label, run] = days[i];
-        if (kind === "rest") set(i, "walk", "Strength");
-        else days[i] = [kind, `${label} + strength`, run];
+        if (window.dayKind(days[i]) === "rest") set(i, "walk", "Strength");
+        else appendToDay(i, "strength");
       });
     }
     freeWalk(opts.swimWeekdays, []).forEach((i) => {
-      if (days[i][0] === "rest") set(i, "swim", "Swim technique + easy");
+      if (window.dayKind(days[i]) === "rest") set(i, "swim", "Swim technique + easy");
     });
     freeWalk(opts.bikeWeekdays, []).forEach((i) => {
-      if (days[i][0] === "rest") set(i, "bike", "Easy spin 45–60'");
+      if (window.dayKind(days[i]) === "rest") set(i, "bike", "Easy spin 45–60'");
     });
     return days;
   }
@@ -1831,19 +2262,20 @@ function daysFor(sport, phase, km, longKm, raceDay, isRaceWeek, distances, opts 
   );
 
   const addOn = (i, extra) => {
-    const [kind, label, run] = days[i];
-    if (kind === "rest") set(i, extra.kind, extra.label, extra.km);
-    else {
-      const addLabel = extra.detail || extra.short;
-      days[i] = [kind, `${label} + ${addLabel}`, run];
-    }
+    if (window.dayKind(days[i]) === "rest") set(i, extra.kind, extra.label, extra.km);
+    else appendToDay(i, extra.detail || extra.short || extra.label || "session");
   };
 
   if (!runIdx.includes(4) && !swimDays.includes(4) && !bikeDays.includes(4)) set(4, "rest", "Rest");
 
   easyIdx.forEach((i, n) => {
     const easyKm = Math.max(3, split.easies[n] || 4);
-    set(i, "run", `Run ${fmtKmLabel(easyKm)} easy`, easyKm);
+    // Optional walk/run mix on general fitness: alternate some easy days as walk–jog.
+    if (opts.walkrunMix && n % 2 === 0) {
+      set(i, "walkrun", `Walk–jog ${fmtKmLabel(easyKm)} · easy`, easyKm);
+    } else {
+      set(i, "run", `Run ${fmtKmLabel(easyKm)} easy`, easyKm);
+    }
   });
   if (qualityIdx != null && split.quality) {
     const q = qualitySessionSpec(phase, Number(opts.weekNum) || 1, split.quality);
@@ -1869,9 +2301,9 @@ function daysFor(sport, phase, km, longKm, raceDay, isRaceWeek, distances, opts 
   swimDays.forEach((i, n) => {
     const isAquaBrick = !!(sport === "aquathlon" && brick && i === brickSwimDay);
     if (isAquaBrick) {
-      const [kind, label, run] = days[i];
-      if (kind === "rest") set(i, "brick", brick);
-      else days[i] = ["brick", `${label} · ${brick}`, run];
+      const runKm = window.dayKm(days[i]);
+      const label = window.dayKind(days[i]) === "rest" ? brick : `${window.dayLabel(days[i])} · ${brick}`;
+      setBrick(i, label, runKm || undefined);
       return;
     }
     const label = sport === "triathlon" || sport === "swim" || sport === "aquathlon"
@@ -1883,9 +2315,9 @@ function daysFor(sport, phase, km, longKm, raceDay, isRaceWeek, distances, opts 
     const isBrickDay = !!((sport === "triathlon" || sport === "duathlon") && brick && i === brickBikeDay);
     const isKey = isBrickDay || n === bikeDays.length - 1;
     if (isBrickDay) {
-      const [kind, label, run] = days[i];
-      if (kind === "rest") set(i, "brick", brick);
-      else days[i] = ["brick", `${label} · ${brick}`, run];
+      const runKm = window.dayKm(days[i]);
+      const label = window.dayKind(days[i]) === "rest" ? brick : `${window.dayLabel(days[i])} · ${brick}`;
+      setBrick(i, label, runKm || undefined);
       return;
     }
     const label = bikeSessionLabel(sport, phase, band, isKey, distances);
@@ -1898,7 +2330,13 @@ function daysFor(sport, phase, km, longKm, raceDay, isRaceWeek, distances, opts 
     });
   });
   strengthDays.forEach((i) => {
-    addOn(i, { kind: days[i][0] === "rest" ? "run" : days[i][0], label: "Strength", short: "strength", km: days[i][2] });
+    const kind = window.dayKind(days[i]);
+    addOn(i, {
+      kind: kind === "rest" ? "run" : kind,
+      label: "Strength",
+      short: "strength",
+      km: window.dayKm(days[i]) || undefined,
+    });
   });
   return days;
 }
@@ -2066,13 +2504,13 @@ const AGENDA_IMPORTANT_KINDS = new Set(["long", "quality", "brick", "race"]);
 function clonePlanWeeks(weeks) {
   return (weeks || []).map((w) => ({
     ...w,
-    days: (w.days || []).map((d) => (Array.isArray(d) ? d.slice() : d)),
+    days: (w.days || []).map((d) => window.normalizePlanDay(d)),
   }));
 }
 window.clonePlanWeeks = clonePlanWeeks;
 
 function dayReplaceCost(day) {
-  const k = day?.[0];
+  const k = window.dayKind(day);
   if (!k || k === "rest") return 0;
   if (k === "walk") return 1;
   if (k === "bike" || k === "swim" || k === "walkswim") return 2;
@@ -2090,7 +2528,7 @@ function findSlotForImportant(week, kind, blocked) {
     if (blocked.has(i)) continue;
     const day = week.days[i];
     if (!day) continue;
-    if (AGENDA_IMPORTANT_KINDS.has(day[0])) continue;
+    if (AGENDA_IMPORTANT_KINDS.has(window.dayKind(day))) continue;
     const cost = dayReplaceCost(day);
     if (cost < bestCost) {
       best = i;
@@ -2102,8 +2540,9 @@ function findSlotForImportant(week, kind, blocked) {
 }
 
 function dayShowsEvent(day, eventName) {
-  return !!(day && (day[0] === "event" || day[0] === "rest" || day[0] === "race")
-    && String(day[1] || "").includes(eventName));
+  const kind = window.dayKind(day);
+  return !!(day && (kind === "event" || kind === "rest" || kind === "race")
+    && String(window.dayLabel(day) || "").includes(eventName));
 }
 
 /**
@@ -2151,15 +2590,15 @@ window.applyAgendaEventToWeeks = function applyAgendaEventToWeeks(weeks, planSta
       : (soft ? `${ev.name} · travel / easy` : ev.name);
     let next;
     if (!items.length) {
-      next = ["rest", soft ? `${ev.name} · travel / easy` : `${ev.name}`];
+      next = window.makePlanDay("rest", soft ? `${ev.name} · travel / easy` : `${ev.name}`, { estimate: false });
     } else if (!(load > 0) && soft) {
-      next = ["event", label];
+      next = window.makePlanDay("event", label, { estimate: false });
     } else {
-      next = load > 0 ? ["event", label, load] : ["event", label];
+      next = window.makePlanDay("event", label, { km: load > 0 ? load : undefined });
     }
 
-    if (!already && prev && AGENDA_IMPORTANT_KINDS.has(prev[0])) {
-      displaced.push({ weekIdx, day: prev.slice(), kind: prev[0] });
+    if (!already && prev && AGENDA_IMPORTANT_KINDS.has(window.dayKind(prev))) {
+      displaced.push({ weekIdx, day: window.normalizePlanDay(prev), kind: window.dayKind(prev) });
     }
     if (!already && JSON.stringify(prev) !== JSON.stringify(next)) {
       week.days[dayIdx] = next;
@@ -2170,6 +2609,27 @@ window.applyAgendaEventToWeeks = function applyAgendaEventToWeeks(weeks, planSta
     if (load > 0) week.long = Math.max(Number(week.long) || 0, load);
   });
 
+  // Clear stale woven copies of this event outside the true date window
+  // (e.g. left on Sat after a weekday mismatch while the race is Sun).
+  const entryDates = new Set(entries.map((e) => String(e.date).slice(0, 10)));
+  weeks.forEach((week, weekIdx) => {
+    if (!week?.days) return;
+    const weekStart = pgAdd(planStart, weekIdx * 7);
+    week.days.forEach((d, i) => {
+      if (!dayShowsEvent(d, ev.name)) return;
+      const ds = pgYmd(pgAdd(weekStart, i));
+      if (entryDates.has(ds)) return;
+      const nextDs = pgYmd(pgAdd(weekStart, i + 1));
+      const protect = !soft && entryDates.has(nextDs);
+      week.days[i] = window.makePlanDay(
+        "rest",
+        protect ? "Rest (protect event)" : "Rest / easy walk",
+        { estimate: false },
+      );
+      changed = true;
+    });
+  });
+
   // Hard races: drop a same-week long that isn't the event day (race is the key session).
   if (!soft) {
     blockedByWeek.forEach((daySet, weekIdx) => {
@@ -2177,8 +2637,8 @@ window.applyAgendaEventToWeeks = function applyAgendaEventToWeeks(weeks, planSta
       if (!week?.days) return;
       week.days.forEach((d, i) => {
         if (daySet.has(i)) return;
-        if (d?.[0] !== "long") return;
-        week.days[i] = ["rest", "Rest / easy walk"];
+        if (window.dayKind(d) !== "long") return;
+        week.days[i] = window.makePlanDay("rest", "Rest / easy walk", { estimate: false });
         const bit = `The planned long comes out so you don't stack it with ${ev.name}.`;
         if (!String(week.note || "").includes(bit)) {
           week.note = [week.note, bit].filter(Boolean).join(" ");
@@ -2203,7 +2663,7 @@ window.applyAgendaEventToWeeks = function applyAgendaEventToWeeks(weeks, planSta
     const week = weeks[weekIdx];
     const blocked = new Set(blockedByWeek.get(weekIdx) || []);
     week.days.forEach((d, i) => {
-      if (AGENDA_IMPORTANT_KINDS.has(d?.[0])) blocked.add(i);
+      if (AGENDA_IMPORTANT_KINDS.has(window.dayKind(d))) blocked.add(i);
     });
     return findSlotForImportant(week, "long", blocked);
   };
@@ -2226,7 +2686,7 @@ window.applyAgendaEventToWeeks = function applyAgendaEventToWeeks(weeks, planSta
     }
     if (slot < 0) {
       const week = weeks[item.weekIdx];
-      const miss = `Could not place “${item.day[1]}” around ${ev.name} — shorten it when you return.`;
+      const miss = `Could not place “${window.dayLabel(item.day)}” around ${ev.name} — shorten it when you return.`;
       if (!String(week.note || "").includes(miss)) {
         week.note = [week.note, miss].filter(Boolean).join(" ");
         changed = true;
@@ -2235,7 +2695,7 @@ window.applyAgendaEventToWeeks = function applyAgendaEventToWeeks(weeks, planSta
     }
     const target = weeks[targetWeekIdx];
     target.days[slot] = item.day;
-    const bit = `Moved “${item.day[1]}” to ${names[slot]} for ${ev.name}.`;
+    const bit = `Moved “${window.dayLabel(item.day)}” to ${names[slot]} for ${ev.name}.`;
     if (!String(target.note || "").includes(bit)) {
       target.note = [target.note, bit].filter(Boolean).join(" ");
     }
@@ -2247,7 +2707,7 @@ window.applyAgendaEventToWeeks = function applyAgendaEventToWeeks(weeks, planSta
       }
     }
     moves.push({
-      session: item.day[1],
+      session: window.dayLabel(item.day),
       kind: item.kind,
       toWeek: target.wk,
       toDay: names[slot],
@@ -2282,7 +2742,10 @@ function weaveEventIntoWeek(weeks, start, ev) {
   if (!week || wk > weeks.length) return;
   const dayIdx = (date.getDay() + 6) % 7;
   const soft = !!(ev.soft || window.eventIsSoftKind(ev.kind));
-  const longIdx = week.days.findIndex((d) => d[0] === "long" || d[0] === "event" || d[0] === "race");
+  const longIdx = week.days.findIndex((d) => {
+    const k = window.dayKind(d);
+    return k === "long" || k === "event" || k === "race";
+  });
   const items = Array.isArray(ev.items) ? ev.items : [];
   const evKm = Number(ev.km) || window.legDayLoadKm({ items }) || 0;
   let km = evKm || (soft ? 0 : week.long);
@@ -2296,11 +2759,11 @@ function weaveEventIntoWeek(weeks, start, ev) {
     label = `${ev.name}: ${pre} + ${fmtKmLabel(evKm)} + ${post} = ${fmtKmLabel(week.long)} km`;
     km = week.long;
   }
-  const prev = week.days[dayIdx] ? week.days[dayIdx].slice() : null;
+  const prev = week.days[dayIdx] ? window.normalizePlanDay(week.days[dayIdx]) : null;
   if (!items.length && !(evKm > 0) && soft) {
-    week.days[dayIdx] = ["rest", `${ev.name} · easy / holiday`];
+    week.days[dayIdx] = window.makePlanDay("rest", `${ev.name} · easy / holiday`, { estimate: false });
   } else {
-    week.days[dayIdx] = ["event", label, km || undefined];
+    week.days[dayIdx] = window.makePlanDay("event", label, { km: km || undefined });
   }
   if (km > 0) week.long = Math.max(week.long || 0, km);
   week.focus = week.focus && week.focus.includes(ev.name) ? week.focus : ev.name;
@@ -2309,22 +2772,26 @@ function weaveEventIntoWeek(weeks, start, ev) {
     ? [`${ev.name} on ${names[dayIdx]} — keep surrounding days easy.`]
     : [`${ev.name} on ${names[dayIdx]} is this week's key session.`];
   if (!soft && longIdx >= 0 && longIdx !== dayIdx) {
-    week.days[longIdx] = ["rest", longIdx === dayIdx - 1 ? "Rest (protect event)" : "Rest / easy walk"];
+    week.days[longIdx] = window.makePlanDay(
+      "rest",
+      longIdx === dayIdx - 1 ? "Rest (protect event)" : "Rest / easy walk",
+      { estimate: false },
+    );
     bits.push(`The planned long on ${names[longIdx]} comes out so you don't stack two longs.`);
   }
-  if (!soft && dayIdx > 0 && ["long", "quality"].includes(week.days[dayIdx - 1][0])) {
-    week.days[dayIdx - 1] = ["rest", "Rest (protect event)"];
+  if (!soft && dayIdx > 0 && ["long", "quality"].includes(window.dayKind(week.days[dayIdx - 1]))) {
+    week.days[dayIdx - 1] = window.makePlanDay("rest", "Rest (protect event)", { estimate: false });
   }
   // Soft events (and hard events that land on the long day): relocate the displaced key session.
-  if (prev && AGENDA_IMPORTANT_KINDS.has(prev[0])) {
+  if (prev && AGENDA_IMPORTANT_KINDS.has(window.dayKind(prev))) {
     const blocked = new Set([dayIdx]);
     week.days.forEach((d, i) => {
-      if (AGENDA_IMPORTANT_KINDS.has(d?.[0])) blocked.add(i);
+      if (AGENDA_IMPORTANT_KINDS.has(window.dayKind(d))) blocked.add(i);
     });
-    const slot = findSlotForImportant(week, prev[0], blocked);
+    const slot = findSlotForImportant(week, window.dayKind(prev), blocked);
     if (slot >= 0) {
       week.days[slot] = prev;
-      bits.push(`Moved “${prev[1]}” to ${names[slot]}.`);
+      bits.push(`Moved “${window.dayLabel(prev)}” to ${names[slot]}.`);
     }
   }
   week.note = [week.note, bits.join(" ")].filter(Boolean).join(" ");
@@ -2357,27 +2824,38 @@ function applyMultiDayBackToBacks(weeks, opts = {}) {
     // First eligible, then every 3rd — enough stimulus without stacking fatigue weekly.
     if (eligible !== 1 && eligible % 3 !== 1) return;
 
-    const longIdx = week.days.findIndex((d) => d && (d[0] === "long" || (bikeish && /long/i.test(String(d[1] || "")))));
+    const longIdx = week.days.findIndex((d) => d && (
+      window.dayKind(d) === "long"
+      || (bikeish && /long/i.test(String(window.dayLabel(d) || "")))
+    ));
     if (longIdx < 0) return;
 
     const candidates = [longIdx - 1, longIdx + 1].filter((i) => i >= 0 && i <= 6);
     let slot = -1;
     for (const i of candidates) {
-      const kind = week.days[i]?.[0];
+      const kind = window.dayKind(week.days[i]);
       if (!kind || kind === "busy" || kind === "race" || kind === "event" || kind === "brick" || kind === "quality") continue;
       slot = i;
       if (kind === "rest" || kind === "run" || kind === "walk" || kind === "bike" || kind === "ski") break;
     }
     if (slot < 0) return;
 
-    const longKm = Number(week.long) || Number(week.days[longIdx][2]) || 0;
+    const longKm = Number(week.long) || window.dayKm(week.days[longIdx]) || 0;
     const backKm = Math.max(foot ? 6 : 20, Math.round((longKm || (foot ? 12 : 40)) * 0.7));
     if (bikeish) {
       const kind = sport === "ski" ? "ski" : "bike";
-      week.days[slot] = [kind, `Back-to-back · endurance on tired legs ~${fmtKmLabel(backKm)} km`, backKm];
+      week.days[slot] = window.makePlanDay(
+        kind,
+        `Back-to-back · endurance on tired legs ~${fmtKmLabel(backKm)} km`,
+        { km: backKm },
+      );
     } else {
       const kind = sport === "walk" ? "walk" : "run";
-      week.days[slot] = [kind, `Back-to-back · ${fmtKmLabel(backKm)} easy on tired legs`, backKm];
+      week.days[slot] = window.makePlanDay(
+        kind,
+        `Back-to-back · ${fmtKmLabel(backKm)} easy on tired legs`,
+        { km: backKm },
+      );
     }
     week.note = [week.note, "Back-to-back long weekend — practise performing on tired legs for the multi-day."]
       .filter(Boolean).join(" ");
@@ -2405,7 +2883,7 @@ function applyGoalEventWindow(weeks, planStart, eventStart, eventEnd, legs, even
     const load = window.legDayLoadKm(leg);
     const label = window.legDayLabel(leg, eventName, multi ? i + 1 : null);
     const dayKind = !leg.items.length ? "rest" : (soft ? "event" : "race");
-    week.days[dayIdx] = load > 0 ? [dayKind, label, load] : [dayKind, label];
+    week.days[dayIdx] = window.makePlanDay(dayKind, label, { km: load > 0 ? load : undefined });
     if (load > 0) week.long = Math.max(week.long || 0, load);
     week.focus = eventName;
     if (multi && i === 0) {
@@ -2423,8 +2901,8 @@ function applyGoalEventWindow(weeks, planStart, eventStart, eventEnd, legs, even
     week.days.forEach((day, d) => {
       const ds = pgYmd(pgAdd(weekStart, d));
       if (ds >= eventStart && ds <= (eventEnd || eventStart)) return;
-      if (["long", "quality"].includes(day[0])) {
-        week.days[d] = ["rest", "Rest (event window)"];
+      if (["long", "quality"].includes(window.dayKind(day))) {
+        week.days[d] = window.makePlanDay("rest", "Rest (event window)", { estimate: false });
       }
     });
   });
@@ -2514,8 +2992,10 @@ function researchForSport(sport, goalType = "race", program = "standard") {
 window.researchForSport = researchForSport;
 
 function daysForStartToRun(stage, opts = {}, raceDay = 5, isRaceWeek = false, distances = {}) {
-  const days = Array.from({ length: 7 }, () => ["rest", "Rest"]);
-  const set = (i, kind, label, run) => { days[i] = run != null ? [kind, label, run] : [kind, label]; };
+  const days = Array.from({ length: 7 }, () => window.makePlanDay("rest", "Rest", { estimate: false }));
+  const set = (i, kind, label, run) => {
+    days[i] = window.makePlanDay(kind, label, { km: run });
+  };
   const busySet = new Set(normalizeWeekdays(opts.busyWeekdays, []));
   const freeDays = (list, fallback) => normalizeWeekdays(list, fallback).filter((d) => !busySet.has(d));
   const freq = window.startToRunFreq(opts.runDays || 1);
@@ -2541,9 +3021,11 @@ function daysForStartToRun(stage, opts = {}, raceDay = 5, isRaceWeek = false, di
   if (opts.strength && slots.length) {
     const strengthDays = freeDays(opts.strengthWeekdays, [slots[0]]);
     strengthDays.slice(0, 1).forEach((i) => {
-      const [kind, existing, run] = days[i];
-      if (kind === "rest") set(i, "run", "Strength (bodyweight / light)", undefined);
-      else days[i] = [kind, `${existing} + strength`, run];
+      if (window.dayKind(days[i]) === "rest") set(i, "run", "Strength (bodyweight / light)", undefined);
+      else {
+        const cur = window.normalizePlanDay(days[i]);
+        days[i] = window.makePlanDay(cur.kind, `${cur.label} + strength`, { km: cur.km, hours: cur.hours, legs: cur.legs });
+      }
     });
   }
   return days;
@@ -2768,7 +3250,9 @@ window.generateTrainingPlan = function generateTrainingPlan(input) {
       };
       const days = daysForStartToRun(stage, dayOpts, raceDay, isRaceWeek, { ...distances, label: eventName });
       busyWeekdays.forEach((d) => {
-        if (!isRaceWeek || d !== raceDay) days[d] = ["rest", "Busy"];
+        if (!isRaceWeek || d !== raceDay) {
+          days[d] = window.makePlanDay("rest", "Busy", { estimate: false });
+        }
       });
       const sessionKm = window.startToRunEstKm(stage);
       const weekKm = isRaceWeek ? (distances.run || 5) : Math.round(sessionKm * freq * 10) / 10;
@@ -2847,7 +3331,7 @@ window.generateTrainingPlan = function generateTrainingPlan(input) {
       goal_type: goalType,
       program: "start_to_run",
       phases,
-      weeks,
+      weeks: window.normalizePlanWeeks(blankPastDaysInFirstWeek(weeks, start, todayDate)),
       paces: defaultPaces("run"),
       sources,
       roadmap: buildRoadmap(after, raceEnd, eventName),
@@ -2911,10 +3395,13 @@ window.generateTrainingPlan = function generateTrainingPlan(input) {
       busyWeekdays,
       longWeekday,
       weekNum: wk,
+      walkrunMix: !!(isFitness && input.walkrunMix),
     };
     const days = daysFor(sport, phase.name, km, longKm, raceDay, isRaceWeek, { ...distances, label: eventName }, dayOpts);
     busyWeekdays.forEach((d) => {
-      if (!isRaceWeek || d !== raceDay) days[d] = ["rest", "Busy"];
+      if (!isRaceWeek || d !== raceDay) {
+        days[d] = window.makePlanDay("rest", "Busy", { estimate: false });
+      }
     });
     const brick = !isRaceWeek
       ? (sport === "triathlon" ? brickLabel(phase.name, band, wk)
@@ -3053,7 +3540,7 @@ window.generateTrainingPlan = function generateTrainingPlan(input) {
     experience,
     goal_type: goalType,
     phases,
-    weeks,
+    weeks: window.normalizePlanWeeks(blankPastDaysInFirstWeek(weeks, start, todayDate)),
     paces: defaultPaces(templateSport),
     sources,
     roadmap: buildRoadmap(after, raceEnd, eventName),

@@ -109,6 +109,7 @@
   }
 
   function sportLabel(cat) {
+    if (typeof window.activityFamilyLabel === "function") return window.activityFamilyLabel(cat);
     if (typeof YEAR_SPORT_LABEL === "function") return YEAR_SPORT_LABEL(cat);
     if (typeof tt === "function") {
       const v = tt(`sport.${cat}`);
@@ -128,12 +129,14 @@
   }
 
   function buildSportMix(acts) {
-    const cats = ["run", "bike", "swim", "walk", "ski", "ebike"];
+    const cats = typeof window.activityYearSports === "function"
+      ? window.activityYearSports(acts)
+      : ["run", "bike", "swim", "walk", "ski", "ebike", "strength", "water", "other"];
     const totals = {};
     let totalSec = 0;
     let totalSessions = 0;
     (acts || []).forEach((a) => {
-      if (!cats.includes(a.cat)) return;
+      if (!a.cat) return;
       if (!totals[a.cat]) totals[a.cat] = { cat: a.cat, sec: 0, sessions: 0, rawDist: 0 };
       const sec = typeof durationSec === "function" ? durationSec(a.time) : 0;
       totals[a.cat].sec += sec;
@@ -199,7 +202,9 @@
         const ds = ymd(date);
         if (ds < fromYmd || ds > toYmd) return;
         if (date > now) return;
-        const [kind, label, km] = day;
+        const kind = typeof window.dayKind === "function" ? window.dayKind(day) : (day?.kind || day?.[0]);
+        const label = typeof window.dayLabel === "function" ? window.dayLabel(day) : (day?.label || day?.[1] || "");
+        const km = typeof window.dayKm === "function" ? window.dayKm(day) : (Number(day?.km ?? day?.[2]) || null);
         const wanted = plannedSportCats(kind);
         if (!wanted.length || (typeof BUSY !== "undefined" && BUSY[ds])) return;
         // Same rule as plan "missed": only sessions that matter for the goal event.
@@ -212,6 +217,9 @@
           kind,
           label: typeof fmtPlanLabel === "function" ? fmtPlanLabel(label) : label,
           km,
+          hours: typeof window.dayHours === "function" ? window.dayHours(day) : null,
+          legs: typeof window.dayLegs === "function" ? window.dayLegs(day) : null,
+          day,
         };
         // planDayDone already counts ±MATCH_FLEX_DAYS early/late matches as done.
         if (typeof planDayDone === "function" && planDayDone(plan, dayActs, acts)) done += 1;

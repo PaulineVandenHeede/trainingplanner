@@ -1,6 +1,5 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "jsr:@supabase/supabase-js@2";
-
 const CORS = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
@@ -15,13 +14,14 @@ const DETAIL_FETCH_BUDGET = 35;
 const MAX_429_RETRIES = 4;
 const ADMIN_SPLIT_BUDGET = 12;
 const ADMIN_SPLIT_LOOKBACK_DAYS = 800;
-/** Hardcoded owners — env can add more, never remove these. */
-const HARD_ADMIN_IDS = new Set([
-  "d2ca7333-0d4f-4afe-92af-41d40e6158ac",
-]);
+/** Inlined from _shared/admin-auth.ts (deploy ships index.ts only). */
+type AdminAuthUser = {
+  id: string;
+  app_metadata?: Record<string, unknown> | null;
+} | null | undefined;
 
-function adminIds(): Set<string> {
-  const out = new Set(HARD_ADMIN_IDS);
+function envAdminIds(): Set<string> {
+  const out = new Set<string>();
   const extra = Deno.env.get("ADMIN_USER_IDS") || "";
   for (const part of extra.split(",")) {
     const id = part.trim().toLowerCase();
@@ -30,8 +30,45 @@ function adminIds(): Set<string> {
   return out;
 }
 
-function isAdmin(userId: string) {
-  return adminIds().has(String(userId || "").toLowerCase());
+function hasAdminMetadata(user: AdminAuthUser): boolean {
+  const meta = user?.app_metadata || {};
+  if (meta.admin === true || meta.admin === "true" || meta.admin === 1) return true;
+  const role = String(meta.role || "").trim().toLowerCase();
+  return role === "admin";
+}
+
+function isAdminUser(user: AdminAuthUser): boolean {
+  if (!user?.id) return false;
+  if (hasAdminMetadata(user)) return true;
+  return envAdminIds().has(String(user.id).toLowerCase());
+}
+
+function jwtAal(authHeader: string): string {
+  try {
+    const token = String(authHeader || "").replace(/^Bearer\s+/i, "").trim();
+    const part = token.split(".")[1];
+    if (!part) return "aal1";
+    const b64 = part.replace(/-/g, "+").replace(/_/g, "/");
+    const pad = "=".repeat((4 - (b64.length % 4)) % 4);
+    const payload = JSON.parse(atob(b64 + pad)) as { aal?: string };
+    return String(payload.aal || "aal1").toLowerCase();
+  } catch {
+    return "aal1";
+  }
+}
+
+function adminMfaRequired(): boolean {
+  const raw = String(Deno.env.get("ADMIN_REQUIRE_MFA") || "").trim().toLowerCase();
+  return raw === "1" || raw === "true" || raw === "yes";
+}
+
+function assertAdminMfa(authHeader: string): { ok: true } | { ok: false; error: string } {
+  if (!adminMfaRequired()) return { ok: true };
+  if (jwtAal(authHeader) === "aal2") return { ok: true };
+  return {
+    ok: false,
+    error: "Admin MFA required. Enable multi-factor authentication, then sign in again.",
+  };
 }
 
 function json(body: unknown, status = 200) {
@@ -86,7 +123,9 @@ Deno.serve(async (req) => {
       return json(await handleSync(userClient, admin, user.id, body.full === true, body.today || ""));
     }
     if (action === "admin_sync") {
-      if (!isAdmin(user.id)) return json({ error: "Forbidden" }, 403);
+      if (!isAdminUser(user)) return json({ error: "Forbidden" }, 403);
+      const mfa = assertAdminMfa(auth);
+      if (!mfa.ok) return json({ error: mfa.error }, 403);
       const targetUserId = String(body.userId || "").trim().toLowerCase();
       if (!/^[0-9a-f-]{36}$/.test(targetUserId)) {
         return json({ error: "Valid userId required." }, 400);
@@ -166,24 +205,25 @@ async function handleSync(sb: Sb, admin: Sb, userId: string, full = false, today
     let detailBudget = DETAIL_FETCH_BUDGET;
 
     // Prefer fetching full detail for new activities first (richer raw), then fill from list summaries.
-    const ordered = [...summaries].sort((a, b) => {
-      const rowA = mapGarminToRow(userId, a, a, null);
-      const rowB = mapGarminToRow(userId, b, b, null);
-      const knownA = rowA ? index.exact.has(`${rowA.activity_type}|${rowA.started_at}`) : true;
-      const knownB = rowB ? index.exact.has(`${rowB.activity_type}|${rowB.started_at}`) : true;
+    const previewRows: { summary: Record<string, unknown>; preview: Awaited<ReturnType<typeof mapGarminToRow>> }[] = [];
+    for (const summary of summaries) {
+      const preview = await mapGarminToRow(sb, userId, summary, summary, null);
+      if (preview) previewRows.push({ summary, preview });
+    }
+    const ordered = previewRows.sort((a, b) => {
+      const knownA = index.exact.has(`${a.preview.activity_type}|${a.preview.started_at}`);
+      const knownB = index.exact.has(`${b.preview.activity_type}|${b.preview.started_at}`);
       if (knownA === knownB) return 0;
       return knownA ? 1 : -1;
     });
 
-    for (const summary of ordered) {
+    for (const { summary, preview } of ordered) {
       const id = activityIdOf(summary);
       if (!id) continue;
 
-      const preview = mapGarminToRow(userId, summary, summary, null);
-      if (!preview) continue;
       const key = `${preview.activity_type}|${preview.started_at}`;
       const existed = index.exact.has(key);
-      const cat = categorize(preview.activity_type) || categorize(String(preview.title || ""));
+      const cat = categorizeLocal(preview.activity_type);
       const stravaTwin = !existed
         ? findStravaTwin(index, cat, preview.started_at, preview.distance)
         : null;
@@ -219,7 +259,7 @@ async function handleSync(sb: Sb, admin: Sb, userId: string, full = false, today
         }
       }
 
-      const row = mapGarminToRow(userId, summary, detail, workouts);
+      const row = await mapGarminToRow(sb, userId, summary, detail, workouts);
       if (!row) continue;
       if (stravaTwin) {
         const stravaId = Number(stravaTwin.raw.stravaActivityId);
@@ -326,7 +366,7 @@ async function handleAdminSync(
 
   if (!enrichOnly) {
     try {
-      const sync = await handleSync(admin, admin, userId, full || true, day);
+      const sync = await handleSync(admin, admin, userId, full === true, day);
       added = Number(sync.added) || 0;
       updated = Number(sync.updated) || 0;
       total = Number(sync.total) || 0;
@@ -491,7 +531,7 @@ function distanceClose(a: number | null, b: number | null) {
 
 function findStravaTwin(
   index: CrossSourceIndex,
-  cat: string | null,
+  cat: ActivityFamily,
   startedAt: string,
   distance: number | null,
 ): CrossSourceRow | null {
@@ -502,7 +542,7 @@ function findStravaTwin(
   let bestDelta = Infinity;
   for (const row of index.rows) {
     if (row.source !== "strava-api") continue;
-    if (categorize(row.activity_type) !== cat) continue;
+    if (categorizeLocal(row.activity_type) !== cat) continue;
     if (!distanceClose(row.distance, distance)) continue;
     const got = startedMs(row.started_at);
     if (!Number.isFinite(got)) continue;
@@ -554,6 +594,10 @@ function isRateLimitError(err: unknown) {
   return err instanceof Error && /\(429\)/.test(err.message);
 }
 
+function isTransientGarminStatus(status: number) {
+  return status === 408 || status === 425 || status === 500 || status === 502 || status === 503 || status === 504;
+}
+
 async function obtainToken(apiKey: string): Promise<string> {
   let lastErr = "Garmin token failed";
   for (let attempt = 0; attempt <= MAX_429_RETRIES; attempt++) {
@@ -572,8 +616,12 @@ async function obtainToken(apiKey: string): Promise<string> {
       return text;
     }
     lastErr = garminError("token", res.status, text);
-    if (res.status !== 429 || attempt === MAX_429_RETRIES) break;
-    await sleep(parseRetrySeconds(text) * 1000);
+    const retryable = res.status === 429 || isTransientGarminStatus(res.status);
+    if (!retryable || attempt === MAX_429_RETRIES) break;
+    const waitSec = res.status === 429
+      ? parseRetrySeconds(text)
+      : Math.min(8, 2 ** attempt);
+    await sleep(waitSec * 1000);
   }
   throw new Error(lastErr);
 }
@@ -625,20 +673,29 @@ async function garminGet(token: string, path: string): Promise<unknown> {
       }
     }
     lastErr = garminError(path, res.status, text);
-    if (res.status !== 429 || attempt === MAX_429_RETRIES) break;
-    await sleep(parseRetrySeconds(text) * 1000);
+    const retryable = res.status === 429 || isTransientGarminStatus(res.status);
+    if (!retryable || attempt === MAX_429_RETRIES) break;
+    const waitSec = res.status === 429
+      ? parseRetrySeconds(text)
+      : Math.min(8, 2 ** attempt);
+    await sleep(waitSec * 1000);
   }
   throw new Error(lastErr);
 }
 
 function garminError(where: string, status: number, body: string) {
-  const snippet = String(body || "").replace(/\s+/g, " ").slice(0, 180);
+  const raw = String(body || "");
+  const looksHtml = /^\s*</.test(raw) || /<!DOCTYPE|<html/i.test(raw);
+  const snippet = looksHtml ? "" : raw.replace(/\s+/g, " ").slice(0, 180);
   if (status === 401 || status === 403) {
     return "Garmin rejected the key or token. Create a new Personal API key and save it again.";
   }
   if (status === 429) {
     const wait = parseRetrySeconds(body);
-    return `Garmin rate limit hit — wait about ${wait}s then Sync again. (${snippet || "429"})`;
+    return `Garmin rate limit hit — wait about ${wait}s then Sync again.`;
+  }
+  if (isTransientGarminStatus(status)) {
+    return `Garmin was temporarily unavailable (${status}) during ${where}. Wait a moment and Sync again.`;
   }
   return `Garmin ${where} failed (${status})${snippet ? `: ${snippet}` : ""}`;
 }
@@ -664,18 +721,6 @@ function pick(...vals: unknown[]) {
     if (v == null || v === "" || v === "--") continue;
     return v;
   }
-  return null;
-}
-
-function categorize(type: string) {
-  const t = String(type || "").toLowerCase();
-  if (t.includes("run") || t.includes("track") || t.includes("trail") || t.includes("treadmill")) return "run";
-  if (t.includes("swim") || t.includes("lap_swimming") || t.includes("open_water")) return "swim";
-  // E-bike before bike: "ebike" / "e_bike" also match the generic "bik" check.
-  if (/e[\s_-]*bike|electric[\s_-]*bike|ebiking/.test(t)) return "ebike";
-  if (t.includes("cycl") || t.includes("bik") || t.includes("ride") || t.includes("virtual_ride")) return "bike";
-  if (t.includes("ski") || t.includes("snowboard") || t.includes("piste")) return "ski";
-  if (t.includes("walk") || t.includes("hik")) return "walk";
   return null;
 }
 
@@ -718,18 +763,8 @@ function typeLabel(summary: Record<string, unknown>, detail: Record<string, unkn
   return String(pick(summary.activityTypeKey, detail.activityTypeKey) || "");
 }
 
-function displayTypeName(typeKey: string, summary: Record<string, unknown>, detail: Record<string, unknown>) {
-  const typeObj = pick(summary.activityType, detail.activityType, detail.activityTypeDTO) as Record<string, unknown> | null;
-  const pretty = typeObj && typeof typeObj === "object"
-    ? pick(typeObj.typeKey, typeObj.display)
-    : null;
-  const raw = String(pretty || typeKey || "Activity");
-  return raw
-    .replace(/_/g, " ")
-    .replace(/\b\w/g, (c) => c.toUpperCase());
-}
-
-function mapGarminToRow(
+async function mapGarminToRow(
+  sb: Sb,
   userId: string,
   summary: Record<string, unknown>,
   detail: Record<string, unknown>,
@@ -737,8 +772,9 @@ function mapGarminToRow(
 ) {
   const summaryDto = (dig(detail, ["summaryDTO"]) || dig(detail, ["summary"]) || {}) as Record<string, unknown>;
   const typeKey = typeLabel(summary, detail);
-  const cat = categorize(typeKey) || categorize(String(pick(summary.activityName, detail.activityName) || ""));
-  if (!cat) return null;
+  const activityName = String(pick(summary.activityName, detail.activityName, summaryDto.activityName) || "");
+  const resolved = await resolveActivityType(sb, "garmin", typeKey, activityName);
+  const cat = resolved.family;
 
   const startedRaw = pick(
     summary.startTimeLocal,
@@ -757,7 +793,9 @@ function mapGarminToRow(
     summaryDto.distance,
   ));
   let distance: number | null = null;
-  if (Number.isFinite(meters)) {
+  if (Number.isFinite(meters) && resolved.metrics !== "duration") {
+    distance = cat === "swim" ? meters : meters / 1000;
+  } else if (Number.isFinite(meters) && meters > 0) {
     distance = cat === "swim" ? meters : meters / 1000;
   }
 
@@ -785,7 +823,7 @@ function mapGarminToRow(
   } else if (Number.isFinite(avgSpeed) && avgSpeed > 0) {
     if (cat === "run" || cat === "walk") avgPace = formatPace(1000 / avgSpeed);
     else if (cat === "swim") avgPace = formatPace(100 / avgSpeed);
-    else if (cat === "bike" || cat === "ebike") {
+    else if (cat === "bike" || cat === "ebike" || cat === "water" || cat === "ski") {
       const kmh = avgSpeed * 3.6;
       avgPace = Number.isFinite(kmh) ? kmh.toFixed(1) : null;
     }
@@ -795,8 +833,8 @@ function mapGarminToRow(
     if (mins < 60) avgPace = formatPace(mins * 60);
   }
 
-  const title = String(pick(summary.activityName, detail.activityName, summaryDto.activityName) || displayTypeName(typeKey, summary, detail));
-  const activityType = displayTypeName(typeKey, summary, detail);
+  const title = activityName || resolved.name;
+  const activityType = resolved.slug;
   const id = activityIdOf(summary) || activityIdOf(detail);
 
   const moving = formatDuration(pick(summary.movingDuration, summaryDto.movingDuration, detail.movingDuration));
@@ -812,7 +850,7 @@ function mapGarminToRow(
   const signals = activitySignals(summary, detail, summaryDto);
 
   const raw: Record<string, unknown> = {
-    "Activity Type": activityType,
+    "Activity Type": resolved.name,
     Date: started,
     Title: title,
     Distance: distDisplay,
@@ -835,6 +873,8 @@ function mapGarminToRow(
     Source: "garmin-api",
     garminActivityId: id,
     garminTypeKey: typeKey,
+    typeSlug: resolved.slug,
+    typeFamily: resolved.family,
     garmin: detail,
     garminSummary: summary,
     garminWorkouts: workouts,
@@ -1012,10 +1052,13 @@ function findLocalGear(
 }
 
 function gearFitsActivity(type: string, activityType: string): boolean {
-  const cat = categorize(activityType);
+  const cat = categorizeLocal(activityType);
   if (type === "shoes") return cat === "run" || cat === "walk";
   if (type === "bike") return cat === "bike" || cat === "ebike";
   if (type === "swimsuit" || type === "wetsuit") return cat === "swim";
+  if (type === "kettlebell" || type === "dumbbells" || type === "barbell" || type === "bands" || type === "pullup" || type === "gym") {
+    return cat === "strength";
+  }
   return false;
 }
 
@@ -1213,8 +1256,8 @@ function resolveGearActivity(
   if (!hits?.length) return null;
   if (hits.length === 1) return hits[0];
   const typeKey = typeLabel(item, item);
-  const wanted = displayTypeName(typeKey, item, item);
-  const typed = hits.filter((hit) => hit.activityType === wanted);
+  const wantedFamily = categorizeLocal(typeKey);
+  const typed = hits.filter((hit) => categorizeLocal(hit.activityType) === wantedFamily);
   return typed.length === 1 ? typed[0] : null;
 }
 
@@ -2409,4 +2452,282 @@ async function unzipFit(bytes: Uint8Array) {
   }
 
   return findEmbeddedFit(buf);
+}
+
+/** Inlined activity-type resolver (deploy tooling only ships index.ts). */
+
+// deno-lint-ignore no-explicit-any
+type ActivityTypeSb = any;
+
+type ActivityFamily =
+  | "run"
+  | "swim"
+  | "bike"
+  | "ebike"
+  | "walk"
+  | "ski"
+  | "strength"
+  | "water"
+  | "other";
+
+type ActivityMetrics = "distance_pace" | "distance_speed" | "swim" | "duration";
+
+type ActivityProvider = "strava" | "garmin" | "manual" | "legacy";
+
+type ActivityTypeRow = {
+  slug: string;
+  name: string;
+  family: ActivityFamily;
+  metrics: ActivityMetrics;
+  user_id?: string | null;
+};
+
+type ResolvedActivityType = ActivityTypeRow & {
+  providerKey: string;
+  created: boolean;
+};
+
+const FAMILIES: ActivityFamily[] = [
+  "run", "swim", "bike", "ebike", "walk", "ski", "strength", "water", "other",
+];
+
+/** Compact key: lowercase, no spaces/underscores/hyphens (Strava TrailRun → trailrun). */
+function compactProviderKey(raw: string): string {
+  return String(raw || "")
+    .trim()
+    .replace(/([a-z])([A-Z])/g, "$1$2")
+    .toLowerCase()
+    .replace(/[\s_-]+/g, "");
+}
+
+/** Spaced key: lowercase words (TrailRun / trail_running → trail run). */
+function spacedProviderKey(raw: string): string {
+  return String(raw || "")
+    .trim()
+    .replace(/([a-z])([A-Z])/g, "$1 $2")
+    .replace(/[_-]+/g, " ")
+    .toLowerCase()
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/** Slug form: trail_run */
+function slugifyTypeKey(raw: string): string {
+  const spaced = spacedProviderKey(raw);
+  const slug = spaced
+    .replace(/\s+/g, "_")
+    .replace(/[^a-z0-9_]/g, "")
+    .replace(/_+/g, "_")
+    .replace(/^_|_$/g, "");
+  return slug || "other";
+}
+
+function titleCaseName(raw: string): string {
+  const spaced = spacedProviderKey(raw) || "other";
+  return spaced.replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
+/** Heuristic family when no alias exists yet. */
+function inferFamily(raw: string): ActivityFamily {
+  const t = spacedProviderKey(raw);
+  const compact = compactProviderKey(raw);
+  if (!t && !compact) return "other";
+  if (/e\s*bike|ebike|electric.*bike|ebiking/.test(t) || /ebike/.test(compact)) return "ebike";
+  if (/\brun|trail|treadmill|track\b/.test(t) || /run|trail|treadmill|track/.test(compact)) return "run";
+  if (/\bswim|lap swimming|open water\b/.test(t) || /swim/.test(compact)) return "swim";
+  if (/\bcycl|bike|ride|gravel|virtual ride\b/.test(t) || /cycl|bike|ride|gravel/.test(compact)) return "bike";
+  if (/\bski|snowboard|piste\b/.test(t) || /ski|snowboard/.test(compact)) return "ski";
+  if (/\bwalk|hik\b/.test(t) || /walk|hik/.test(compact)) return "walk";
+  if (/\bstrength|weight|crossfit\b/.test(t) || /strength|weighttraining|crossfit/.test(compact)) {
+    return "strength";
+  }
+  if (/\bkayak|row|canoe|paddle|surf|sail\b/.test(t) || /kayak|row|canoe|paddle|surf|sail/.test(compact)) {
+    return "water";
+  }
+  return "other";
+}
+
+function metricsForFamily(family: ActivityFamily): ActivityMetrics {
+  if (family === "swim") return "swim";
+  if (family === "bike" || family === "ebike" || family === "water") return "distance_speed";
+  if (family === "run" || family === "walk" || family === "ski") return "distance_pace";
+  return "duration";
+}
+
+function defaultSlugForFamily(family: ActivityFamily): string {
+  if (family === "bike") return "ride";
+  if (family === "swim") return "swim";
+  if (family === "run") return "run";
+  if (family === "walk") return "walk";
+  if (family === "ski") return "alpine_ski";
+  if (family === "ebike") return "ebike";
+  if (family === "strength") return "strength";
+  if (family === "water") return "kayaking";
+  return "other";
+}
+
+function asTypeRow(data: Record<string, unknown> | null | undefined): ActivityTypeRow | null {
+  if (!data) return null;
+  const slug = String(data.slug || "");
+  const name = String(data.name || "");
+  const family = String(data.family || "other") as ActivityFamily;
+  const metrics = String(data.metrics || "duration") as ActivityMetrics;
+  if (!slug || !name) return null;
+  if (!FAMILIES.includes(family)) return null;
+  return {
+    slug,
+    name,
+    family,
+    metrics,
+    user_id: data.user_id == null ? null : String(data.user_id),
+  };
+}
+
+function candidateKeys(raw: string): string[] {
+  const spaced = spacedProviderKey(raw);
+  const compact = compactProviderKey(raw);
+  const underscored = spaced.replace(/\s+/g, "_");
+  const slug = slugifyTypeKey(raw);
+  return [...new Set([spaced, compact, underscored, slug, raw.trim().toLowerCase()].filter(Boolean))];
+}
+
+async function lookupTypeBySlug(sb: ActivityTypeSb, slug: string): Promise<ActivityTypeRow | null> {
+  if (!slug) return null;
+  const { data, error } = await sb
+    .from("activity_types")
+    .select("slug,name,family,metrics,user_id")
+    .eq("slug", slug)
+    .maybeSingle();
+  if (error) return null;
+  return asTypeRow(data);
+}
+
+async function lookupAlias(
+  sb: ActivityTypeSb,
+  provider: ActivityProvider,
+  keys: string[],
+): Promise<ActivityTypeRow | null> {
+  for (const key of keys) {
+    if (!key) continue;
+    const { data, error } = await sb
+      .from("activity_type_aliases")
+      .select("type_slug")
+      .eq("provider", provider)
+      .eq("provider_key", key)
+      .maybeSingle();
+    if (error || !data?.type_slug) continue;
+    const type = await lookupTypeBySlug(sb, String(data.type_slug));
+    if (type) return type;
+  }
+  return null;
+}
+
+async function ensureAlias(
+  sb: ActivityTypeSb,
+  provider: ActivityProvider,
+  providerKey: string,
+  typeSlug: string,
+): Promise<void> {
+  if (!providerKey || !typeSlug) return;
+  await sb.from("activity_type_aliases").upsert(
+    { provider, provider_key: providerKey, type_slug: typeSlug },
+    { onConflict: "provider,provider_key", ignoreDuplicates: true },
+  );
+}
+
+async function createType(
+  sb: ActivityTypeSb,
+  draft: { slug: string; name: string; family: ActivityFamily; metrics: ActivityMetrics },
+): Promise<ActivityTypeRow> {
+  const existing = await lookupTypeBySlug(sb, draft.slug);
+  if (existing) return existing;
+
+  const { error } = await sb.from("activity_types").insert({
+    slug: draft.slug,
+    name: draft.name,
+    family: draft.family,
+    metrics: draft.metrics,
+    user_id: null,
+  });
+  if (error) {
+    const again = await lookupTypeBySlug(sb, draft.slug);
+    if (again) return again;
+    const other = await lookupTypeBySlug(sb, "other");
+    if (other) return other;
+    return { slug: "other", name: "Other", family: "other", metrics: "duration", user_id: null };
+  }
+  const created = await lookupTypeBySlug(sb, draft.slug);
+  if (created) return created;
+  const other = await lookupTypeBySlug(sb, "other");
+  return other || { slug: "other", name: "Other", family: "other", metrics: "duration", user_id: null };
+}
+
+/**
+ * Resolve a provider sport key to a canonical activity type.
+ * Creates a system type + alias when unknown so sync never drops the activity.
+ */
+async function resolveActivityType(
+  sb: ActivityTypeSb,
+  provider: ActivityProvider,
+  rawKey: string,
+  fallbackName = "",
+): Promise<ResolvedActivityType> {
+  const raw = String(rawKey || fallbackName || "").trim();
+  const keys = candidateKeys(raw);
+  if (fallbackName) {
+    for (const k of candidateKeys(fallbackName)) {
+      if (!keys.includes(k)) keys.push(k);
+    }
+  }
+
+  let type = await lookupAlias(sb, provider, keys);
+  if (!type) type = await lookupAlias(sb, "legacy", keys);
+  if (!type) {
+    for (const k of keys) {
+      type = await lookupTypeBySlug(sb, slugifyTypeKey(k));
+      if (type) break;
+    }
+  }
+
+  let created = false;
+  if (!type) {
+    const family = inferFamily(raw || fallbackName);
+    const slugBase = slugifyTypeKey(raw || fallbackName || family);
+    const slug = (!slugBase || slugBase === family || FAMILIES.includes(slugBase as ActivityFamily))
+      ? defaultSlugForFamily(family)
+      : slugBase;
+    const name = titleCaseName(raw || fallbackName || slug);
+    type = await createType(sb, {
+      slug,
+      name,
+      family,
+      metrics: metricsForFamily(family),
+    });
+    created = true;
+  }
+
+  const primaryKey = provider === "strava"
+    ? (compactProviderKey(raw) || spacedProviderKey(raw))
+    : provider === "garmin"
+    ? (spacedProviderKey(raw).replace(/\s+/g, "_") || slugifyTypeKey(raw))
+    : (spacedProviderKey(raw) || compactProviderKey(raw));
+
+  if (primaryKey) await ensureAlias(sb, provider, primaryKey, type.slug);
+  for (const k of keys.slice(0, 4)) {
+    await ensureAlias(sb, "legacy", k, type.slug);
+  }
+
+  return { ...type, providerKey: primaryKey || type.slug, created };
+}
+
+/** Family from a stored activity_type slug (sync twin matching). */
+async function familyForStoredType(sb: ActivityTypeSb, activityType: string): Promise<ActivityFamily> {
+  const type = await lookupTypeBySlug(sb, String(activityType || ""));
+  if (type) return type.family;
+  return inferFamily(String(activityType || ""));
+}
+
+/** Local family inference (no DB). Never returns null. */
+function categorizeLocal(type: string): ActivityFamily {
+  return inferFamily(type);
 }

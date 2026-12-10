@@ -51,16 +51,20 @@ function applyPlanRow(row) {
     : (typeof window.researchForSport === "function"
       ? window.researchForSport(row?.sport || "run", goalType, program)
       : []);
-  window.CURRENT_PLAN = { ...row, goal_type: goalType, program, sources };
+  const weeks = typeof window.normalizePlanWeeks === "function"
+    ? window.normalizePlanWeeks(row.weeks || [])
+    : (row.weeks || []);
+  window.CURRENT_PLAN = { ...row, goal_type: goalType, program, sources, weeks };
   window.PLAN_START = row.start_date;
   window.MARATHON_DATE = row.event_date;
   window.PHASES = row.phases || [];
-  window.WEEKS = row.weeks || [];
+  window.WEEKS = weeks;
   window.PACES = row.paces || [];
   window.ROADMAP_703 = row.roadmap || [];
   if (typeof invalidatePlanMatchIndex === "function") invalidatePlanMatchIndex();
   if (typeof window.syncPlanDates === "function") window.syncPlanDates();
 }
+window.applyPlanRow = applyPlanRow;
 
 function clearPlanRow() {
   const skipped = !!window.CURRENT_USER_ID && (storedSkip(window.CURRENT_USER_ID) || window.PLAN_SKIPPED);
@@ -77,22 +81,51 @@ function clearPlanRow() {
 }
 window.clearPlanRow = clearPlanRow;
 
-async function removeCurrentPlan() {
+async function removeCurrentPlan({ navigate = true, keepEvents = true, deleteLinkedEvent = false } = {}) {
+  if (typeof window.guardViewAsWrite === "function" && window.guardViewAsWrite("remove plan")) {
+    throw new Error("Read-only while viewing as another user.");
+  }
   const userId = window.CURRENT_USER_ID;
   if (!userId) throw new Error("Sign in required");
-  const { data, error } = await sb.from("plans").delete().eq("user_id", userId).select("user_id");
+  const planId = window.CURRENT_PLAN?.id;
+  const raceDate = window.CURRENT_PLAN?.event_date;
+  const raceName = window.CURRENT_PLAN?.event_name;
+  let del = sb.from("plans").delete().eq("user_id", userId);
+  if (planId) del = del.eq("id", planId);
+  else del = del.eq("active", true);
+  const { data, error } = await del.select("id");
   if (error) throw error;
   if (!data?.length) {
-    const { data: stillThere, error: checkErr } = await sb.from("plans").select("user_id").eq("user_id", userId).maybeSingle();
+    const { data: stillThere, error: checkErr } = await sb.from("plans")
+      .select("id")
+      .eq("user_id", userId)
+      .eq("active", true)
+      .maybeSingle();
     if (checkErr) throw checkErr;
     if (stillThere) throw new Error("Could not remove the plan. Try signing out and back in.");
   }
-  const { error: evErr } = await sb.from("events").delete().eq("user_id", userId).eq("race", true);
-  if (evErr) throw evErr;
+  if (raceDate) {
+    if (deleteLinkedEvent || !keepEvents) {
+      // Optional: remove the linked agenda event with the plan.
+      let evDel = sb.from("events").delete().eq("user_id", userId);
+      if (raceName) evDel = evDel.eq("name", raceName).eq("date", raceDate);
+      else evDel = evDel.eq("race", true).eq("date", raceDate);
+      const { error: evErr } = await evDel;
+      if (evErr) throw evErr;
+    } else {
+      // Default: keep the event on the agenda, just clear goal marking.
+      await sb.from("events")
+        .update({ race: false })
+        .eq("user_id", userId)
+        .eq("date", raceDate)
+        .eq("race", true);
+    }
+  }
   // Without this, ensurePlan treats "no plan" as first-time setup and reopens onboarding.
   markSkipped(userId);
   clearPlanRow();
   showAppChrome();
+  if (!navigate) return;
   if (typeof window.go === "function") window.go("/home", { replace: true, force: true });
   else {
     history.replaceState(null, "", "/home" + location.search);
@@ -167,21 +200,39 @@ function prepareSetupShell({ path = "/setup", hideNav = true } = {}) {
     app.dataset.route = path.replace(/^\//, "") || "setup";
     app.hidden = false;
   }
+  if (typeof syncCoachChatUi === "function") syncCoachChatUi();
   window.scrollTo(0, 0);
+}
+
+function stashSetupIdentityDraft() {
+  try {
+    const name = document.querySelector(".setup-identity-form [name=username]")?.value || "";
+    const units = document.querySelector(".setup-identity-form [name=units]")?.value || "";
+    if (name.trim()) sessionStorage.setItem("setup-username-draft", name.trim());
+    if (units === "metric" || units === "imperial") sessionStorage.setItem("setup-units-draft", units);
+  } catch { /* ignore */ }
+}
+
+function readSetupIdentityDraft() {
+  let username = "";
+  let units = "";
+  try {
+    username = sessionStorage.getItem("setup-username-draft") || "";
+    units = sessionStorage.getItem("setup-units-draft") || "";
+    sessionStorage.removeItem("setup-username-draft");
+    sessionStorage.removeItem("setup-units-draft");
+  } catch { /* ignore */ }
+  return { username, units };
 }
 
 function renderSetupConnectStep() {
   prepareSetupShell();
-  let username = window.CURRENT_PROFILE?.username || "";
-  try {
-    const draft = sessionStorage.getItem("setup-username-draft");
-    if (!username && draft) username = draft;
-    sessionStorage.removeItem("setup-username-draft");
-  } catch { /* ignore */ }
+  const draft = readSetupIdentityDraft();
+  let username = window.CURRENT_PROFILE?.username || draft.username || "";
   const guessed = typeof window.guessUnitsFromLocale === "function" ? window.guessUnitsFromLocale() : "metric";
   const units = window.CURRENT_PROFILE?.units === "imperial" || window.CURRENT_PROFILE?.units === "metric"
     ? window.CURRENT_PROFILE.units
-    : guessed;
+    : (draft.units === "imperial" || draft.units === "metric" ? draft.units : guessed);
   const unitsRow = typeof window.unitsChoiceRow === "function"
     ? window.unitsChoiceRow(units)
     : `<input type="hidden" name="units" value="${escAttr(units)}" />`;
@@ -206,6 +257,7 @@ function renderSetupConnectStep() {
         <p class="setup-connect-legend">${tt("setup.connectOptional")} <span class="muted">${tt("setup.optional")}</span></p>
         <div id="setup-connect-body"><p class="muted small-text">${tt("setup.checking")}</p></div>
       </section>
+      <p class="setup-hint" id="setup-sync-continue-hint" hidden></p>
       <div class="setup-actions">
         <button class="button" type="button" data-action="setup-connect-continue">${tt("setup.continue")}</button>
       </div>
@@ -217,6 +269,7 @@ function renderSetupConnectStep() {
       .catch(() => paintSetupConnect());
   }
 }
+window.stashSetupIdentityDraft = stashSetupIdentityDraft;
 
 async function finishSetupConnectStep() {
   const input = document.querySelector(".setup-identity-form [name=username]");
@@ -256,6 +309,8 @@ async function finishSetupConnectStep() {
 window.finishSetupConnectStep = finishSetupConnectStep;
 
 let SETUP_CONNECT_SYNCING = { garmin: false, strava: false };
+/** Deep Strava history still pulling after the recent (4-week) pass — user can continue. */
+let SETUP_STRAVA_BACKGROUND = false;
 
 function isSetupSyncing() {
   return !!(SETUP_CONNECT_SYNCING.garmin || SETUP_CONNECT_SYNCING.strava);
@@ -271,22 +326,44 @@ window.setSetupConnectSyncing = function setSetupConnectSyncing(partial = {}) {
   return SETUP_CONNECT_SYNCING;
 };
 
+window.setSetupStravaBackground = function setSetupStravaBackground(on) {
+  SETUP_STRAVA_BACKGROUND = !!on;
+  if (document.getElementById("setup-connect-body")) paintSetupConnect();
+  updateSetupWeeklySyncHint();
+  return SETUP_STRAVA_BACKGROUND;
+};
+
 function updateSetupWeeklySyncHint() {
   const hint = document.getElementById("weekly-sync-status");
   if (!hint) return;
   if (isSetupSyncing()) {
     hint.hidden = false;
-    hint.textContent = tt("setup.syncing");
+    hint.removeAttribute("hidden");
+    hint.dataset.prefilled = "";
+    hint.textContent = tt("setup.syncingRecent");
+    return;
+  }
+  if (SETUP_STRAVA_BACKGROUND) {
+    hint.hidden = false;
+    hint.removeAttribute("hidden");
+    // Prefer keeping a prefill line and append the background note.
+    if (hint.dataset.prefilled === "1" && hint.textContent && !/background/i.test(hint.textContent)) {
+      hint.textContent = `${hint.textContent} ${tt("setup.syncingBackgroundShort")}`;
+    } else if (hint.dataset.prefilled !== "1") {
+      hint.textContent = tt("setup.syncingBackground");
+    }
     return;
   }
   // Keep an existing prefill message; only clear the temporary syncing state.
   if (hint.dataset.prefilled === "1" || hint.textContent.includes("Prefilling")) {
     hint.hidden = false;
+    hint.removeAttribute("hidden");
     return;
   }
   hint.hidden = true;
   hint.textContent = "";
 }
+window.updateSetupWeeklySyncHint = updateSetupWeeklySyncHint;
 
 function startSetupBackgroundSync() {
   const g = window.GARMIN_STATUS || window.GARMIN || {};
@@ -296,7 +373,9 @@ function startSetupBackgroundSync() {
     return;
   }
   if (window._setupSyncInFlight) return;
-  SETUP_CONNECT_SYNCING = { garmin: !!g.connected, strava: !!s.connected };
+  // If Strava already finished the recent pass and only deep is left, don't re-show "Syncing".
+  const stravaBusy = !!s.connected && !SETUP_STRAVA_BACKGROUND && !window._stravaSetupDeepSync;
+  SETUP_CONNECT_SYNCING = { garmin: !!g.connected, strava: stravaBusy };
   updateSetupWeeklySyncHint();
   // If OAuth just queued a Strava sync, reuse it instead of starting a second one.
   const pendingStrava = window._stravaPostConnectSync;
@@ -322,8 +401,97 @@ function isCreatePlanOnly() {
   return base === "create-plan";
 }
 
+/** Live create-plan UI: dialog form, page form, or in-flight "Creating…" screen. */
+function hasCreatePlanUi() {
+  return !!document.querySelector(
+    ".setup-form[data-create-only='1'], .setup-creating, #create-plan-dialog[open]",
+  );
+}
+window.hasCreatePlanUi = hasCreatePlanUi;
+
+function ensureCreatePlanDialog() {
+  let dialog = document.getElementById("create-plan-dialog");
+  if (!dialog) {
+    dialog = document.createElement("dialog");
+    dialog.id = "create-plan-dialog";
+    dialog.className = "create-plan-dialog";
+    dialog.addEventListener("cancel", (e) => {
+      e.preventDefault();
+      if (typeof window.leaveSetupToHome === "function") window.leaveSetupToHome();
+    });
+    document.body.appendChild(dialog);
+  }
+  return dialog;
+}
+
+function closeCreatePlanDialog() {
+  const dialog = document.getElementById("create-plan-dialog");
+  if (!dialog) return;
+  try { if (dialog.open) dialog.close(); } catch { /* ignore */ }
+  dialog.innerHTML = "";
+}
+window.closeCreatePlanDialog = closeCreatePlanDialog;
+
+/** Keep the page that opened create-plan under the dialog (not always Home). */
+function ensurePageUnderCreatePlan() {
+  const app = document.getElementById("app");
+  if (!app) return;
+  document.body.classList.remove("onboarding");
+  showAppChrome();
+  if (app.querySelector(".setup-form, .setup-connect-step, .setup-creating")) {
+    app.innerHTML = "";
+  }
+  // Already showing a real app page (plan, events, home, …) — leave it alone.
+  const hasPage = !!app.querySelector(
+    ".hero, .weeks, .week-card, .recovery-home, .no-plan-home, [data-home-root], #events, .event-item, .setup-goal-toggle, .card",
+  );
+  if (hasPage && app.innerHTML.trim()) return;
+
+  const returnTo = (() => {
+    try { return sessionStorage.getItem("create-plan-return") || ""; } catch { return ""; }
+  })();
+  const route = String(returnTo || location.pathname).replace(/^\//, "").split(/[/?#]/)[0] || "home";
+  const acts = typeof window.peekActivities === "function" ? window.peekActivities() : [];
+  const now = typeof today === "function" ? today() : new Date();
+  try {
+    if (route === "plan" && window.CURRENT_PLAN && typeof window.renderPlan === "function") {
+      app.dataset.route = "plan";
+      app.innerHTML = window.renderPlan(acts, now);
+      return;
+    }
+    if (route === "events" && typeof window.renderPastEvents === "function") {
+      app.dataset.route = "events";
+      app.innerHTML = window.renderPastEvents(now);
+      return;
+    }
+    if (window.CURRENT_PLAN && typeof window.renderHome === "function") {
+      app.dataset.route = "home";
+      app.innerHTML = window.renderHome(acts, now);
+    } else if (typeof window.renderNoPlanHome === "function") {
+      app.dataset.route = "home";
+      app.innerHTML = window.renderNoPlanHome(acts, now);
+    } else {
+      app.dataset.route = "home";
+      app.innerHTML = `
+        <section class="hero no-plan-home" data-home-root>
+          <h1>${tt("plan.noPlan")}</h1>
+          <button class="button" type="button" data-action="start-plan">${tt("home.startPlan")}</button>
+        </section>`;
+    }
+  } catch {
+    app.dataset.route = "home";
+    app.innerHTML = `
+      <section class="hero no-plan-home" data-home-root>
+        <h1>${tt("plan.noPlan")}</h1>
+        <button class="button" type="button" data-action="start-plan">${tt("home.startPlan")}</button>
+      </section>`;
+  }
+}
+window.ensureHomeUnderCreatePlan = ensurePageUnderCreatePlan;
+
 function renderCreatePlan(message = "") {
   try { sessionStorage.setItem("plan-create-only", "1"); } catch { /* ignore */ }
+  if (typeof window.stashCreatePlanReturn === "function") window.stashCreatePlanReturn();
   markConnectStepDone();
   renderSetupPlanForm(message, { createOnly: true });
 }
@@ -331,22 +499,13 @@ window.renderCreatePlan = renderCreatePlan;
 
 function renderSetupPlanForm(message = "", opts = {}) {
   const createOnly = opts.createOnly === true || isCreatePlanOnly();
-  if (createOnly) {
-    try { sessionStorage.setItem("plan-create-only", "1"); } catch { /* ignore */ }
-    prepareSetupShell({ path: "/create-plan", hideNav: false });
-    showAppChrome();
-    document.body.classList.add("onboarding");
-  } else {
-    try { sessionStorage.removeItem("plan-create-only"); } catch { /* ignore */ }
-    prepareSetupShell({ path: "/setup", hideNav: true });
-  }
   clearSetupDraft();
   const seed = window._setupSeed || null;
   window._setupSeed = null;
   const minDate = new Date();
   const min = `${minDate.getFullYear()}-${String(minDate.getMonth() + 1).padStart(2, "0")}-${String(minDate.getDate()).padStart(2, "0")}`;
-  document.getElementById("app").innerHTML = `
-    <section class="auth-card setup-card">
+  const formHtml = `
+    <section class="auth-card setup-card${createOnly ? " setup-card-dialog" : ""}">
       ${createOnly ? "" : `<p class="setup-step-label" id="setup-plan-step-label">${tt("setup.step2")}</p>`}
       <div class="eyebrow">${createOnly ? tt("setup.createPlan") : tt("setup.newPlan")}</div>
       <h1>${tt("setup.whatFor")}</h1>
@@ -355,10 +514,10 @@ function renderSetupPlanForm(message = "", opts = {}) {
           <legend class="field-label-row">${tt("setup.goal")}
             <button class="info-tip" type="button" aria-label="About goals" data-tip="A race: train for a specific event. A time goal: chase a target time on a distance. General fitness: build consistently with no race date.">i</button>
           </legend>
-          <div class="choice-row">
-            <button class="choice-btn active" type="button" data-goal="race">${tt("setup.goalRace")}</button>
-            <button class="choice-btn" type="button" data-goal="time">${tt("setup.goalTime")}</button>
-            <button class="choice-btn" type="button" data-goal="fitness">${tt("setup.goalFitness")}</button>
+          <div class="home-zone-toggle setup-goal-toggle" role="tablist" aria-label="${escAttr(tt("setup.goal"))}">
+            <button class="home-zone-btn active" type="button" role="tab" aria-selected="true" data-goal="race">${tt("setup.goalRace")}</button>
+            <button class="home-zone-btn" type="button" role="tab" aria-selected="false" data-goal="time">${tt("setup.goalTime")}</button>
+            <button class="home-zone-btn" type="button" role="tab" aria-selected="false" data-goal="fitness">${tt("setup.goalFitness")}</button>
           </div>
           <input type="hidden" name="goal_type" value="race" />
         </fieldset>
@@ -380,10 +539,18 @@ function renderSetupPlanForm(message = "", opts = {}) {
         </div>
         <fieldset data-for-goal="race,fitness,time" data-setup-sport>
           <legend id="sport-legend">${tt("setup.eventType")}</legend>
-          <div class="choice-row" id="sport-choices">
-            ${(window.EVENT_SPORTS || ["run", "swim", "bike", "triathlon", "walk", "ski"]).map((s) => `
+          <div class="choice-row" id="sport-choices" data-sport-buttons>
+            ${(window.EVENT_SPORTS || ["run", "swim", "bike", "triathlon", "duathlon", "aquathlon", "walk", "ski"]).map((s) => `
               <button class="choice-btn" type="button" data-sport="${s}">${tt(`sport.${s}Full`)}</button>`).join("")}
           </div>
+          <label class="sport-select-label" id="sport-select-wrap" hidden>
+            <span data-sport-select-label>${tt("setup.sport")}</span>
+            <select name="sport_select" id="sport-select" class="extra-discipline-select">
+              <option value="">${tt("setup.pickSport")}</option>
+              ${(window.EVENT_SPORTS || ["run", "swim", "bike", "triathlon", "duathlon", "aquathlon", "walk", "ski"]).map((s) => `
+              <option value="${s}">${tt(`sport.${s}Full`)}</option>`).join("")}
+            </select>
+          </label>
           <input type="hidden" name="sport" />
         </fieldset>
         <fieldset data-for-goal="race,time" data-setup-distance>
@@ -469,7 +636,7 @@ function renderSetupPlanForm(message = "", opts = {}) {
           <input type="hidden" name="is_public" value="no" />
           <p class="muted small-text">Public shares name, date, distance and location only.</p>
         </fieldset>
-        <label class="weekly-volume-field">
+        <label class="weekly-volume-field" data-setup-weekly>
           <span class="field-label-row">Current weekly volume (<span data-units-label>${typeof window.distUnit === "function" ? window.distUnit() : "km"}</span>)
             <button class="info-tip" type="button" aria-label="About weekly volume" data-tip="Use your current typical week of training volume.">i</button>
           </span>
@@ -477,14 +644,24 @@ function renderSetupPlanForm(message = "", opts = {}) {
           <p class="setup-hint" id="weekly-hint"></p>
           <p class="setup-hint weekly-sync-status" id="weekly-sync-status" hidden></p>
         </label>
+        <fieldset class="walkrun-mix-field" data-for-goal="fitness" data-setup-walkrun hidden>
+          <legend class="field-label-row">${tt("setup.includeWalkRun")}
+            <button class="info-tip" type="button" aria-label="${escAttr(tt("setup.includeWalkRun"))}" data-tip="${escAttr(tt("setup.includeWalkRunTip"))}">i</button>
+          </legend>
+          <div class="choice-row">
+            <button class="choice-btn" type="button" data-walkrun-mix="yes">${tt("setup.yes")}</button>
+            <button class="choice-btn active" type="button" data-walkrun-mix="no">${tt("setup.no")}</button>
+          </div>
+          <input type="hidden" name="walkrun_mix" value="no" />
+        </fieldset>
         <fieldset class="level-field">
           <legend>Where are you now?</legend>
           <div class="choice-row" id="experience-choices">
-            <button class="choice-btn" type="button" data-experience="beginner">Beginner</button>
-            <button class="choice-btn active" type="button" data-experience="intermediate">Intermediate</button>
+            <button class="choice-btn active" type="button" data-experience="beginner">Beginner</button>
+            <button class="choice-btn" type="button" data-experience="intermediate">Intermediate</button>
             <button class="choice-btn" type="button" data-experience="advanced">Advanced</button>
           </div>
-          <input type="hidden" name="experience" value="intermediate" />
+          <input type="hidden" name="experience" value="beginner" />
           <p class="setup-hint" id="experience-hint">Defaults from your weekly volume — change it if that doesn’t fit.</p>
         </fieldset>
         <fieldset class="run-days-field" hidden>
@@ -544,19 +721,56 @@ function renderSetupPlanForm(message = "", opts = {}) {
         ${createOnly ? "" : `<button class="button ghost setup-skip" type="button" data-action="skip-setup">Skip for now</button>`}
       </form>
     </section>`;
+
+  if (createOnly) {
+    try { sessionStorage.setItem("plan-create-only", "1"); } catch { /* ignore */ }
+    // Popup over the page that opened create — Cancel restores that page (no /home flash).
+    const nextPath = "/create-plan" + location.search;
+    if (location.pathname + location.search !== nextPath) {
+      history.replaceState(null, "", nextPath);
+    }
+    document.body.classList.remove("logged-out");
+    ensurePageUnderCreatePlan();
+    const dialog = ensureCreatePlanDialog();
+    dialog.innerHTML = formHtml;
+    if (!dialog.open) {
+      try { dialog.showModal(); } catch { dialog.setAttribute("open", ""); }
+    }
+  } else {
+    try { sessionStorage.removeItem("plan-create-only"); } catch { /* ignore */ }
+    prepareSetupShell({ path: "/setup", hideNav: true });
+    document.getElementById("app").innerHTML = formHtml;
+  }
+
   const form = document.querySelector(".setup-form");
   bindSetupForm(form);
   if (seed) applySetupSeed(form, seed);
-  applyGoalType(form, fieldValue(form, "goal_type") || "race", { explicit: true });
+  applyGoalType(form, fieldValue(form, "goal_type") || seed?.goal_type || "race", { explicit: true });
   // Re-apply weekday answers after advice refresh — create-failure restores must keep the week.
-  if (seed && (seed.run_weekdays || seed.swim_weekdays || seed.bike_weekdays || seed.strength_weekdays || seed.busy_weekdays)) {
+  if (seed) {
+    // Only re-apply non-empty weekday answers — empty strings used to wipe a just-seeded grid.
     ["run_weekdays", "strength_weekdays", "swim_weekdays", "bike_weekdays", "busy_weekdays", "long_weekday", "run_days"].forEach((name) => {
-      if (seed[name] != null && fieldOf(form, name)) fieldOf(form, name).value = seed[name];
+      if (seed[name] && fieldOf(form, name)) fieldOf(form, name).value = seed[name];
     });
-    form.dataset.blocksPicked = "1";
-    form.dataset.weekEdited = "1";
+    if (seed.sport || seed.pickedSport) {
+      const sport = seed.sport || seed.pickedSport;
+      setChoice(form, "sport", sport, "data-sport");
+      form.dataset.pickedSport = sport;
+    }
+    if (seed.extraDisciplines) form.dataset.extraDisciplines = seed.extraDisciplines;
+    if (seed.run_weekdays || seed.swim_weekdays || seed.bike_weekdays || seed.strength_weekdays || seed.busy_weekdays) {
+      form.dataset.blocksPicked = "1";
+      form.dataset.weekEdited = "1";
+    } else if (setupSport(form) && !hasTrainingWeekdaySelection(form)) {
+      // Agenda create / empty seed: force a proposed week after advice ran.
+      delete form.dataset.weekEdited;
+      delete form.dataset.blocksPicked;
+      delete form.dataset.runDaysPicked;
+      updateTrainingAdvice();
+    }
     if (seed.run_days) setRunDays(form, seed.run_days, !!seed.runDaysPicked);
     paintWeekBlocks(form);
+    paintStrengthGearBox(form);
     const risk = fieldOf(form, "own_risk");
     if (risk) risk.checked = seed.own_risk === "1" || seed.own_risk === true;
   }
@@ -682,8 +896,16 @@ function syncChoiceButtons(root, attr, value) {
   const buttonOnly = new Set(["data-goal", "data-experience", "data-strength", "data-sport", "data-program", "data-program-override"]);
   const sel = buttonOnly.has(attr) ? `button[${attr}]` : `[${attr}]`;
   root.querySelectorAll(sel).forEach((b) => {
-    b.classList.toggle("active", b.getAttribute(attr) === String(value));
+    const on = b.getAttribute(attr) === String(value);
+    b.classList.toggle("active", on);
+    if (attr === "data-goal" && b.getAttribute("role") === "tab") {
+      b.setAttribute("aria-selected", on ? "true" : "false");
+    }
   });
+  if (attr === "data-sport") {
+    const select = root.querySelector?.("#sport-select") || root.querySelector?.("[name=sport_select]");
+    if (select && value != null) select.value = String(value);
+  }
 }
 
 function setChoice(form, name, value, attr) {
@@ -746,7 +968,22 @@ function bindSetupForm(form) {
     riskField.addEventListener("click", keepLocal);
     riskField.addEventListener("pointerdown", keepLocal);
     riskField.addEventListener("change", keepLocal);
+    // Enter on the checkbox must not submit "Create my plan".
+    riskField.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    });
   }
+  form.addEventListener("change", (e) => {
+    const select = e.target.closest?.("[data-add-discipline-select]");
+    if (!select || !form.contains(select)) return;
+    const family = select.value;
+    select.value = "";
+    if (!family) return;
+    pickExtraDiscipline(form, family);
+  });
   form.addEventListener("click", (e) => {
     if (e.target.closest(".own-risk-field, input[name=own_risk]")) return;
     const tip = e.target.closest(".info-tip");
@@ -802,6 +1039,15 @@ function bindSetupForm(form) {
       applyGoalType(form, nextGoal, { explicit: true });
       return;
     }
+    const walkrunMix = e.target.closest("[data-walkrun-mix]");
+    if (walkrunMix && form.contains(walkrunMix)) {
+      e.preventDefault();
+      e.stopPropagation();
+      const next = walkrunMix.getAttribute("data-walkrun-mix") === "yes" ? "yes" : "no";
+      setChoice(form, "walkrun_mix", next, "data-walkrun-mix");
+      saveSetupDraft(form);
+      return;
+    }
     const programPick = e.target.closest("[data-program]");
     if (programPick && form.contains(programPick) && !programPick.hasAttribute("data-program-override")) {
       e.preventDefault();
@@ -809,6 +1055,8 @@ function bindSetupForm(form) {
       const next = programPick.getAttribute("data-program") === "start_to_run" ? "start_to_run" : "standard";
       setChoice(form, "program", next === "standard" ? "" : next, "data-program");
       delete form.dataset.runDaysPicked;
+      delete form.dataset.weekEdited;
+      delete form.dataset.blocksPicked;
       paintFitnessProgram(form);
       updateTrainingAdvice();
       saveSetupDraft(form);
@@ -861,7 +1109,7 @@ function bindSetupForm(form) {
       pickDistancePreset(form, preset.dataset.preset);
       return;
     }
-    const sportPick = e.target.closest("[data-sport]");
+    const sportPick = e.target.closest("button[data-sport]");
     if (sportPick && form.contains(sportPick)) {
       e.preventDefault();
       e.stopPropagation();
@@ -870,30 +1118,7 @@ function bindSetupForm(form) {
       if (setupSport(form) === nextSport && (form.dataset.blocksPicked === "1" || hasTrainingWeekdaySelection(form))) {
         return;
       }
-      setChoice(form, "sport", nextSport, "data-sport");
-      form.dataset.pickedSport = nextSport;
-      if (setupGoal(form) === "time") {
-        form.dataset.timeChrome = "1";
-        shieldTimeChrome(1000);
-      }
-      delete form.dataset.experiencePicked;
-      delete form.dataset.longPicked;
-      delete form.dataset.weekEdited;
-      delete form.dataset.blocksPicked;
-      delete form.dataset.runDaysPicked;
-      delete form.dataset.strengthPicked;
-      delete form.dataset.fitnessWeeksPicked;
-      setChoice(form, "program", "", "data-program");
-      ["run_weekdays", "swim_weekdays", "bike_weekdays", "strength_weekdays"].forEach((name) => {
-        const el = fieldOf(form, name);
-        if (el) el.value = "";
-      });
-      paintDistances(nextSport, { keepPreset: false, skipAdvice: true });
-      if (setupGoal(form) === "fitness") paintFitnessWeeks(form);
-      fillWeeklyFromSynced(form, { force: true });
-      syncExperienceFromWeekly(form);
-      updateTrainingAdvice();
-      saveSetupDraft(form);
+      applySetupSport(form, nextSport);
       return;
     }
     const fitPick = e.target.closest("[data-fitness-weeks]");
@@ -936,6 +1161,32 @@ function primaryDisciplines(sport) {
   return [];
 }
 
+/** Map an activity family to the week-grid weekday slot (run / swim / bike). */
+function extraDisciplineSlot(family) {
+  const key = String(family || "").trim();
+  if (key === "run" || key === "walk") return "run";
+  if (key === "swim" || key === "water") return "swim";
+  if (key === "bike" || key === "ebike" || key === "ski") return "bike";
+  return "";
+}
+
+/** Families athletes can add as cross-training on top of the event sport. */
+function extraDisciplineOptions() {
+  const families = Array.isArray(window.CORE_ACTIVITY_FAMILIES)
+    ? window.CORE_ACTIVITY_FAMILIES.slice()
+    : ["run", "swim", "bike", "ebike", "walk", "ski"];
+  // Drop kayak/rowing ("water") — confusing in create-plan extras.
+  return families.filter((f) => f !== "water" && f !== "other" && f !== "strength");
+}
+
+function extraDisciplineLabel(family) {
+  if (typeof window.activityFamilyLabel === "function") {
+    const label = window.activityFamilyLabel(family);
+    if (label) return label;
+  }
+  return disciplineRowLabel("", family);
+}
+
 /** Week-grid row label: walk/ski keep their own names even though they reuse run/bike slots. */
 function disciplineRowLabel(sport, key) {
   if (key === "run" && sport === "walk") {
@@ -946,6 +1197,7 @@ function disciplineRowLabel(sport, key) {
   }
   if (key === "strength") return typeof window.t === "function" ? window.t("kind.strength") : "Strength";
   if (key === "busy") return "Busy";
+  if (["walk", "ski", "ebike", "water"].includes(key)) return extraDisciplineLabel(key);
   const fallback = { run: "Run", swim: "Swim", bike: "Bike" };
   const i18nKey = ({ run: "sport.run", swim: "sport.swim", bike: "sport.bike" })[key];
   if (i18nKey && typeof window.t === "function") {
@@ -963,41 +1215,57 @@ function setExtras(form, list) {
   form.dataset.extraDisciplines = list.join(",");
 }
 
+function extrasUseSlot(extras, slot) {
+  return (extras || []).some((family) => extraDisciplineSlot(family) === slot || family === slot);
+}
+
 /** Drop extras that are already required by the event sport — those rows stay fixed. */
 function syncExtrasToSport(form) {
   const primary = new Set(primaryDisciplines(setupSport(form)));
   if (!primary.size) return parseExtras(form);
-  const next = parseExtras(form).filter((k) => !primary.has(k));
+  const next = parseExtras(form).filter((family) => {
+    const slot = extraDisciplineSlot(family) || family;
+    return !primary.has(slot) && !primary.has(family);
+  });
   setExtras(form, next);
   return next;
 }
 
 function removeExtraDiscipline(form, key) {
   if (!form || !key) return false;
-  if (primaryDisciplines(setupSport(form)).includes(key)) return false;
+  const slot = extraDisciplineSlot(key) || key;
+  if (primaryDisciplines(setupSport(form)).includes(slot) || primaryDisciplines(setupSport(form)).includes(key)) {
+    return false;
+  }
   setExtras(form, parseExtras(form).filter((k) => k !== key));
-  const field = weekdayField(form, key) || fieldOf(form, `${key}_weekdays`);
-  if (field) field.value = "";
+  // Clear the shared slot only when no other extra still uses it.
+  if (!extrasUseSlot(parseExtras(form), slot)) {
+    const field = weekdayField(form, slot) || fieldOf(form, `${slot}_weekdays`);
+    if (field) field.value = "";
+  }
   markWeekEdited(form);
   return true;
 }
 
 function weekdayField(form, key) {
-  return form?.querySelector?.(`[name="${key}_weekdays"]`) || form?.[`${key}_weekdays`];
+  const slot = extraDisciplineSlot(key) || key;
+  return form?.querySelector?.(`[name="${slot}_weekdays"]`) || form?.[`${slot}_weekdays`];
 }
 
 function addExtraDiscipline(form, key, seedDay = true) {
-  if (!["run", "swim", "bike"].includes(key)) return;
+  const slot = extraDisciplineSlot(key);
+  if (!slot) return;
   const sport = setupSport(form);
-  if (primaryDisciplines(sport).includes(key)) return;
+  if (primaryDisciplines(sport).includes(slot)) return;
   const extras = parseExtras(form);
+  if (extrasUseSlot(extras, slot)) return;
   if (!extras.includes(key)) {
     extras.push(key);
     setExtras(form, extras);
   }
-  const field = weekdayField(form, key) || fieldOf(form, `${key}_weekdays`);
+  const field = weekdayField(form, slot) || fieldOf(form, `${slot}_weekdays`);
   if (seedDay && field && !parseDays(field.value).length) {
-    field.value = String(defaultExtraDay(form, key));
+    field.value = String(defaultExtraDay(form, slot));
   }
   markWeekEdited(form);
 }
@@ -1107,22 +1375,34 @@ function applySetupSeed(form, draft) {
     form.dataset.agendaEventName = draft.agendaEventName || draft.event_name || "";
     form.dataset.agendaEventDate = draft.agendaEventDate || draft.event_date || "";
   }
-  if (draft.sport) {
-    form.sport.value = draft.sport;
-    syncChoiceButtons(form, "data-sport", draft.sport);
-    paintDistances(draft.sport, { keepPreset: true });
+  const restoreSport = draft.sport || draft.pickedSport || "";
+  if (restoreSport) {
+    form.sport.value = restoreSport;
+    form.dataset.pickedSport = restoreSport;
+    syncChoiceButtons(form, "data-sport", restoreSport);
+    // skipAdvice: weekEdited flags are restored below — advice refresh must wait.
+    paintDistances(restoreSport, { keepPreset: true, skipAdvice: true, resetExtras: false });
   }
   if (draft.preset) {
     form.preset.value = draft.preset;
     form.querySelectorAll("#distance-choices .choice-btn").forEach((b) => b.classList.toggle("active", b.dataset.preset === draft.preset));
-    toggleCustom(draft.sport, draft.preset);
+    toggleCustom(restoreSport || draft.sport, draft.preset, { skipAdvice: true });
   }
+  const emptyOk = new Set([
+    "custom_run", "custom_run2", "custom_swim", "custom_bike", "event_name", "event_location",
+    "event_date", "event_end_date", "multi_day", "event_kind", "event_legs_json", "weekly_km",
+    "time_goal", "time_custom", "fitness_weeks", "fitness_weeks_custom", "program",
+    "goal_type", "is_public", "experience", "strength", "long_weekday",
+  ]);
+  // Weekday fields: skip empty strings so a later advice pass can seed the grid.
   ["custom_run", "custom_run2", "custom_swim", "custom_bike", "event_name", "event_location", "event_date", "event_end_date",
     "multi_day", "event_kind", "event_legs_json", "weekly_km",
     "run_days", "run_weekdays", "strength_weekdays", "swim_weekdays", "bike_weekdays", "busy_weekdays",
     "long_weekday", "time_goal", "time_custom", "fitness_weeks", "fitness_weeks_custom", "program",
     "goal_type", "is_public", "experience", "strength"].forEach((name) => {
-    if (fieldOf(form, name) && draft[name] != null) fieldOf(form, name).value = draft[name];
+    if (!fieldOf(form, name) || draft[name] == null) return;
+    if (!emptyOk.has(name) && draft[name] === "") return;
+    fieldOf(form, name).value = draft[name];
   });
   const risk = fieldOf(form, "own_risk");
   if (risk) risk.checked = draft.own_risk === "1" || draft.own_risk === true;
@@ -1145,10 +1425,14 @@ function applySetupSeed(form, draft) {
     if (draft[from]) form.dataset[to] = draft[from];
     else delete form.dataset[to];
   });
-  // Prefer an explicit lock when weekday answers were restored.
+  // Prefer an explicit lock when weekday answers were restored (non-empty only).
   if (draft.run_weekdays || draft.swim_weekdays || draft.bike_weekdays || draft.strength_weekdays || draft.busy_weekdays) {
     form.dataset.blocksPicked = "1";
     form.dataset.weekEdited = "1";
+  } else {
+    // Empty week seed (agenda create): leave unlocked so updateTrainingAdvice can propose days.
+    delete form.dataset.weekEdited;
+    delete form.dataset.blocksPicked;
   }
   syncChoiceButtons(form, "data-goal", fieldValue(form, "goal_type") || "race");
   paintTimeTargets(form);
@@ -1222,7 +1506,24 @@ function applyGoalType(form, goal, opts = {}) {
   else if (opts.explicit) delete form.dataset.timeChrome;
   const sportLegend = document.getElementById("sport-legend");
   if (sportLegend) {
-    sportLegend.textContent = goal === "fitness" ? "Focus" : goal === "time" ? "Sport" : "Event type";
+    sportLegend.textContent = goal === "fitness" || goal === "time"
+      ? tt("setup.sport")
+      : tt("setup.eventType");
+  }
+  const sportButtons = form.querySelector("[data-sport-buttons]");
+  const sportSelectWrap = form.querySelector("#sport-select-wrap");
+  const useSportSelect = goal === "fitness" || goal === "time";
+  if (sportButtons) sportButtons.hidden = useSportSelect;
+  if (sportSelectWrap) {
+    sportSelectWrap.hidden = !useSportSelect;
+    // Fieldset legend already says "Sport" — don't repeat it on the <select>.
+    const labelSpan = sportSelectWrap.querySelector("[data-sport-select-label]");
+    if (labelSpan) {
+      labelSpan.hidden = true;
+      labelSpan.textContent = "";
+    }
+    const sel = sportSelectWrap.querySelector("select");
+    if (sel && fieldValue(form, "sport")) sel.value = fieldValue(form, "sport");
   }
   const dateLabel = form.querySelector(".date-label");
   if (dateLabel) dateLabel.textContent = goal === "time" ? "Target date" : "Event date";
@@ -1349,6 +1650,8 @@ function updateWeeklyVolumeLimits(form) {
 function paintFitnessProgram(form) {
   const field = form?.querySelector("[data-setup-program]");
   const weeksField = form?.querySelector("[data-setup-fitness-weeks]");
+  const walkrunField = form?.querySelector("[data-setup-walkrun]");
+  const weeklyField = form?.querySelector("[data-setup-weekly], .weekly-volume-field");
   const hint = document.getElementById("fitness-program-hint");
   if (!form || !field) return;
   const goal = setupGoal(form);
@@ -1358,6 +1661,12 @@ function paintFitnessProgram(form) {
   if (!show) {
     if (setupProgramValue(form) === "start_to_run") setChoice(form, "program", "", "data-program");
     if (weeksField) weeksField.hidden = goal !== "fitness";
+    if (walkrunField) walkrunField.hidden = true;
+    if (weeklyField) {
+      weeklyField.hidden = false;
+      const weeklyInput = fieldOf(form, "weekly_km");
+      if (weeklyInput) weeklyInput.required = true;
+    }
     return;
   }
   field.hidden = false;
@@ -1371,6 +1680,27 @@ function paintFitnessProgram(form) {
   if (weeksField) {
     const hideWeeks = selected === "start_to_run";
     weeksField.hidden = hideWeeks;
+  }
+  // Start to Run: volume is ~0 — don't ask for it.
+  if (weeklyField) {
+    const hideWeekly = selected === "start_to_run";
+    weeklyField.hidden = hideWeekly;
+    const weeklyInput = fieldOf(form, "weekly_km");
+    if (weeklyInput) {
+      weeklyInput.required = !hideWeekly;
+      if (hideWeekly) {
+        weeklyInput.value = "0";
+        form.dataset.weeklyPicked = "1";
+      }
+    }
+  }
+  // Walk/run mix only for standard general fitness (STR already is walk–jog).
+  if (walkrunField) {
+    const showMix = selected === "standard";
+    walkrunField.hidden = !showMix;
+    const mix = fieldValue(form, "walkrun_mix") === "yes" ? "yes" : "no";
+    syncChoiceButtons(form, "data-walkrun-mix", mix);
+    setChoice(form, "walkrun_mix", mix, "data-walkrun-mix");
   }
 }
 
@@ -1472,7 +1802,9 @@ function visibleWeekdays(form, key) {
   if (key === "strength") return fieldValue(form, "strength") === "yes" ? parseDays(form.strength_weekdays.value) : [];
   const sport = setupSport(form);
   const extras = parseExtras(form);
-  if (primaryDisciplines(sport).includes(key) || extras.includes(key)) return parseDays(form[`${key}_weekdays`]?.value);
+  if (primaryDisciplines(sport).includes(key) || extrasUseSlot(extras, key) || extras.includes(key)) {
+    return parseDays(form[`${key}_weekdays`]?.value);
+  }
   return [];
 }
 
@@ -1481,7 +1813,7 @@ function currentBlocks(form) {
   const extras = parseExtras(form);
   const primary = primaryDisciplines(sport);
   const strengthOn = fieldValue(form, "strength") === "yes";
-  const show = (key) => primary.includes(key) || extras.includes(key);
+  const show = (key) => primary.includes(key) || extrasUseSlot(extras, key) || extras.includes(key);
   return {
     run: show("run") ? parseDays(fieldValue(form, "run_weekdays")) : [],
     strength: strengthOn ? parseDays(fieldValue(form, "strength_weekdays")) : [],
@@ -1542,7 +1874,8 @@ function fillProposedWeek(form, force = false) {
   if (!mainEl) return false;
   if (!force && (form.dataset.blocksPicked || parseDays(mainEl.value).length)) return false;
   const startToRun = setupUsesStartToRun(form);
-  const n = Number(fieldValue(form, "run_days")) || (startToRun ? 1 : 3);
+  const lowVolume = setupGoal(form) === "fitness" && weeklyKmFromForm(form) < 5;
+  const n = Number(fieldValue(form, "run_days")) || (startToRun || lowVolume ? 1 : 3);
   const strength = fieldValue(form, "strength") === "yes";
   const busy = parseDays(fieldValue(form, "busy_weekdays"));
   const blocks = defaultTrainingBlocks(sport, n, strength, busy, { startToRun });
@@ -1592,15 +1925,16 @@ function applyDefaultBlocks(form, { force = false } = {}) {
   }
   const strength = fieldValue(form, "strength") === "yes";
   const startToRun = setupUsesStartToRun(form);
-  const n = Number(fieldValue(form, "run_days")) || (startToRun ? 1 : 3);
+  const lowVolume = setupGoal(form) === "fitness" && weeklyKmFromForm(form) < 5;
+  const n = Number(fieldValue(form, "run_days")) || (startToRun || lowVolume ? 1 : 3);
   const busy = parseDays(fieldValue(form, "busy_weekdays"));
   const blocks = defaultTrainingBlocks(sport, n, strength, busy, { startToRun });
   const extras = parseExtras(form);
   const primary = primaryDisciplines(sport);
   const keep = {
-    run: extras.includes("run") ? fieldValue(form, "run_weekdays") : "",
-    swim: extras.includes("swim") ? fieldValue(form, "swim_weekdays") : "",
-    bike: extras.includes("bike") ? fieldValue(form, "bike_weekdays") : "",
+    run: extrasUseSlot(extras, "run") ? fieldValue(form, "run_weekdays") : "",
+    swim: extrasUseSlot(extras, "swim") ? fieldValue(form, "swim_weekdays") : "",
+    bike: extrasUseSlot(extras, "bike") ? fieldValue(form, "bike_weekdays") : "",
   };
   const setDays = (name, value) => {
     const el = fieldOf(form, name);
@@ -1670,12 +2004,17 @@ function paintWeekBlocks(form) {
   // Event disciplines are always present and never removable.
   ["run", "swim", "bike"].forEach((key) => {
     const label = disciplineRowLabel(sport, key);
-    if (primary.includes(key)) rows.push([key, label, false]);
-    else if (extras.includes(key)) rows.push([key, label, true]);
+    if (primary.includes(key)) rows.push([key, key, label, false]);
+  });
+  // Extra cross-training rows use activity-family labels; toggles hit the shared slot.
+  extras.forEach((family) => {
+    const slot = extraDisciplineSlot(family) || family;
+    if (!slot || primary.includes(slot)) return;
+    rows.push([slot, family, extraDisciplineLabel(family), true]);
   });
   releaseBusyDays(form);
-  if (strength) rows.push(["strength", disciplineRowLabel(sport, "strength"), false]);
-  if (sport || rows.length) rows.push(["busy", disciplineRowLabel(sport, "busy"), false]);
+  if (strength) rows.push(["strength", "strength", disciplineRowLabel(sport, "strength"), false]);
+  if (sport || rows.length) rows.push(["busy", "busy", disciplineRowLabel(sport, "busy"), false]);
   const showWeek = !!sport || rows.some(([k]) => k !== "busy");
   wrap.hidden = !showWeek;
   if (!showWeek) wrap.setAttribute("hidden", "");
@@ -1702,24 +2041,24 @@ function paintWeekBlocks(form) {
     <table class="week-picker">
       <thead><tr><th></th>${weekdayLabels.map((d) => `<th>${d}</th>`).join("")}<th></th></tr></thead>
       <tbody>
-        ${rows.map(([key, label, extra]) => `
-          <tr class="${key === "busy" ? "busy-row" : ""}">
+        ${rows.map(([slot, family, label, extra]) => `
+          <tr class="${slot === "busy" ? "busy-row" : ""}">
             <th>${label}</th>
             ${weekdayLabels.map((_, i) => {
-              const on = blocks[key].includes(i);
-              const isLong = key === "run" && on && longDay === i;
-              const blocked = key !== "busy" && blocks.busy.includes(i);
+              const on = (blocks[slot] || []).includes(i);
+              const isLong = slot === "run" && on && longDay === i;
+              const blocked = slot !== "busy" && blocks.busy.includes(i);
               const overlap = on && overlapDays.has(i);
               const risky = overlap && notes.warns.some((w) => w.startsWith(WEEKDAY_KEYS[i]));
               const mark = isLong ? "L" : on ? "✓" : "";
               const title = blocked
                 ? "Busy — this day stays clear"
-                : key === "busy"
+                : slot === "busy"
                   ? (on ? "Unmark this busy day" : "Mark this day busy")
                   : (on ? `Remove ${label.toLowerCase()} on ${weekdayLabels[i]}` : `Add ${label.toLowerCase()} on ${weekdayLabels[i]}`);
-              return `<td><button class="day-toggle ${on ? "active" : ""} ${isLong ? "long-on" : ""} ${key === "busy" && on ? "busy-on" : ""} ${blocked ? "day-busy" : ""} ${overlap ? (risky ? "overlap-warn" : "overlap-ok") : ""}" type="button" data-block="${key}" data-day="${i}" aria-pressed="${on}" title="${title}" ${blocked ? "disabled" : ""}>${mark}</button></td>`;
+              return `<td><button class="day-toggle ${on ? "active" : ""} ${isLong ? "long-on" : ""} ${slot === "busy" && on ? "busy-on" : ""} ${blocked ? "day-busy" : ""} ${overlap ? (risky ? "overlap-warn" : "overlap-ok") : ""}" type="button" data-block="${slot}" data-day="${i}" aria-pressed="${on}" title="${title}" ${blocked ? "disabled" : ""}>${mark}</button></td>`;
             }).join("")}
-            <td class="row-end">${extra ? `<button class="row-remove" type="button" data-remove-discipline="${key}" aria-label="Remove ${label} line" title="Remove ${label}">×</button>` : ""}</td>
+            <td class="row-end">${extra ? `<button class="row-remove" type="button" data-remove-discipline="${family}" aria-label="Remove ${label} line" title="Remove ${label}">×</button>` : ""}</td>
           </tr>`).join("")}
       </tbody>
     </table>
@@ -1746,9 +2085,12 @@ function paintWeekBlocks(form) {
         : "This distance needs a long-run day — tap at least one run day, then choose it under the week.")
       : "";
     const pressure = trainingDayPressure(form, sport || setupSport(form));
-    const busyWarn = (pressure.tooBusy || pressure.tooFewSport)
-      ? `Only ${pressure.free} free day${pressure.free === 1 ? "" : "s"} left (need ~${pressure.minDays}). The plan may fail to place enough sessions.`
-      : "";
+    let busyWarn = "";
+    if (pressure.tooBusy) {
+      busyWarn = `Only ${pressure.free} free day${pressure.free === 1 ? "" : "s"} left (need ~${pressure.minDays}). The plan may fail to place enough sessions.`;
+    } else if (pressure.tooFewSport) {
+      busyWarn = `Only ${pressure.primaryCount} training day${pressure.primaryCount === 1 ? "" : "s"} marked (need ~${pressure.minDays}).`;
+    }
     warn.textContent = [longWarn, busyWarn, ...notes.warns].filter(Boolean).join(" ");
   }
 }
@@ -1757,12 +2099,28 @@ function paintExtraDisciplineChoices(form, primary, extras) {
   const bar = document.getElementById("extra-discipline");
   const box = document.getElementById("extra-discipline-choices");
   if (!bar || !box) return;
-  const sport = setupSport(form);
-  const available = ["run", "swim", "bike"].filter((k) => !primary.includes(k) && !extras.includes(k));
+  const usedSlots = new Set([
+    ...primary,
+    ...extras.map((family) => extraDisciplineSlot(family) || family).filter(Boolean),
+  ]);
+  const available = extraDisciplineOptions().filter((family) => {
+    const slot = extraDisciplineSlot(family);
+    if (!slot || usedSlots.has(slot)) return false;
+    if (extras.includes(family)) return false;
+    return true;
+  });
   bar.hidden = !available.length;
   if (available.length) bar.removeAttribute("hidden");
-  box.innerHTML = available.map((k) => `
-    <button class="choice-btn" type="button" data-add-discipline="${k}">${disciplineRowLabel(sport, k)}</button>`).join("");
+  // Select instead of label chips — activity families are too many for a button row.
+  box.innerHTML = `
+    <label class="extra-discipline-select-label">
+      <span class="visually-hidden">Add extra discipline</span>
+      <select class="extra-discipline-select" data-add-discipline-select aria-label="Add extra discipline">
+        <option value="">Add activity…</option>
+        ${available.map((family) => `
+          <option value="${escAttr(family)}">${escAttr(extraDisciplineLabel(family))}</option>`).join("")}
+      </select>
+    </label>`;
 }
 
 function longRunPicker(blocks, longDay, sport = "") {
@@ -1845,7 +2203,14 @@ function trainingDayPressure(form, sport) {
     ? window.trainingAdvice(sport, preset, custom, experience)
     : { minDays: 3, showRunDays: sport === "run" || sport === "walk" || sport === "triathlon" || sport === "duathlon" || sport === "aquathlon" };
   const startToRun = setupUsesStartToRun(form);
-  const minDays = startToRun ? 1 : Math.max(2, Number(advice.minDays) || 3);
+  const chosenDays = Number(fieldValue(form, "run_days")) || 0;
+  const fitnessGentle = setupGoal(form) === "fitness"
+    && (weeklyKmFromForm(form) < 5 || chosenDays === 1 || chosenDays === 2);
+  // Honour intentional 1–2 day fitness / Start-to-Run picks — don't force a 3-day minimum.
+  let minDays = startToRun || fitnessGentle
+    ? Math.max(1, chosenDays || Number(advice.minDays) || 1)
+    : Math.max(2, Number(advice.minDays) || 3);
+  if (chosenDays > 0) minDays = Math.min(minDays, chosenDays);
   const sportDays = new Set();
   ["run", "swim", "bike", "strength"].forEach((k) => {
     parseDays(fieldValue(form, `${k}_weekdays`)).forEach((d) => sportDays.add(d));
@@ -1858,8 +2223,7 @@ function trainingDayPressure(form, sport) {
         ? parseDays(fieldValue(form, "bike_weekdays")).length
         : sportDays.size;
   const tooBusy = free < minDays;
-  const tooFewSport = primaryCount < minDays
-    || (!startToRun && sportDays.size < Math.min(2, minDays));
+  const tooFewSport = primaryCount > 0 && primaryCount < minDays;
   return { tooBusy, tooFewSport, free, minDays, primaryCount, sportCount: sportDays.size, busy: busy.length };
 }
 
@@ -1907,10 +2271,11 @@ function setLongRunDay(form, day) {
 
 function syncExperienceFromWeekly(form) {
   if (!form || form.dataset.experiencePicked) return;
+  if (typeof window.experienceFromWeeklyKm !== "function") return;
   const km = weeklyKmFromForm(form);
   const shown = fieldValue(form, "weekly_km");
-  if (!(km > 0) || typeof window.experienceFromWeeklyKm !== "function") return;
   const sport = setupSport(form) || "run";
+  // Empty / 0 km = beginner (don't leave the HTML default on Intermediate).
   const level = window.experienceFromWeeklyKm(km, sport);
   setChoice(form, "experience", level, "data-experience");
   const hint = document.getElementById("experience-hint");
@@ -1918,7 +2283,14 @@ function syncExperienceFromWeekly(form) {
     const label = level === "beginner" ? "beginner" : level === "advanced" ? "advanced" : "intermediate";
     const sportLabel = (window.SPORT_LABEL && window.SPORT_LABEL[sport]) || "training";
     const unit = distLabel();
-    hint.textContent = `Suggested ${label} for ${sportLabel.toLowerCase()} from ${shown} ${unit}/week`;
+    const thr = typeof window.experienceThresholds === "function" ? window.experienceThresholds(sport) : null;
+    const bands = thr
+      ? ` (<${typeof window.displayDistValue === "function" ? window.displayDistValue(thr.beginner, 0) : thr.beginner} beginner · <${typeof window.displayDistValue === "function" ? window.displayDistValue(thr.intermediate, 0) : thr.intermediate} intermediate · else advanced)`
+      : "";
+    const volBit = (shown === "" || shown == null)
+      ? `0 ${unit}/week`
+      : `${shown} ${unit}/week`;
+    hint.textContent = `Suggested ${label} for ${sportLabel.toLowerCase()} from ${volBit}${bands}`;
   }
 }
 
@@ -1992,13 +2364,22 @@ function updateTrainingAdvice() {
     paintWeekBlocks(form);
     return;
   }
+  const weeklyKm = weeklyKmFromForm(form);
+  const fitnessLowVolume = setupGoal(form) === "fitness"
+    && (setupSport(form) === "run" || setupSport(form) === "walk")
+    && weeklyKm < 5;
   if (startToRun) {
     advice.minDays = 1;
     advice.recDays = typeof window.startToRunRecommendedFreq === "function"
-      ? window.startToRunRecommendedFreq(weeklyKmFromForm(form))
+      ? window.startToRunRecommendedFreq(weeklyKm)
       : 1;
     advice.daysHint = tt("setup.startToRunDaysHint");
     advice.showRunDays = true;
+  } else if (fitnessLowVolume && advice.showRunDays) {
+    // 0–4 km/week: offer a gentle on-ramp (1–2 days) instead of jumping to 3.
+    advice.minDays = 1;
+    advice.recDays = weeklyKm < 2 ? 1 : 2;
+    advice.daysHint = tt("setup.fitnessLowVolumeDaysHint");
   }
   if (runField) {
     if (advice.showRunDays) {
@@ -2009,7 +2390,7 @@ function updateTrainingAdvice() {
       runField.setAttribute("hidden", "");
     }
   }
-  const dayOptions = startToRun ? [1, 2, 3] : [3, 4, 5, 6];
+  const dayOptions = (startToRun || fitnessLowVolume) ? [1, 2, 3] : [3, 4, 5, 6];
   const existingOpts = [...form.querySelectorAll("#run-day-choices [data-run-days]")].map((b) => Number(b.dataset.runDays));
   const optsChanged = dayOptions.length !== existingOpts.length
     || dayOptions.some((n, i) => n !== existingOpts[i]);
@@ -2096,7 +2477,15 @@ function updateTrainingAdvice() {
       || !hasTrainingWeekdaySelection(form)
       || form.dataset.blocksPicked !== "1";
     if (needsSeed) applyDefaultBlocks(form, { force: true });
-    else paintWeekBlocks(form);
+    // Recommendation says N days → week grid must show N days (not a lone single day).
+    if (!form.dataset.runDaysPicked && recDays > 0) {
+      const have = parseDays(fieldValue(form, "run_weekdays")).length;
+      if (have !== recDays) {
+        setRunDays(form, recDays);
+        applyDefaultBlocks(form, { force: true });
+      }
+    }
+    paintWeekBlocks(form);
   } else {
     paintWeekBlocks(form);
   }
@@ -2382,39 +2771,96 @@ function showAppChrome() {
   document.body.classList.remove("onboarding", "logged-out");
   const header = document.getElementById("app-header");
   if (header) header.hidden = false;
+  const app = document.getElementById("app");
+  // Never hide <main id="app"> — it also carries data-route and used to vanish for no-plan users.
+  if (app) {
+    app.hidden = false;
+    app.removeAttribute("hidden");
+  }
   const hasPlan = !!window.CURRENT_PLAN;
-  document.querySelectorAll("[data-route]").forEach((el) => {
-    if (
-      el.dataset.route === "home"
-      || el.dataset.route === "plan"
-      || el.dataset.route === "profile"
-      || el.dataset.route === "activities"
-    ) el.hidden = false;
+  // Account basics always stay available — even with no plan (Admin stays gated).
+  const alwaysOn = new Set(["home", "plan", "profile", "activities", "connections", "settings"]);
+  document.querySelectorAll(".topbar [data-route]").forEach((el) => {
+    // Never unhide Admin here — refreshAdminAccess / setAdminOnlyVisibility owns that.
+    if (el.hasAttribute("data-admin-only")) {
+      el.hidden = !window.IS_ADMIN;
+      return;
+    }
+    if (alwaysOn.has(el.dataset.route)) el.hidden = false;
     else el.hidden = !hasPlan;
   });
   const syncBtn = document.querySelector(".sync-btn");
   if (syncBtn) syncBtn.hidden = false;
+  if (typeof window.setAdminOnlyVisibility === "function") {
+    window.setAdminOnlyVisibility(!!window.IS_ADMIN);
+  } else {
+    document.querySelectorAll("[data-admin-only]").forEach((node) => {
+      node.hidden = !window.IS_ADMIN;
+    });
+  }
 }
 
+let leaveSetupInFlight = false;
 async function leaveSetupToHome() {
+  // Guard: cancel was bound in two click handlers and the second call always went to /home.
+  if (leaveSetupInFlight) return;
+  leaveSetupInFlight = true;
+  try {
   clearSetupDraft();
+  const wasCreateOnly = isCreatePlanOnly();
   try { sessionStorage.removeItem("plan-create-only"); } catch { /* ignore */ }
   markConnectStepDone();
   if (!window.CURRENT_PLAN) markSkipped(window.CURRENT_USER_ID);
+  const returnTo = wasCreateOnly && typeof window.takeCreatePlanReturn === "function"
+    ? window.takeCreatePlanReturn("/home")
+    : "/home";
+  const returnRoute = String(returnTo || "/home").replace(/^\//, "").split(/[/?#]/)[0] || "home";
+  const returnPath = (returnTo.startsWith("/") ? returnTo : `/${returnTo}`);
+  const nextPath = returnPath + (String(returnTo).includes("?") ? "" : location.search);
   const app = document.getElementById("app");
   if (app) {
     app.hidden = false;
-    app.dataset.route = "home";
+    app.removeAttribute("hidden");
+    app.dataset.route = returnRoute;
   }
   // Drop setup DOM before any concurrent enterApp can treat us as still onboarding.
   document.body.classList.remove("onboarding");
   showAppChrome();
-  history.replaceState(null, "", "/home" + location.search);
-  if (!window.CURRENT_PLAN && window.CURRENT_USER_ID) {
+  // Paint the return page UNDER the dialog first, then close — avoids a Home flash.
+  if (location.pathname + location.search !== nextPath) {
+    history.replaceState(null, "", nextPath);
+  }
+
+  // Create-plan cancel: stay on the page that opened create (e.g. /plan or /events).
+  if (wasCreateOnly) {
+    try {
+      if (typeof window.go === "function") window.go(returnPath, { replace: true, force: true });
+      else if (typeof window.render === "function") window.render(true);
+    } catch { /* prior page already visible */ }
+    closeCreatePlanDialog();
+    // Sync plan row after navigation so any Home flash cannot show mid-await.
+    if (window.CURRENT_USER_ID) {
+      try {
+        const row = await loadActivePlanRow(window.CURRENT_USER_ID);
+        if (!row) {
+          markSkipped(window.CURRENT_USER_ID);
+          clearPlanRow();
+          if (typeof window.render === "function") window.render(true);
+        } else if (row.id !== window.CURRENT_PLAN?.id) {
+          applyPlanRow(row);
+          if (typeof window.render === "function") window.render(true);
+        }
+      } catch { /* keep memory plan */ }
+    }
+    return;
+  }
+  closeCreatePlanDialog();
+
+  // Full /setup leave: never resurrect inactive plans (loadActivePlanRow returns null).
+  if (!window.CURRENT_PLAN && window.CURRENT_USER_ID && !hasSkipped(window.CURRENT_USER_ID)) {
     try { await loadOrCreatePlan({ id: window.CURRENT_USER_ID }); } catch { /* still go home */ }
   }
-  // loadOrCreatePlan may have opened setup if skip was missing — force Home again.
-  if (document.body.classList.contains("onboarding") || document.querySelector(".setup-form, .setup-connect-step, .setup-creating")) {
+  if (document.body.classList.contains("onboarding") || document.querySelector("#app .setup-form, #app .setup-connect-step, #app .setup-creating")) {
     markSkipped(window.CURRENT_USER_ID);
     document.body.classList.remove("onboarding");
     if (app) {
@@ -2429,26 +2875,36 @@ async function leaveSetupToHome() {
   } catch { /* still paint home */ }
   if (typeof window.go === "function") window.go("/home", { replace: true, force: true });
   else if (typeof window.render === "function") window.render(true);
+  } finally {
+    leaveSetupInFlight = false;
+  }
 }
 window.leaveSetupToHome = leaveSetupToHome;
 
 function showSetupCreatingPlan() {
   const createOnly = isCreatePlanOnly();
-  prepareSetupShell({
-    path: createOnly ? "/create-plan" : "/setup",
-    hideNav: !createOnly,
-  });
-  if (createOnly) {
-    showAppChrome();
-    document.body.classList.add("onboarding");
-  }
-  const app = document.getElementById("app");
-  if (!app) return;
-  app.innerHTML = `
+  const creatingHtml = `
     <section class="auth-card setup-card setup-creating" aria-live="polite" aria-busy="true">
       <p class="setup-creating-label">Creating your plan…</p>
       <p class="muted small-text">Building weeks from your goal and current volume.</p>
     </section>`;
+  if (createOnly) {
+    const nextPath = "/create-plan" + location.search;
+    if (location.pathname + location.search !== nextPath) {
+      history.replaceState(null, "", nextPath);
+    }
+    ensurePageUnderCreatePlan();
+    const dialog = ensureCreatePlanDialog();
+    dialog.innerHTML = creatingHtml;
+    if (!dialog.open) {
+      try { dialog.showModal(); } catch { dialog.setAttribute("open", ""); }
+    }
+    return;
+  }
+  prepareSetupShell({ path: "/setup", hideNav: true });
+  const app = document.getElementById("app");
+  if (!app) return;
+  app.innerHTML = creatingHtml;
   window.scrollTo(0, 0);
 }
 
@@ -2457,6 +2913,7 @@ async function finishSetupWithPlan(row) {
   try { sessionStorage.removeItem("plan-create-only"); } catch { /* ignore */ }
   markConnectStepDone();
   clearSkipped(window.CURRENT_USER_ID);
+  closeCreatePlanDialog();
   applyPlanRow(row);
   const app = document.getElementById("app");
   if (app) {
@@ -2482,14 +2939,16 @@ function collectAgendaOtherEvents(goalStart, goalEnd, agendaEventId) {
   const start = String(goalStart || "").slice(0, 10);
   const end = String(goalEnd || start).slice(0, 10);
   if (!start || !Array.isArray(events)) return [];
+  // Supporting races (incl. race:true B-races earlier in the season) must be included.
+  // Do NOT require overlap with race weekend — Gent in March must weave into an Sept Ironman plan.
+  // generateTrainingPlan further clips to the computed plan start_date.
   return events.filter((ev) => {
     if (!ev || !ev.date || !ev.name) return false;
     if (agendaEventId && String(ev.id) === String(agendaEventId)) return false;
-    if (ev.race) return false;
     const evStart = String(ev.date).slice(0, 10);
+    if (evStart === start) return false; // primary goal day
     const evEnd = typeof window.eventEndYmd === "function" ? window.eventEndYmd(ev) : evStart;
-    // Overlap with plan window up to goal end (generator also filters by plan start).
-    return evStart <= end && evEnd >= start;
+    return evStart <= end; // anytime up to / including the primary race window
   }).map((ev) => ({
     ...ev,
     existing: true,
@@ -2563,6 +3022,9 @@ function paintSetupEventLegs(form) {
 window.paintSetupEventLegs = paintSetupEventLegs;
 
 async function saveGeneratedPlan(userId, input) {
+  if (typeof window.guardViewAsWrite === "function" && window.guardViewAsWrite("save plan")) {
+    throw new Error("Read-only while viewing as another user.");
+  }
   const generated = generateTrainingPlan(input);
   const acts = typeof window.peekActivities === "function" ? window.peekActivities() : [];
   if (typeof window.personalizePlanPaces === "function" && acts.length) {
@@ -2574,7 +3036,14 @@ async function saveGeneratedPlan(userId, input) {
     event_end_date, event_kind, event_legs, run2_km,
     ...persisted
   } = generated;
-  const row = { user_id: userId, ...persisted };
+  // Explicit remove-then-create should already have cleared the active plan.
+  // Safety only: deactivate leftovers (keep history) — never silent wipe-delete.
+  const { error: clearErr } = await sb.from("plans")
+    .update({ active: false })
+    .eq("user_id", userId)
+    .eq("active", true);
+  if (clearErr) throw clearErr;
+  const row = { user_id: userId, active: true, ...persisted };
   const { data, error } = await sb.from("plans").insert(row).select("*").single();
   if (error) throw error;
   if (data) {
@@ -2656,21 +3125,52 @@ async function saveGeneratedPlan(userId, input) {
 
 function leaveSetupRouteIfNeeded() {
   const base = setupRouteBase();
-  if (base !== "setup" && base !== "create-plan") return;
+  // Empty base is "/" after logout — normalize to /home for no-plan users too.
+  if (base !== "setup" && base !== "create-plan" && base !== "") return;
   document.body.classList.remove("onboarding");
   const next = "/home" + location.search;
   if (location.pathname + location.search !== next) {
     history.replaceState(null, "", next);
   }
   const app = document.getElementById("app");
-  if (app) app.dataset.route = "home";
+  if (app) {
+    app.dataset.route = "home";
+    app.hidden = false;
+    app.removeAttribute("hidden");
+  }
 }
 window.leaveSetupRouteIfNeeded = leaveSetupRouteIfNeeded;
 
+async function loadActivePlanRow(userId) {
+  // Prefer limit(2) over maybeSingle(): multiple actives used to throw
+  // "JSON object requested, multiple (or no) rows returned" and block login.
+  const { data: activeRows, error } = await sb.from("plans")
+    .select("*")
+    .eq("user_id", userId)
+    .eq("active", true)
+    .order("created_at", { ascending: false })
+    .limit(2);
+  if (error) throw error;
+  if (activeRows?.length) {
+    const [keep, ...extras] = activeRows;
+    if (extras.length) {
+      const ids = extras.map((row) => row.id).filter(Boolean);
+      if (ids.length) {
+        await sb.from("plans").update({ active: false }).in("id", ids);
+      }
+    }
+    return keep;
+  }
+  // Do NOT revive inactive plans. That resurrected Lola's Gent Marathon after
+  // cancel/remove (leaveSetupToHome → loadOrCreatePlan saw no active row and
+  // reactivated the latest leftover). One plan at a time: no active means none.
+  return null;
+}
+window.loadActivePlanRow = loadActivePlanRow;
+
 async function loadOrCreatePlan(user) {
   window.CURRENT_USER_ID = user.id;
-  const { data, error } = await sb.from("plans").select("*").eq("user_id", user.id).maybeSingle();
-  if (error) throw error;
+  const data = await loadActivePlanRow(user.id);
   // Ignore stale fetches after logout / account switch.
   if (window.CURRENT_USER_ID !== user.id) return false;
   if (data) {
@@ -2687,7 +3187,12 @@ async function loadOrCreatePlan(user) {
     return true;
   }
   clearPlanRow();
-  renderOnboarding();
+  // Auth refresh / Strava return must not wipe an in-progress setup form.
+  const hasSetupUi = !!document.querySelector(".setup-form, .setup-connect-step, .setup-creating");
+  if (!hasSetupUi) renderOnboarding();
+  else if (document.querySelector(".setup-connect-step") && typeof paintSetupConnect === "function") {
+    paintSetupConnect();
+  }
   return false;
 }
 
@@ -2721,13 +3226,24 @@ window.ensurePlan = function ensurePlan(user) {
   }
   // Prefer per-user localStorage; keep same-session in-memory skip (private mode).
   window.PLAN_SKIPPED = storedSkip(user.id) || memorySkip;
-  // Hard refresh on /create-plan must reopen the create form — never bounce to /setup.
+  // Hard refresh on /create-plan: load any active plan so Home can sit under the dialog.
   if (setupRouteBase() === "create-plan") {
-    const hasForm = document.querySelector(".setup-form[data-create-only='1']");
-    if (!hasForm && typeof window.renderCreatePlan === "function") {
-      window.renderCreatePlan();
-    }
-    return Promise.resolve(false);
+    return loadActivePlanRow(user.id).then((data) => {
+      if (window.CURRENT_USER_ID !== user.id) return false;
+      if (data) applyPlanRow(data);
+      else if (hasSkipped(user.id)) window.PLAN_SKIPPED = true;
+      showAppChrome();
+      if (!hasCreatePlanUi() && typeof window.renderCreatePlan === "function") {
+        window.renderCreatePlan();
+      }
+      // Ready enough to paint Home under the dialog (bootApp / render).
+      return true;
+    }).catch(() => {
+      if (!hasCreatePlanUi() && typeof window.renderCreatePlan === "function") {
+        window.renderCreatePlan();
+      }
+      return false;
+    });
   }
   if (window.CURRENT_PLAN && window.CURRENT_PLAN.user_id === user.id) {
     showAppChrome();
@@ -2788,9 +3304,11 @@ function fillWeeklyFromSynced(form, { force = false, acts = null } = {}) {
   const syncHint = document.getElementById("weekly-sync-status");
   if (syncHint && !isSetupSyncing()) {
     syncHint.hidden = false;
+    syncHint.removeAttribute("hidden");
     syncHint.dataset.prefilled = "1";
     const shown = typeof window.fmtDistWithUnit === "function" ? window.fmtDistWithUnit(km, 1) : `${km} km`;
-    syncHint.textContent = `Prefilling ${shown}/week from your synced activities. Change it if needed.`;
+    const background = SETUP_STRAVA_BACKGROUND ? ` ${tt("setup.syncingBackgroundShort")}` : "";
+    syncHint.textContent = `Prefilling ${shown}/week from your synced activities. Change it if needed.${background}`;
   }
 }
 window.fillWeeklyFromSynced = fillWeeklyFromSynced;
@@ -2851,10 +3369,16 @@ function paintSetupConnect() {
   if (!box) return;
   const g = window.GARMIN_STATUS || window.GARMIN || { connected: false, loaded: false };
   const s = window.STRAVA_STATUS || window.STRAVA || { connected: false, loaded: false };
+  const stravaSyncing = !!SETUP_CONNECT_SYNCING.strava || SETUP_STRAVA_BACKGROUND;
   const garmin = setupConnLabel(!!g.connected, !!g.loaded, !!SETUP_CONNECT_SYNCING.garmin);
-  const strava = setupConnLabel(!!s.connected, !!s.loaded, !!SETUP_CONNECT_SYNCING.strava);
+  const strava = setupConnLabel(
+    !!s.connected,
+    !!s.loaded,
+    stravaSyncing,
+  );
+  // Once connected, don't offer reconnect mid-setup; background sync must not lock Continue.
   const garminBusy = !!g.connected || !!SETUP_CONNECT_SYNCING.garmin;
-  const stravaBusy = !!s.connected || !!SETUP_CONNECT_SYNCING.strava;
+  const stravaBusy = !!s.connected || !!SETUP_CONNECT_SYNCING.strava || SETUP_STRAVA_BACKGROUND;
 
   box.innerHTML = `
     <div class="setup-connect-grid">
@@ -2867,6 +3391,22 @@ function paintSetupConnect() {
         <span class="conn-label ${strava.cls}">${strava.text}</span>
       </button>
     </div>`;
+
+  const continueHint = document.getElementById("setup-sync-continue-hint");
+  if (continueHint) {
+    if (SETUP_CONNECT_SYNCING.strava) {
+      continueHint.hidden = false;
+      continueHint.removeAttribute("hidden");
+      continueHint.textContent = tt("setup.syncingContinueHint");
+    } else if (SETUP_STRAVA_BACKGROUND) {
+      continueHint.hidden = false;
+      continueHint.removeAttribute("hidden");
+      continueHint.textContent = tt("setup.syncingBackgroundContinue");
+    } else {
+      continueHint.hidden = true;
+      continueHint.textContent = "";
+    }
+  }
 }
 window.paintSetupConnect = paintSetupConnect;
 
@@ -2910,13 +3450,9 @@ window.startPlanForAgendaEvent = async function startPlanForAgendaEvent(ev, { re
   const userId = window.CURRENT_USER_ID;
   if (!userId) throw new Error("Sign in required");
   if (!ev?.id || !ev.date || !ev.name) throw new Error("Pick an event first.");
-  if (replace && window.CURRENT_PLAN) {
-    const { error } = await sb.from("plans").delete().eq("user_id", userId);
-    if (error) throw error;
-    const { error: evErr } = await sb.from("events").delete().eq("user_id", userId).eq("race", true).neq("id", ev.id);
-    if (evErr) throw evErr;
-    clearPlanRow();
-  }
+  // Switching primary clears the in-memory plan; saveGeneratedPlan deletes the DB row.
+  // Other agenda races stay and become supporting events in the new plan.
+  if (replace && window.CURRENT_PLAN) clearPlanRow();
   clearSkipped(userId);
   const sport = window.inferSportFromEvent(ev);
   const preset = window.inferPresetFromEvent(sport, ev);
@@ -2938,14 +3474,8 @@ window.startPlanForAgendaEvent = async function startPlanForAgendaEvent(ev, { re
     event_legs_json: Array.isArray(ev.legs) ? JSON.stringify(ev.legs) : "[]",
     is_public: ev.is_public ? "yes" : "no",
     experience: "intermediate",
-    run_days: "",
+    // Omit empty weekday fields so applySetupSeed does not lock an empty grid.
     strength: "",
-    run_weekdays: "",
-    strength_weekdays: "",
-    swim_weekdays: "",
-    bike_weekdays: "",
-    busy_weekdays: "",
-    long_weekday: "",
     time_goal: "",
     time_custom: "",
     fitness_weeks: "12",
@@ -2960,16 +3490,31 @@ window.startPlanForAgendaEvent = async function startPlanForAgendaEvent(ev, { re
     agendaEventId: ev.id,
     agendaEventName: ev.name,
     agendaEventDate: date,
-    runDaysPicked: "",
-    strengthPicked: "",
-    experiencePicked: "",
-    blocksPicked: "",
-    weeklyPicked: "",
   };
   // One-shot seed for this visit only — not remembered next time.
   window._setupSeed = draft;
   markConnectStepDone();
-  renderSetupPlanForm();
+  // Always create-plan dialog (never full onboarding / Skip for now).
+  if (typeof window.stashCreatePlanReturn === "function") {
+    const base = location.pathname.replace(/^\/+|\/+$/g, "").split("/")[0] || "events";
+    window.stashCreatePlanReturn(base === "create-plan" || base === "setup" ? "/events" : `/${base}`);
+  }
+  renderSetupPlanForm("", { createOnly: true });
+  const seedWeek = () => {
+    const form = document.querySelector("#create-plan-dialog .setup-form, .setup-form");
+    if (!form) return;
+    delete form.dataset.weekEdited;
+    delete form.dataset.blocksPicked;
+    delete form.dataset.runDaysPicked;
+    updateTrainingAdvice();
+    if (!hasTrainingWeekdaySelection(form) && setupSport(form)) {
+      applyDefaultBlocks(form, { force: true });
+      paintWeekBlocks(form);
+    }
+  };
+  queueMicrotask(seedWeek);
+  // Weekly auto-fill is async — reseed once more after it lands.
+  setTimeout(seedWeek, 0);
 };
 
 function applyPublicEventToForm(form, ev) {
@@ -3216,9 +3761,42 @@ document.addEventListener("click", (e) => {
   keepTimeDistanceChrome(form);
 }, true);
 
+function applySetupSport(form, nextSport) {
+  if (!form || !nextSport) return;
+  setChoice(form, "sport", nextSport, "data-sport");
+  form.dataset.pickedSport = nextSport;
+  if (setupGoal(form) === "time") {
+    form.dataset.timeChrome = "1";
+    shieldTimeChrome(1000);
+  }
+  delete form.dataset.experiencePicked;
+  delete form.dataset.longPicked;
+  delete form.dataset.weekEdited;
+  delete form.dataset.blocksPicked;
+  delete form.dataset.runDaysPicked;
+  delete form.dataset.strengthPicked;
+  delete form.dataset.fitnessWeeksPicked;
+  setChoice(form, "program", "", "data-program");
+  ["run_weekdays", "swim_weekdays", "bike_weekdays", "strength_weekdays"].forEach((name) => {
+    const el = fieldOf(form, name);
+    if (el) el.value = "";
+  });
+  paintDistances(nextSport, { keepPreset: false, skipAdvice: true });
+  if (setupGoal(form) === "fitness") paintFitnessWeeks(form);
+  fillWeeklyFromSynced(form, { force: true });
+  syncExperienceFromWeekly(form);
+  updateTrainingAdvice();
+  saveSetupDraft(form);
+}
+
 document.addEventListener("change", (e) => {
   const form = e.target.closest?.(".setup-form");
   if (!form) return;
+  if (e.target.matches?.("select[name=sport_select], #sport-select")) {
+    const nextSport = e.target.value;
+    if (nextSport) applySetupSport(form, nextSport);
+    return;
+  }
   if (e.target.matches?.("input[name=custom_run], input[name=custom_run2], input[name=custom_swim], input[name=custom_bike], input[name=event_date], input[name=event_end_date]")) {
     if (e.target.matches?.("input[name=event_date]")) {
       form.dataset.timeChrome = "1";
@@ -3234,7 +3812,7 @@ document.addEventListener("change", (e) => {
     form.dataset.weeklyPicked = "1";
     delete form.dataset.weeklyAuto;
     delete form.dataset.experiencePicked;
-    delete form.dataset.runDaysPicked;
+    // Don't clear run-day / week picks when volume changes — only refresh experience + advice.
     syncExperienceFromWeekly(form);
     updateTrainingAdvice();
   }
@@ -3307,12 +3885,8 @@ document.addEventListener("click", (e) => {
     }
     return;
   }
-  if (e.target.closest("[data-action=skip-setup]") || e.target.closest("[data-action=cancel-create-plan]")) {
-    e.preventDefault();
-    e.stopPropagation();
-    leaveSetupToHome();
-    return;
-  }
+  // cancel-create-plan / skip-setup: handled once in app.js (async leaveSetupToHome).
+  // A second call here cleared create-plan-return and forced /home.
   const form = e.target.closest(".setup-form");
   // Disclaimer sits under the week grid — never treat those taps as sport/goal/skip.
   if (form && e.target.closest(".own-risk-field, input[name=own_risk]")) return;
@@ -3515,7 +4089,9 @@ document.addEventListener("submit", async (e) => {
   }
   errorEl.textContent = "";
   if (!sport) {
-    errorEl.textContent = goalType === "fitness" ? "Choose a focus." : "Choose an event type.";
+    errorEl.textContent = goalType === "fitness" || goalType === "time"
+      ? "Choose a sport."
+      : "Choose an event type.";
     return;
   }
   if (goalType === "race" && !form.dataset.pickedEvent && form.dataset.ownEvent !== "1") {
@@ -3589,7 +4165,12 @@ document.addEventListener("submit", async (e) => {
   const wantsRunDays = sport === "run" || sport === "walk" || sport === "triathlon"
     || sport === "duathlon" || sport === "aquathlon"
     || visibleWeekdays(form, "run").length;
-  if (wantsRunDays && !visibleWeekdays(form, "run").length && !form.run_days.value) {
+  // If day-count is set but the week grid is empty, seed days once before failing.
+  if (wantsRunDays && !visibleWeekdays(form, "run").length && form.run_days?.value) {
+    applyDefaultBlocks(form, { force: true });
+    paintWeekBlocks(form);
+  }
+  if (wantsRunDays && !visibleWeekdays(form, "run").length) {
     errorEl.textContent = sport === "walk"
       ? "Choose which days you want to walk."
       : "Choose which days you want to run.";
@@ -3613,11 +4194,17 @@ document.addEventListener("submit", async (e) => {
   }
   const pressure = trainingDayPressure(form, sport);
   if (pressure.tooBusy || pressure.tooFewSport) {
-    const ok = window.confirm(
-      `With ${pressure.busy} busy day${pressure.busy === 1 ? "" : "s"}, only ${pressure.free} free day${pressure.free === 1 ? "" : "s"} `
+    const message = `With ${pressure.busy} busy day${pressure.busy === 1 ? "" : "s"}, only ${pressure.free} free day${pressure.free === 1 ? "" : "s"} `
       + `and ${pressure.sportCount} training day${pressure.sportCount === 1 ? "" : "s"} left — this is below the ~${pressure.minDays}-day minimum for your goal. `
-      + `The plan may fail to generate enough sessions, or sessions may be sparse. Continue anyway?`
-    );
+      + `The plan may fail to generate enough sessions, or sessions may be sparse. Continue anyway?`;
+    const ok = typeof window.confirmApp === "function"
+      ? await window.confirmApp({
+        title: tt("setup.createPlan") || "Create plan",
+        message,
+        confirmLabel: tt("common.continue") || "Continue",
+        cancelLabel: tt("common.cancel") || "Cancel",
+      })
+      : window.confirm(message);
     if (!ok) return;
   }
   updateReachability(form);
@@ -3710,6 +4297,7 @@ document.addEventListener("submit", async (e) => {
     busyWeekdays: parseDays(fieldValue(form, "busy_weekdays")),
     longWeekday: currentLongWeekday(form),
     strength: strength === "yes",
+    walkrunMix: goalType === "fitness" && fieldValue(form, "walkrun_mix") === "yes",
     isPublic: goalType === "race" && !form.dataset.pickedEvent && fieldValue(form, "is_public") === "yes",
     eventLocation: goalType === "race" ? fieldValue(form, "event_location") : "",
     sourceId: form.dataset.sourceEvent || "",
@@ -3746,10 +4334,17 @@ document.addEventListener("submit", async (e) => {
     },
   };
   // Snapshot before the creating screen replaces the form — a failed create must restore the week.
+  // Stash on window immediately: render()/auth used to remount create-plan when .setup-form
+  // disappeared, and without a seed that wiped sport + the week grid (run row gone).
   const resumeSeed = snapshotSetupForm(form);
+  window._setupSeed = resumeSeed;
+  if (strength === "yes" && typeof window.saveStrengthMode === "function") {
+    try { await window.saveStrengthMode(currentStrengthMode(form)); } catch { /* gear sync best-effort */ }
+  }
   showSetupCreatingPlan();
   try {
     const row = await saveGeneratedPlan(window.CURRENT_USER_ID, planInput);
+    window._setupSeed = null;
     await finishSetupWithPlan(row);
   } catch (err) {
     window._setupSeed = resumeSeed;

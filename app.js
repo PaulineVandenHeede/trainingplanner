@@ -1,5 +1,32 @@
 // Training Pal app core (router, events, API, boot). Feature UI lives in:
 // gear.js, connections.js, progress.js, home.js — loaded after this file.
+
+(function initThemePreference() {
+  const KEY = "tp-theme";
+  function read() {
+    try {
+      const v = localStorage.getItem(KEY);
+      return v === "light" || v === "dark" ? v : "system";
+    } catch { return "system"; }
+  }
+  function apply(pref) {
+    const root = document.documentElement;
+    if (pref === "light" || pref === "dark") root.setAttribute("data-theme", pref);
+    else root.removeAttribute("data-theme");
+  }
+  window.getThemePreference = read;
+  window.setThemePreference = function setThemePreference(pref) {
+    const next = pref === "light" || pref === "dark" ? pref : "system";
+    try {
+      if (next === "system") localStorage.removeItem(KEY);
+      else localStorage.setItem(KEY, next);
+    } catch { /* ignore */ }
+    apply(next);
+    return next;
+  };
+  apply(read());
+})();
+
 function DAY_NAMES() {
   return typeof window.dayNames === "function"
     ? window.dayNames()
@@ -133,14 +160,164 @@ function matchDistanceScore(planned, act) {
   return { points, relErr };
 }
 
+/** Commute / recovery bike rides stay under this — longer is real training. */
+const QUIET_BIKE_MAX_KM = 30;
+
+function activityDistKm(act) {
+  const d = Number(act?.dist);
+  return Number.isFinite(d) && d > 0.2 ? d : null;
+}
+
+/**
+ * Commute signal for quiet tagging / match rejection.
+ * Prefer Strava's commute flag or explicit commute words — not auto-titles
+ * (Apple/Strava name almost everything "Ochtendrit"). Distance caps long rides.
+ */
+function activityIsCommute(act) {
+  const dist = activityDistKm(act);
+  if (dist != null && dist > QUIET_BIKE_MAX_KM && (act?.cat === "bike" || act?.cat === "ebike")) {
+    return false;
+  }
+  const raw = act?.raw || {};
+  if (raw.commute === true || raw.stravaCommute === true) return true;
+  if (raw.commute === false || raw.stravaCommute === false) return false;
+  const title = String(act?.title || raw.Title || "").toLowerCase().trim();
+  // Explicit intent only — ignore generic auto-titles like Ochtendrit / Avondwandeling.
+  if (/\b(commute|woon-?werk|naar het werk|from work|to work)\b/i.test(title)) return true;
+  return false;
+}
+window.activityIsCommute = activityIsCommute;
+
+function activityAvgHr(act) {
+  const fromAct = Number(act?.hr);
+  if (Number.isFinite(fromAct) && fromAct >= 60) return fromAct;
+  const raw = Number(act?.raw?.["Avg HR"]);
+  if (Number.isFinite(raw) && raw >= 60) return raw;
+  return null;
+}
+
+function activitySessionMaxHr(act) {
+  const raw = Number(act?.raw?.["Max HR"]);
+  return Number.isFinite(raw) && raw >= 100 ? raw : null;
+}
+
+/** Athlete max HR for effort math — prefer profile zones, not a single-session spike. */
+function activityMaxHrHint(act) {
+  if (typeof trainingMetrics === "function") {
+    const max = Number(trainingMetrics()?.max_hr);
+    if (max >= 150) return max;
+  }
+  const sessionMax = activitySessionMaxHr(act);
+  const avg = activityAvgHr(act);
+  // Ignore spike maxes (common on intervals) — they make avg/max look falsely easy.
+  if (sessionMax && avg && sessionMax > avg + 35) return null;
+  return sessionMax;
+}
+
+/** 0–1 aerobic load guess from HR (+ zones when present). Null when HR is unusable. */
+function activityEffortFrac(act) {
+  const hr = activityAvgHr(act);
+  if (!(hr >= 90)) return null;
+  const maxHint = activityMaxHrHint(act) || hr + 40;
+  if (typeof effortFraction === "function") return effortFraction(hr, maxHint, act);
+  if (maxHint > hr) return Math.max(0.55, Math.min(0.98, hr / maxHint));
+  return null;
+}
+
+function activityLooksLikeHardWork(act) {
+  if (!act) return false;
+  const sessionMax = activitySessionMaxHr(act);
+  const avg = activityAvgHr(act);
+  if (sessionMax >= 155) return true;
+  if (sessionMax && avg && sessionMax >= avg + 25) return true;
+  const wt = Number(act?.raw?.stravaWorkoutType);
+  if (wt === 1 || wt === 2 || wt === 3) return true;
+  const title = String(act?.title || act?.raw?.Title || "").toLowerCase();
+  if (/\b(interval|tempo|threshold|quality|workout|strides|vo2|reps?)\b/.test(title)) return true;
+  return false;
+}
+
+/**
+ * Low-effort transport / recovery only.
+ * Bikes: distance matters most (≤30 km). Auto-titles are ignored.
+ * Apple often stores ~0 km — then duration is the stand-in (long rides ≠ recovery).
+ */
+function activityIsLowEffort(act) {
+  if (!act) return false;
+  const sec = durationSec(act.time);
+  const dist = activityDistKm(act);
+
+  if (act.cat === "bike" || act.cat === "ebike") {
+    if (dist != null && dist > QUIET_BIKE_MAX_KM) return false;
+    // No usable distance (common from Apple): a long ride is still training.
+    if (dist == null && sec >= 75 * 60) return false;
+    if (activityLooksLikeHardWork(act)) return false;
+  }
+
+  if (act.cat === "run" || act.cat === "swim") {
+    if (activityLooksLikeHardWork(act)) return false;
+    if (sec >= 50 * 60) return false;
+  }
+
+  const frac = activityEffortFrac(act);
+  if (frac != null) {
+    if (act.cat === "run" || act.cat === "swim") return frac <= 0.65;
+    if (act.cat === "bike" || act.cat === "ebike") {
+      // Easy short-ish bike only — distance already capped above.
+      return frac <= 0.70 && (dist == null || dist <= QUIET_BIKE_MAX_KM);
+    }
+    return frac <= 0.70;
+  }
+
+  if (!(sec > 0)) return false;
+  if (act.cat === "walk") return sec <= 55 * 60;
+  if (act.cat === "ebike" || act.cat === "bike") {
+    // No HR: short duration + under 30 km (or unknown km) counts as recovery transport.
+    if (dist != null && dist > QUIET_BIKE_MAX_KM) return false;
+    return sec <= 45 * 60;
+  }
+  return false;
+}
+window.activityIsLowEffort = activityIsLowEffort;
+
+/** Quiet extras: commute or low-effort — not intentional bonus training. */
+function activityIsQuietExtra(act) {
+  if ((act?.cat === "bike" || act?.cat === "ebike") && activityDistKm(act) > QUIET_BIKE_MAX_KM) {
+    return false;
+  }
+  return activityIsCommute(act) || activityIsLowEffort(act);
+}
+window.activityIsQuietExtra = activityIsQuietExtra;
+
 function scoreActivityAgainstPlan(act, plan) {
   if (!act || !plan) return null;
   const wanted = plannedSportCats(plan.kind);
   if (!wanted.length || !wanted.includes(act.cat)) return null;
+  // Commutes / easy transport should not satisfy a planned training session.
+  const commute = activityIsCommute(act);
+  const lowEffort = activityIsLowEffort(act);
+  if (commute && plan.kind !== "walk" && plan.kind !== "ebike") return null;
+  // Low-effort sessions shouldn't claim quality / long / race / brick.
+  if (lowEffort && MATCH_SPACING_HARD_KINDS.has(plan.kind)) return null;
+  // Short easy bike rides also shouldn't fill a planned bike training day.
+  if (lowEffort && plan.kind === "bike" && durationSec(act.time) > 0 && durationSec(act.time) < 50 * 60) {
+    return null;
+  }
   const planned = parsePlannedDistance(plan);
   const dist = matchDistanceScore(planned, act);
   const time = matchTimeBonus(plan, act);
-  const score = Math.min(100, MATCH_SPORT_SCORE + dist.points + time);
+  let score = Math.min(100, MATCH_SPORT_SCORE + dist.points + time);
+  // Walk/ebike plan days may still accept a commute, but never as a high-confidence hit.
+  if (commute) score = Math.min(score, 50);
+  else if (lowEffort) score = Math.min(score, 58);
+  // Quality / long / race / brick usually need distance. Apple Watch often stores ~0 km —
+  // then allow a same-sport, real-length session with a usable time-of-day bonus.
+  if (MATCH_SPACING_HARD_KINDS.has(plan.kind) && !(planned?.value > 0 && dist.points >= 12)) {
+    const missingDist = !(Number(act.dist) > 0.2);
+    const sec = durationSec(act.time);
+    if (!(missingDist && sec >= 25 * 60 && time >= 4 && act.cat === "run")) return null;
+    score = Math.min(score, 64);
+  }
   const confidence = score >= 78 ? "high" : score >= 55 ? "medium" : "low";
   return {
     score,
@@ -148,6 +325,7 @@ function scoreActivityAgainstPlan(act, plan) {
     sportOk: true,
     relErr: dist.relErr,
     plannedDist: planned,
+    commute,
   };
 }
 
@@ -262,19 +440,25 @@ function matchActsOnSameDay(plan, dayActs) {
   }
 
   if (plan.kind === "brick") {
-    const byCat = { bike: null, run: null };
-    for (const cat of ["bike", "run"]) {
+    const wantedCats = (Array.isArray(plan.legs) && plan.legs.length
+      ? plan.legs.map((leg) => leg.sport)
+      : ["bike", "run"]
+    ).filter((cat, i, arr) => cat && arr.indexOf(cat) === i);
+    const cats = wantedCats.length ? wantedCats : ["bike", "run"];
+    const byCat = {};
+    for (const cat of cats) {
+      const planKind = cat === "bike" || cat === "swim" || cat === "run" ? cat : "run";
       const scored = acts
         .filter((a) => a.cat === cat)
-        .map((a) => ({ a, m: scoreActivityAgainstPlan(a, { ...plan, kind: cat === "bike" ? "bike" : "run" }) }))
+        .map((a) => ({ a, m: scoreActivityAgainstPlan(a, { ...plan, kind: planKind, km: null, legs: null }) }))
         .filter((row) => row.m)
         .sort((x, y) => y.m.score - x.m.score);
       if (scored[0]) byCat[cat] = scored[0];
     }
-    const parts = [byCat.bike, byCat.run].filter(Boolean);
+    const parts = cats.map((cat) => byCat[cat]).filter(Boolean);
     if (!parts.length) return null;
-    const done = parts.length >= 2;
-    const primary = byCat.bike || byCat.run;
+    const done = parts.length >= Math.min(2, cats.length);
+    const primary = parts[0];
     const confidence = done
       ? (parts.every((p) => p.m.confidence === "high") ? "high" : "medium")
       : "low";
@@ -290,7 +474,7 @@ function matchActsOnSameDay(plan, dayActs) {
         brickLegs: parts.length,
       },
       done,
-      partial: parts.length === 1,
+      partial: parts.length > 0 && parts.length < cats.length,
       datetimes: parts.map((p) => p.a.datetime),
     };
   }
@@ -318,14 +502,21 @@ function collectTrainablePlanDays() {
   const out = [];
   for (const week of WEEKS) {
     (week.days || []).forEach((day, i) => {
-      const [kind, label, km] = day || [];
+      const kind = typeof window.dayKind === "function" ? window.dayKind(day) : (day?.kind || day?.[0]);
+      const label = typeof window.dayLabel === "function" ? window.dayLabel(day) : (day?.label || day?.[1] || "");
+      const km = typeof window.dayKm === "function" ? window.dayKm(day) : (Number(day?.km ?? day?.[2]) || null);
+      const hours = typeof window.dayHours === "function" ? window.dayHours(day) : (Number(day?.hours) || null);
+      const legs = typeof window.dayLegs === "function" ? window.dayLegs(day) : (day?.legs || null);
       if (!plannedSportCats(kind).length) return;
       const plan = {
         week,
         i,
         kind,
         label: typeof fmtPlanLabel === "function" ? fmtPlanLabel(label) : label,
-        km,
+        km: km > 0 ? km : null,
+        hours: hours > 0 ? hours : null,
+        legs: legs?.length ? legs : null,
+        day,
       };
       const ds = planDayDate(plan);
       if (ds) out.push({ plan, ds });
@@ -347,6 +538,12 @@ function buildPlanMatchIndex(allActs) {
   const candidates = [];
 
   for (const { plan, ds } of planDays) {
+    // Busy days stay unmatched — do not let their planned session claim an activity
+    // on another day (e.g. Sunday bike marked busy grabbing Monday's commute ride).
+    // Agenda events own the day and clear the busy overlay in the UI.
+    const hasAgendaEvent = typeof eventsOn === "function" && eventsOn(ds).length > 0;
+    if (!hasAgendaEvent && typeof BUSY !== "undefined" && BUSY[ds]) continue;
+
     const planDate = parseDate(ds);
     // Group multi-leg sports by the actual calendar day they were done.
     for (let delta = -MATCH_FLEX_DAYS; delta <= MATCH_FLEX_DAYS; delta++) {
@@ -357,6 +554,9 @@ function buildPlanMatchIndex(allActs) {
       if (!hit) continue;
       if (plan.kind === "brick" && !hit.done && !hit.partial) continue;
       const adjusted = hit.score - Math.abs(delta) * MATCH_OFFSET_PENALTY;
+      // Off-day claims need a credible score so sport-only filler days (bike "—")
+      // cannot steal a neighbouring commute.
+      if (delta !== 0 && adjusted < 55) continue;
       // Prefer complete bricks over partial when assigning.
       const completeness = plan.kind === "brick" ? (hit.done ? 2 : 1) : 2;
       candidates.push({
@@ -443,8 +643,16 @@ function planMatchIndexKey(acts) {
   const tail = list.length ? list[list.length - 1]?.datetime || "" : "";
   const weeks = typeof WEEKS !== "undefined" && Array.isArray(WEEKS) ? WEEKS : [];
   const start = typeof START !== "undefined" && START ? ymd(START) : "";
-  const fingerprint = weeks.map((w) => (w.days || []).map((d) => `${d?.[0] || ""}:${d?.[2] || ""}`).join(",")).join("|");
-  return `${list.length}:${head}:${mid}:${tail}:${weeks.length}:${start}:${fingerprint}`;
+  const busyKey = typeof BUSY !== "undefined" && BUSY
+    ? Object.keys(BUSY).sort().join(",")
+    : "";
+  const fingerprint = weeks.map((w) => (w.days || []).map((d) => {
+    const kind = typeof window.dayKind === "function" ? window.dayKind(d) : (d?.kind || d?.[0] || "");
+    const km = typeof window.dayKm === "function" ? window.dayKm(d) : (d?.km ?? d?.[2] ?? "");
+    const hours = typeof window.dayHours === "function" ? window.dayHours(d) : (d?.hours ?? "");
+    return `${kind}:${km}:${hours}`;
+  }).join(",")).join("|");
+  return `${list.length}:${head}:${mid}:${tail}:${weeks.length}:${start}:${busyKey}:${fingerprint}`;
 }
 
 function invalidatePlanMatchIndex() {
@@ -685,26 +893,30 @@ const weekOf = (date) => Math.floor(daysBetween(START, date) / 7) + 1;
 const phaseOf = (wk) => PHASES.find((p) => wk >= p.from && wk <= p.to) || PHASES[0] || { name: "", focus: "" };
 
 function categorize(type) {
+  if (typeof window.activityFamilyOf === "function") return window.activityFamilyOf(type);
   const t = String(type || "").toLowerCase();
-  if (t.includes("run")) return "run";
-  if (t.includes("swim")) return "swim";
-  // E-bike before bike: "ebike" / "e_bike" also match the generic "bik" check.
-  if (/e[\s_-]*bike|electric[\s_-]*bike|ebiking/.test(t)) return "ebike";
-  // Strava uses "Ride" / "Gravel Ride" / "VirtualRide"; Garmin often "cycling".
+  if (t.includes("run") || t === "trail_run" || t === "treadmill_run" || t === "track_run") return "run";
+  if (t.includes("swim") || t === "pool_swim" || t === "open_water_swim") return "swim";
+  if (/e[\s_-]*bike|electric[\s_-]*bike|ebiking/.test(t) || t === "ebike") return "ebike";
   if (
     t.includes("cycl") || t.includes("bik") || t.includes("ride") ||
-    t.includes("gravel")
+    t.includes("gravel") || t === "mountain_bike" || t === "virtual_ride" || t === "road_ride"
   ) return "bike";
-  if (t.includes("ski") || t.includes("snowboard") || t.includes("piste")) return "ski";
-  if (t.includes("walk") || t.includes("hik")) return "walk";
-  return null;
+  if (t.includes("ski") || t.includes("snowboard") || t.includes("piste") || t === "alpine_ski") return "ski";
+  if (t.includes("walk") || t.includes("hik") || t === "hike") return "walk";
+  if (t.includes("strength")) return "strength";
+  if (t.includes("kayak") || t.includes("row") || t === "kayaking" || t === "rowing") return "water";
+  return "other";
 }
 
 function mapCsvRows(rows) {
   return rows.map((r) => {
-    const cat = categorize(r["Activity Type"] || "");
-    if (!cat) return null;
-    const dist = parseFloat((r["Distance"] || "").replace(/,/g, ""));
+    const typeKey = r.typeSlug || r["Activity Type"] || "";
+    const typeInfo = typeof window.getActivityType === "function"
+      ? window.getActivityType(typeKey)
+      : { slug: typeKey, name: r["Activity Type"] || typeKey, family: categorize(typeKey), metrics: "distance_pace" };
+    const cat = typeInfo.family || categorize(typeKey) || "other";
+    const dist = parseFloat(String(r["Distance"] || "").replace(/,/g, ""));
     const when = r["Date"] || "";
     if (!when) return null;
     return {
@@ -712,6 +924,9 @@ function mapCsvRows(rows) {
       date: when.slice(0, 10),
       raw: r,
       cat,
+      typeSlug: typeInfo.slug || typeKey,
+      typeName: typeInfo.name || r["Activity Type"] || typeKey,
+      metrics: typeInfo.metrics || "distance_pace",
       title: r["Title"],
       dist: isNaN(dist) ? null : dist,
       time: r["Time"],
@@ -727,23 +942,32 @@ function formatStarted(value) {
 }
 
 function mapDbActivity(row) {
+  const typeInfo = typeof window.getActivityType === "function"
+    ? window.getActivityType(row.activity_type)
+    : null;
+  const family = typeInfo?.family || categorize(row.activity_type);
+  const displayName = typeInfo?.name || row.activity_type;
   const raw = row.raw && typeof row.raw === "object" && Object.keys(row.raw).length
-    ? row.raw
+    ? { ...row.raw }
     : {
-      "Activity Type": row.activity_type,
+      "Activity Type": displayName,
       Date: formatStarted(row.started_at),
       Title: row.title,
       Distance: row.distance != null
-        ? String(/swim/i.test(String(row.activity_type || "")) ? Math.round(Number(row.distance)) : Number(Number(row.distance).toFixed(2)))
+        ? String(family === "swim" ? Math.round(Number(row.distance)) : Number(Number(row.distance).toFixed(2)))
         : "--",
       Time: row.duration || "--",
       "Avg HR": row.avg_hr != null ? String(row.avg_hr) : "--",
       "Avg Pace": row.avg_pace || "--",
     };
   if (!raw.Date) raw.Date = formatStarted(row.started_at);
-  if (!raw["Activity Type"]) raw["Activity Type"] = row.activity_type;
+  raw.typeSlug = row.activity_type;
+  if (!raw["Activity Type"] || raw["Activity Type"] === row.activity_type) {
+    raw["Activity Type"] = displayName;
+  }
   return mapCsvRows([raw])[0] || null;
 }
+window.mapDbActivity = mapDbActivity;
 
 function skipActsKey() {
   return `skip-acts:${CURRENT_USER_ID || "anon"}`;
@@ -813,10 +1037,25 @@ window.searchPublicEvents = async function searchPublicEvents(q) {
     if (!error && data) remote = data;
   } catch { /* ignore */ }
   const local = typeof window.searchEventCatalog === "function" ? window.searchEventCatalog(safe, { limit: 30 }) : [];
+  // Prefer local catalog rows when the same race exists under an older alias
+  // (e.g. "Antwerp 10 Miles" vs "Baloise Antwerp 10 Miles").
+  const eventDedupeKey = (ev) => {
+    const name = String(ev.name || "").toLowerCase()
+      .replace(/\bbaloise\b/g, "")
+      .replace(/[^a-z0-9]+/g, " ")
+      .trim()
+      .replace(/\s+/g, " ");
+    const km = Number(ev.km);
+    const kmKey = Number.isFinite(km) ? km.toFixed(1) : String(ev.km ?? "");
+    // Year only: race_catalog and the local catalog can drift by a day.
+    const year = String(ev.date || "").slice(0, 4);
+    return `${name}|${kmKey}|${year}`;
+  };
   const seen = new Set();
   const out = [];
-  for (const ev of [...remote, ...local]) {
-    const key = `${(ev.name || "").toLowerCase()}|${ev.date}|${ev.km ?? ""}`;
+  // Local (canonical Baloise names) first, then remote.
+  for (const ev of [...local, ...remote]) {
+    const key = eventDedupeKey(ev);
     if (seen.has(key)) continue;
     seen.add(key);
     out.push({
@@ -836,6 +1075,9 @@ function isCatalogSourceId(id) {
 }
 
 async function loadActivities() {
+  if (typeof window.isViewingAsUser === "function" && window.isViewingAsUser()) {
+    return Array.isArray(window.VIEW_AS?.acts) ? window.VIEW_AS.acts.slice() : [];
+  }
   if (!CURRENT_USER_ID) return [];
   const { data, error } = await sb.from("activities")
     .select("activity_type,started_at,title,distance,duration,avg_hr,max_hr,avg_pace,raw")
@@ -856,6 +1098,7 @@ function gearTypesFor(cat) {
   if (cat === "bike" || cat === "ebike") return ["bike"];
   if (cat === "run" || cat === "walk") return ["shoes"];
   if (cat === "swim") return ["swimsuit", "wetsuit"];
+  if (cat === "strength") return ["kettlebell", "dumbbells", "barbell", "bands", "pullup", "gym"];
   return [];
 }
 
@@ -863,29 +1106,44 @@ function activityLine(a) {
   const dur = a.time && a.time.startsWith("00:") ? a.time.slice(3) : a.time;
   const gear = gearFor(a);
   const bits = [];
-  if (a.cat === "swim") bits.push(`Swim ${Math.round(Number(a.dist) || 0)} m`);
-  else if (a.cat === "ebike") bits.push(`E-bike ${fmtDistWithUnit(a.dist)}`);
-  else if (a.cat === "bike") bits.push(`Bike ${fmtDistWithUnit(a.dist)}`);
-  else if (a.cat === "walk") bits.push(`Walk ${fmtDistWithUnit(a.dist)}`);
-  else if (a.cat === "ski") bits.push(`Ski ${fmtDistWithUnit(a.dist)}`);
-  else bits.push(`Run ${fmtDistWithUnit(a.dist)}`);
+  const label = a.typeName || (typeof YEAR_SPORT_LABEL === "function" ? YEAR_SPORT_LABEL(a.cat) : a.cat) || "Activity";
+  if (a.metrics === "duration" || a.cat === "strength" || a.cat === "other") {
+    bits.push(label);
+  } else if (a.cat === "swim") bits.push(`${label} ${Math.round(Number(a.dist) || 0)} m`);
+  else if (a.dist != null) bits.push(`${label} ${fmtDistWithUnit(a.dist)}`);
+  else bits.push(label);
   if (dur && a.cat !== "walk") bits.push(dur);
   if (a.pace && a.cat === "run") bits.push(fmtRunPace(a.pace));
   else if (a.pace && a.cat === "swim") bits.push(`${a.pace}/100m`);
-  else if (a.pace && (a.cat === "bike" || a.cat === "ebike")) bits.push(fmtBikeSpeed(a.pace));
+  else if (a.pace && (a.cat === "bike" || a.cat === "ebike" || a.cat === "water" || a.cat === "ski")) {
+    bits.push(fmtBikeSpeed(a.pace));
+  }
   if (a.hr) bits.push(`HR ${a.hr}`);
   if (gear) bits.push(esc(gear.name));
   return bits.join(" · ");
 }
 
+/** @deprecated Prefer activityLogSpec — kept for older call sites that key by family. */
 const LOG_TYPES = {
-  run: { type: "Running", title: "Run", unitKey: "dist" },
-  bike: { type: "Cycling", title: "Ride", unitKey: "dist" },
-  ebike: { type: "E-Bike", title: "E-bike ride", unitKey: "dist" },
-  swim: { type: "Pool Swim", title: "Swim", unitKey: "m" },
-  walk: { type: "Walking", title: "Walk", unitKey: "dist" },
-  ski: { type: "Ski", title: "Ski", unitKey: "dist" },
+  run: { type: "Running", title: "Run", unitKey: "dist", slug: "run" },
+  bike: { type: "Ride", title: "Ride", unitKey: "dist", slug: "ride" },
+  ebike: { type: "E-Bike", title: "E-bike ride", unitKey: "dist", slug: "ebike" },
+  swim: { type: "Pool Swim", title: "Swim", unitKey: "m", slug: "pool_swim" },
+  walk: { type: "Walk", title: "Walk", unitKey: "dist", slug: "walk" },
+  ski: { type: "Alpine Ski", title: "Ski", unitKey: "dist", slug: "alpine_ski" },
+  strength: { type: "Strength", title: "Strength", unitKey: "none", slug: "strength" },
+  water: { type: "Kayaking", title: "Kayaking", unitKey: "dist", slug: "kayaking" },
+  other: { type: "Other", title: "Other", unitKey: "none", slug: "other" },
 };
+
+function resolveLogSpec(value) {
+  if (typeof window.activityLogSpec === "function") return window.activityLogSpec(value);
+  if (LOG_TYPES[value]) {
+    const s = LOG_TYPES[value];
+    return { ...s, family: value, metrics: value === "swim" ? "swim" : (value === "strength" || value === "other" ? "duration" : "distance_pace") };
+  }
+  return { ...LOG_TYPES.run, family: "run", metrics: "distance_pace" };
+}
 
 function isManualActivity(a) {
   return String(a?.raw?.Source || "").toLowerCase() === "manual";
@@ -913,7 +1171,7 @@ function stravaViewLink(a) {
 
 function plannedLogSport(plan) {
   if (!plan) return "run";
-  if (plan.kind === "ski" || plan.kind === "walk" || plan.kind === "swim" || plan.kind === "bike" || plan.kind === "ebike") {
+  if (plan.kind === "ski" || plan.kind === "walk" || plan.kind === "swim" || plan.kind === "bike" || plan.kind === "ebike" || plan.kind === "strength") {
     return plan.kind;
   }
   const label = String(plan.label || "").toLowerCase();
@@ -921,6 +1179,7 @@ function plannedLogSport(plan) {
   if (/\bwalk|walking\b/.test(label)) return "walk";
   if (/\bswim\b/.test(label)) return "swim";
   if (/\bbike|cycl|ride\b/.test(label)) return "bike";
+  if (/\bstrength|gym|weights\b/.test(label)) return "strength";
   const wanted = KIND_MATCH[plan.kind] || [];
   return wanted[0] || "run";
 }
@@ -958,10 +1217,14 @@ function parseDurationInput(raw) {
 }
 
 function computeAvgPace(cat, dist, sec) {
-  if (!(dist > 0) || !(sec > 0) || typeof fmtPace !== "function") return null;
+  if (!(sec > 0) || typeof fmtPace !== "function") return null;
+  if (cat === "strength" || cat === "other") return null;
+  if (!(dist > 0)) return null;
   if (cat === "run" || cat === "walk") return fmtPace(sec / dist);
   if (cat === "swim") return fmtPace(sec / (dist / 100));
-  if (cat === "bike" || cat === "ebike") return (dist / (sec / 3600)).toFixed(1);
+  if (cat === "bike" || cat === "ebike" || cat === "water" || cat === "ski") {
+    return (dist / (sec / 3600)).toFixed(1);
+  }
   return null;
 }
 
@@ -982,33 +1245,50 @@ function uniqueStartedAt(ds) {
 }
 
 function logSessionFields(sport, { distance = "", duration = "", hr = "", date = "", showDate = false } = {}) {
-  const spec = LOG_TYPES[sport] || LOG_TYPES.run;
-  const swim = spec === LOG_TYPES.swim;
-  const unit = logDistUnit(sport);
+  const opts = typeof window.activityLogOptions === "function" ? window.activityLogOptions() : [];
+  const familyDefault = (typeof window.FAMILY_DEFAULT_SLUG === "object" && window.FAMILY_DEFAULT_SLUG[sport]) || sport;
+  const selected = opts.some((o) => o.value === sport) ? sport : familyDefault;
+  const spec = resolveLogSpec(selected);
+  const durationOnly = spec.metrics === "duration" || spec.unitKey === "none";
+  const swim = spec.family === "swim" || spec.metrics === "swim";
+  const unit = durationOnly ? "" : (typeof logDistUnit === "function" ? logDistUnit(spec.family) : (swim ? "m" : "km"));
   const displayDist = distance === "" || distance == null
     ? ""
-    : (swim ? String(distance) : displayDistValue(distance));
-  const option = (value, label) => `<option value="${value}" ${sport === value ? "selected" : ""}>${label}</option>`;
+    : (swim ? String(distance) : (typeof displayDistValue === "function" ? displayDistValue(distance) : distance));
+  const option = (value, label) => `<option value="${esc(value)}" ${selected === value ? "selected" : ""}>${esc(label)}</option>`;
+  const typeOptions = (opts.length
+    ? opts
+    : [
+      { value: "run", label: "Run" },
+      { value: "ride", label: "Bike" },
+      { value: "ebike", label: "E-bike" },
+      { value: "pool_swim", label: "Swim" },
+      { value: "walk", label: "Walk" },
+      { value: "alpine_ski", label: "Ski" },
+      { value: "strength", label: "Strength" },
+    ]
+  ).map((o) => option(o.value, o.label)).join("");
   return `
     ${showDate ? `
       <label>Date
         <input type="date" name="date" required max="${ymd(today())}" value="${esc(date || ymd(today()))}" />
       </label>` : ""}
     <label>Type
-      <select name="type">
-        ${option("run", "Run")}
-        ${option("bike", "Bike")}
-        ${option("ebike", "E-bike")}
-        ${option("swim", "Swim")}
-        ${option("walk", "Walk")}
-        ${option("ski", "Ski")}
+      <select name="type" data-action-change="log-type-changed">
+        ${typeOptions}
+        <option value="__new__">${esc(tt("act.addType") !== "act.addType" ? tt("act.addType") : "Add type…")}</option>
       </select>
     </label>
-    <label>Distance (<span data-unit>${unit}</span>)
-      <input type="number" name="distance" required min="${swim ? "25" : "0.1"}" step="${swim ? "25" : "0.01"}" value="${esc(displayDist)}" />
+    <label class="log-new-type" hidden>
+      New type name
+      <input type="text" name="newTypeName" maxlength="80" placeholder="e.g. Pilates" autocomplete="off" />
     </label>
-    <label>Time <span class="opt">(optional)</span>
-      <input type="text" name="duration" placeholder="45:00" inputmode="numeric" autocomplete="off" value="${esc(duration)}" />
+    ${durationOnly ? "" : `
+    <label>Distance (<span data-unit>${esc(unit)}</span>)
+      <input type="number" name="distance" ${durationOnly ? "" : "required"} min="${swim ? "25" : "0.1"}" step="${swim ? "25" : "0.01"}" value="${esc(displayDist)}" />
+    </label>`}
+    <label>Time ${durationOnly ? "" : `<span class="opt">(optional)</span>`}
+      <input type="text" name="duration" ${durationOnly ? "required" : ""} placeholder="45:00" inputmode="numeric" autocomplete="off" value="${esc(duration)}" />
     </label>
     <label>Avg HR <span class="opt">(optional)</span>
       <input type="number" name="hr" min="40" max="220" step="1" placeholder="bpm" value="${esc(hr)}" />
@@ -1066,10 +1346,11 @@ function openLogSessionDialog(opts = {}) {
   if (!dialog) return;
   const ds = String(opts.date || ymd(today())).slice(0, 10);
   const plan = opts.plan || planFor(ds);
-  const sport = LOG_TYPES[opts.sport] ? opts.sport : plannedLogSport(plan);
+  const family = LOG_TYPES[opts.sport] ? opts.sport : plannedLogSport(plan);
+  const sport = (typeof window.FAMILY_DEFAULT_SLUG === "object" && window.FAMILY_DEFAULT_SLUG[family]) || family;
   const prefill = opts.distance != null
     ? opts.distance
-    : (plan && sport !== "swim" && Number(plan.km) > 0 ? plan.km : "");
+    : (plan && family !== "swim" && Number(plan.km) > 0 ? plan.km : "");
   const showDate = !!opts.showDate;
   const trainable = !!(plan && matchPlanDay(plan, (ACTS || []).filter((a) => a.date === ds), ACTS).trainable);
   dialog.innerHTML = logSessionDialogHtml({
@@ -1083,7 +1364,41 @@ function openLogSessionDialog(opts = {}) {
   });
   if (typeof dialog.showModal === "function") dialog.showModal();
   else dialog.setAttribute("open", "");
-  dialog.querySelector("[name=distance]")?.focus();
+  bindLogTypeSelect(dialog);
+  const focusEl = dialog.querySelector("[name=distance]") || dialog.querySelector("[name=duration]");
+  focusEl?.focus();
+}
+
+function bindLogTypeSelect(root = document) {
+  const sel = root.querySelector?.("select[name=type]") || root.matches?.("select[name=type]") && root;
+  if (!sel) return;
+  sel.addEventListener("change", () => {
+    const form = sel.closest("form");
+    if (!form) return;
+    const newWrap = form.querySelector(".log-new-type");
+    const isNew = sel.value === "__new__";
+    if (newWrap) newWrap.hidden = !isNew;
+    if (isNew) {
+      form.querySelector("[name=newTypeName]")?.focus();
+      return;
+    }
+    const spec = resolveLogSpec(sel.value);
+    const fields = form.querySelector(".log-fields");
+    if (!fields) return;
+    const ds = form.dataset.date || form.querySelector("[name=date]")?.value || "";
+    const showDate = !!form.querySelector("[name=date]");
+    fields.innerHTML = logSessionFields(sel.value, {
+      showDate,
+      date: ds,
+      distance: form.querySelector("[name=distance]")?.value || "",
+      duration: form.querySelector("[name=duration]")?.value || "",
+      hr: form.querySelector("[name=hr]")?.value || "",
+    });
+    bindLogTypeSelect(form);
+    // Keep selection after re-render
+    const next = form.querySelector("select[name=type]");
+    if (next) next.value = spec.slug;
+  });
 }
 
 function closeLogSessionDialog() {
@@ -1218,20 +1533,96 @@ function eventSharesPublicly(ev) {
 function openEventFormForEdit(ev) {
   if (!ev?.id) return;
   captureEventPersonalDraft();
+  document.getElementById("day-dialog")?.close();
+  // Public / catalog masterdata: effort (+ personal note) in a popup.
+  if (ev.source_id || ev.is_public) {
+    eventEditingId = null;
+    eventFormDraft = null;
+    eventPersonalDraft = {
+      id: String(ev.id),
+      effort: ev.effort === "steady" ? "other" : (ev.effort || ""),
+      note: ev.note || "",
+    };
+    openEffortDialog(ev, { pendingDeleteOnCancel: false });
+    return;
+  }
+  // Private own event: full editable fields in a popup (Cancel + Save).
   eventFollowUpId = null;
   eventEditingId = String(ev.id);
   eventFormDraft = {
     open: true,
-    locked: !!ev.source_id,
-    ownEvent: !ev.source_id,
+    locked: false,
+    ownEvent: true,
     editId: String(ev.id),
     fields: agendaFieldsFromEvent(ev),
   };
-  document.getElementById("day-dialog")?.close();
-  if (currentRoute() !== "home" && currentRoute() !== "events") go("/home");
-  else render(true);
-  queueMicrotask(() => document.getElementById("events")?.scrollIntoView({ block: "start" }));
+  openEventEditDialog(ev);
 }
+
+function ensureEventEditDialog() {
+  let dialog = document.getElementById("event-edit-dialog");
+  if (dialog && !dialog.querySelector("[data-event-edit-form]")) {
+    dialog.remove();
+    dialog = null;
+  }
+  if (dialog) return dialog;
+  dialog = document.createElement("dialog");
+  dialog.id = "event-edit-dialog";
+  dialog.className = "app-sheet-dialog event-edit-dialog";
+  dialog.innerHTML = `
+    <div class="dialog-body" data-event-edit-body>
+      <div class="dialog-head">
+        <h2>${esc(tt("events.edit"))}</h2>
+        <button class="icon-btn" type="button" data-action="toggle-form" aria-label="${esc(tt("common.cancel"))}">×</button>
+      </div>
+      <div data-event-edit-form></div>
+    </div>`;
+  dialog.addEventListener("cancel", (e) => {
+    e.preventDefault();
+    closeEventEditDialog();
+  });
+  document.body.appendChild(dialog);
+  return dialog;
+}
+
+function closeEventEditDialog() {
+  const dialog = document.getElementById("event-edit-dialog");
+  if (!dialog) return;
+  try { if (dialog.open) dialog.close(); } catch { /* ignore */ }
+  const formHost = dialog.querySelector("[data-event-edit-form]");
+  if (formHost) formHost.innerHTML = "";
+  eventEditingId = null;
+  eventFormDraft = null;
+}
+
+function openEventEditDialog(ev) {
+  if (!ev?.id) return;
+  // Same sheet look as day-dialog — only the event form, no agenda card chrome.
+  const dialog = ensureEventEditDialog();
+  const formHost = dialog.querySelector("[data-event-edit-form]");
+  const title = dialog.querySelector(".dialog-head h2");
+  if (!formHost) return;
+  if (title) title.textContent = tt("events.edit");
+  const now = typeof today === "function" ? today() : new Date();
+  const upcoming = typeof upcomingEventsList === "function"
+    ? upcomingEventsList(now, ACTS)
+    : [];
+  const wrap = document.createElement("div");
+  wrap.innerHTML = eventsCard(now, upcoming, { acts: ACTS });
+  const form = wrap.querySelector(".event-form");
+  if (!form) return;
+  form.hidden = false;
+  form.dataset.ownEvent = "1";
+  form.dataset.editId = String(ev.id);
+  setAgendaEventLocked(form, false);
+  syncAgendaEventMode(form);
+  formHost.innerHTML = "";
+  formHost.appendChild(form);
+  if (!dialog.open) {
+    try { dialog.showModal(); } catch { dialog.setAttribute("open", ""); }
+  }
+}
+window.closeEventEditDialog = closeEventEditDialog;
 const EFFORT_LABEL = { easy: "easy", steady: "steady", race: "race pace", other: "something else" };
 
 function effortLabel(effort) {
@@ -1255,6 +1646,9 @@ function newId() {
 }
 
 async function loadEvents() {
+  if (typeof window.isViewingAsUser === "function" && window.isViewingAsUser()) {
+    return Array.isArray(window.VIEW_AS?.events) ? window.VIEW_AS.events.slice() : [];
+  }
   if (!CURRENT_USER_ID) return [];
   const { data, error } = await sb.from("events").select("*").eq("user_id", CURRENT_USER_ID).order("date");
   if (error) return [];
@@ -1278,15 +1672,19 @@ const eventsOn = (dateStr) => {
 
 function isGoalRace(ev) {
   if (!ev) return false;
-  if (ev.race) return true;
   const plan = window.CURRENT_PLAN;
-  if (!plan) return false;
-  const sameName = !plan.event_name || plan.event_name === ev.name;
-  if (plan.event_date === ev.date && sameName) return true;
-  if (plan.event_end_date && sameName) {
-    const start = String(ev.date || "").slice(0, 10);
+  if (!plan?.event_date) return false;
+  const start = String(ev.date || "").slice(0, 10);
+  if (!start) return false;
+  // Only the *active plan's* goal race — other race:true agenda events (e.g. Gent
+  // while training for Ironman) must still weave into the plan weeks.
+  if (String(plan.event_date).slice(0, 10) === start) {
+    if (!plan.event_name || plan.event_name === ev.name) return true;
+  }
+  if (plan.event_end_date && plan.event_name && plan.event_name === ev.name) {
     const end = typeof window.eventEndYmd === "function" ? window.eventEndYmd(ev) : start;
-    return plan.event_date === start && plan.event_end_date === end;
+    return String(plan.event_date).slice(0, 10) === start
+      && String(plan.event_end_date).slice(0, 10) === String(end).slice(0, 10);
   }
   return false;
 }
@@ -1294,14 +1692,19 @@ function isGoalRace(ev) {
 // An added event that the plan doesn't account for yet: flag when the same week already has a long run.
 function eventConflict(week, dayIndex, ev) {
   if (ev.km < 8) return "";
-  const otherLong = week.days.findIndex((d, i) => i !== dayIndex && LONG_KINDS.includes(d[0]));
+  const otherLong = week.days.findIndex((d, i) => {
+    const kind = typeof window.dayKind === "function" ? window.dayKind(d) : (d?.kind || d?.[0]);
+    return i !== dayIndex && LONG_KINDS.includes(kind);
+  });
   if (otherLong === -1) return "";
-  const [, label] = week.days[otherLong];
+  const label = typeof window.dayLabel === "function" ? window.dayLabel(week.days[otherLong]) : (week.days[otherLong]?.label || week.days[otherLong]?.[1] || "");
   return `This week also has a long run on ${DAY_NAMES()[otherLong]} (${esc(fmtPlanLabel(label))}). Consider letting the event replace it so you don't stack two longs.`;
 }
 
 function eventLines(week, dayIndex, ds) {
-  const [kind, label = ""] = week.days[dayIndex] || [];
+  const day = week.days[dayIndex] || {};
+  const kind = typeof window.dayKind === "function" ? window.dayKind(day) : (day?.kind || day?.[0]);
+  const label = typeof window.dayLabel === "function" ? window.dayLabel(day) : (day?.label || day?.[1] || "");
   return eventsOn(ds).map((ev) => {
     const name = String(ev?.name || "");
     // Day/session already names this event (or is the woven event day) — week ★ badge is enough.
@@ -1324,12 +1727,18 @@ let CHANGES = [];
 let GEAR = { items: [], assignments: {} };
 
 async function loadBusy() {
+  if (typeof window.isViewingAsUser === "function" && window.isViewingAsUser()) {
+    return { ...(window.VIEW_AS?.busy || {}) };
+  }
   if (!CURRENT_USER_ID) return {};
   const { data, error } = await sb.from("busy_days").select("*").eq("user_id", CURRENT_USER_ID);
   if (error) return {};
   return Object.fromEntries((data || []).map((r) => [r.date, { reason: r.reason, session: r.session }]));
 }
 async function loadChanges() {
+  if (typeof window.isViewingAsUser === "function" && window.isViewingAsUser()) {
+    return Array.isArray(window.VIEW_AS?.changes) ? window.VIEW_AS.changes.slice() : [];
+  }
   if (!CURRENT_USER_ID) return [];
   const { data, error } = await sb.from("changes").select("*").eq("user_id", CURRENT_USER_ID).order("created_at", { ascending: false });
   if (error) return [];
@@ -1337,6 +1746,12 @@ async function loadChanges() {
 }
 
 async function loadFeedback() {
+  if (typeof window.isViewingAsUser === "function" && window.isViewingAsUser()) {
+    const fb = window.VIEW_AS?.feedback;
+    return fb
+      ? { weeks: { ...(fb.weeks || {}) }, activities: { ...(fb.activities || {}) } }
+      : { weeks: {}, activities: {} };
+  }
   if (!CURRENT_USER_ID) return { weeks: {}, activities: {} };
   const [{ data: weeks }, { data: acts }] = await Promise.all([
     sb.from("week_feedback").select("week,text").eq("user_id", CURRENT_USER_ID),
@@ -1372,8 +1787,21 @@ function planFor(ds) {
   const i = daysBetween(weekStart(wk), date);
   const day = week.days?.[i];
   if (!day) return null;
-  const [kind, label, km] = day;
-  return { week, i, kind, label: fmtPlanLabel(label), km };
+  const kind = typeof window.dayKind === "function" ? window.dayKind(day) : (day.kind || day[0]);
+  const label = typeof window.dayLabel === "function" ? window.dayLabel(day) : (day.label || day[1] || "");
+  const km = typeof window.dayKm === "function" ? window.dayKm(day) : (Number(day.km ?? day[2]) || null);
+  const hours = typeof window.dayHours === "function" ? window.dayHours(day) : (Number(day.hours) || null);
+  const legs = typeof window.dayLegs === "function" ? window.dayLegs(day) : (day.legs || null);
+  return {
+    week,
+    i,
+    kind,
+    label: fmtPlanLabel(label),
+    km: km > 0 ? km : null,
+    hours: hours > 0 ? hours : null,
+    legs: legs?.length ? legs : null,
+    day,
+  };
 }
 
 // The week to review: this week once something is logged in it, otherwise last week.
@@ -1476,6 +1904,21 @@ const STAT_FIELDS = {
   walk: [
     ["Distance", "Distance", distSuffix("walk")], ["Time", "Time"], ["Avg HR", "Avg HR", " bpm"], ["Steps", "Steps"], ["Calories", "Calories", " kcal"],
   ],
+  ski: [
+    ["Distance", "Distance", distSuffix("ski")], ["Time", "Time"], ["Moving time", "Moving Time"], ["Avg speed", "Avg Pace", paceSuffix("bike")],
+    ["Avg HR", "Avg HR", " bpm"], ["Max HR", "Max HR", " bpm"], ["Ascent", "Total Ascent", " m"], ["Calories", "Calories", " kcal"],
+  ],
+  strength: [
+    ["Time", "Time"], ["Avg HR", "Avg HR", " bpm"], ["Max HR", "Max HR", " bpm"], ["Calories", "Calories", " kcal"],
+    ["Aerobic TE", "Aerobic TE"], ["Body Battery", "Body Battery Drain"],
+  ],
+  water: [
+    ["Distance", "Distance", distSuffix("bike")], ["Time", "Time"], ["Moving time", "Moving Time"], ["Avg speed", "Avg Pace", paceSuffix("bike")],
+    ["Avg HR", "Avg HR", " bpm"], ["Max HR", "Max HR", " bpm"], ["Calories", "Calories", " kcal"],
+  ],
+  other: [
+    ["Time", "Time"], ["Avg HR", "Avg HR", " bpm"], ["Max HR", "Max HR", " bpm"], ["Calories", "Calories", " kcal"],
+  ],
 };
 
 function formatTeLabel(raw) {
@@ -1517,7 +1960,8 @@ function formatStatValue(a, key, raw) {
 
 function statGrid(a, { omit = [] } = {}) {
   const skip = new Set(omit);
-  const cells = STAT_FIELDS[a.cat]
+  const fields = STAT_FIELDS[a.cat] || STAT_FIELDS.other;
+  const cells = fields
     .map(([label, key, unit = ""]) => {
       if (skip.has(key)) return "";
       let v = a.raw[key];
@@ -1552,7 +1996,7 @@ function effortChoices(selected) {
   ).join("");
 }
 
-function eventPersonalForm(ev, { lead = false } = {}) {
+function eventPersonalForm(ev, { lead = false, sheet = false } = {}) {
   const goal = isGoalRace(ev);
   const shared = eventSharesPublicly(ev);
   // Private create already has a note on step 1 — don't ask again on follow-up.
@@ -1565,15 +2009,14 @@ function eventPersonalForm(ev, { lead = false } = {}) {
   const selected = selectedRaw === "steady" ? "other" : selectedRaw;
   const known = selected === "easy" || selected === "race" || selected === "other";
   const noteValue = draft?.note != null ? draft.note : (lead ? "" : (ev.note || ""));
-  const privacyLine = shared
-    ? `<p class="muted small-text">Your effort${showNote ? " and note" : ""} stay private — they aren’t shared with the public listing.</p>`
-    : "";
+  const leadText = sheet && lead
+    ? "How hard is this for you?"
+    : `How hard is ${esc(ev.name)} for you?`;
   return `
     <form class="event-personal${lead ? " is-followup" : " in-dialog"}" data-id="${esc(ev.id)}">
-      ${lead ? `<p class="personal-lead">How hard is ${esc(ev.name)} for you?</p>` : `<div class="eyebrow">Just for you</div>`}
-      ${privacyLine}
+      <p class="personal-lead">${leadText}</p>
       <fieldset class="effort-field">
-        <legend>Your effort</legend>
+        <legend class="visually-hidden">Effort</legend>
         <div class="choice-row">${effortChoices(known ? selected : "")}</div>
       </fieldset>
       <input type="hidden" name="effort" value="${known ? esc(selected) : ""}" />
@@ -1583,15 +2026,17 @@ function eventPersonalForm(ev, { lead = false } = {}) {
       </label>` : ""}
       <div class="plan-offer">
         ${goal
-          ? `<p class="muted small-text">This event is already your plan.</p>`
-          : `<p>Want a plan that builds toward this event?</p>
-             <button class="button" type="button" data-action="plan-for-event">Create a plan for this event</button>`}
+          ? `<p class="muted small-text">${esc(tt("events.alreadyPrimary"))}</p>`
+          : hasPlan()
+            ? `<p class="muted small-text">${esc(tt("events.supportingLead"))}</p>
+               <button class="button ghost small" type="button" data-action="plan-for-event">${esc(tt("events.switchPrimary"))}</button>`
+            : `<p>${esc(tt("events.wantPlanLead"))}</p>
+               <button class="button" type="button" data-action="plan-for-event">${esc(tt("events.createPlanForEvent"))}</button>`}
       </div>
       <div class="form-actions">
         <span class="form-error"></span>
-        ${lead ? `<button class="button ghost" type="button" data-action="back-event-personal">Back</button>` : ""}
-        ${lead ? `<button class="button ghost" type="button" data-action="skip-event-personal">Not now</button>` : ""}
-        <button class="button${lead ? "" : " small"}" type="submit">Save</button>
+        <button class="button ghost" type="button" data-action="skip-event-personal">${esc(tt("common.cancel"))}</button>
+        <button class="button${lead ? "" : " small"}" type="submit">${esc(tt("common.save"))}</button>
       </div>
     </form>`;
 }
@@ -1772,8 +2217,8 @@ function eventDetailBlock(ev, ds) {
       ${guideBlock(guide)}
       <div class="event-day-actions">
         <button class="button ghost small" type="button" data-action="event-ics" data-id="${esc(ev.id)}">${tt("events.calendar")}</button>
-        <button class="button ghost small" type="button" data-action="edit-event" data-id="${esc(ev.id)}">Edit on Events</button>
-        <button class="button ghost small" type="button" data-action="delete-event" data-id="${esc(ev.id)}">${ownsEvent(ev) ? "Remove" : "Remove from agenda"}</button>
+        <button class="button ghost small" type="button" data-action="edit-event" data-id="${esc(ev.id)}">${tt("events.edit")}</button>
+        <button class="button ghost small" type="button" data-action="delete-event" data-id="${esc(ev.id)}">${tt("events.remove")}</button>
       </div>
     </section>`;
 }
@@ -2125,7 +2570,7 @@ function paceGraph(plan) {
     return `<span><i class="z-${z}"></i>${zone.label} · ${zone.range}</span>`;
   }).join("");
 
-  const exportAttrs = `data-kind="${esc(plan.kind || "")}" data-label="${esc(plan.label || "")}" data-km="${esc(plan.km ?? "")}"`;
+  const exportAttrs = `data-kind="${esc(plan.kind || "")}" data-label="${esc(plan.label || "")}" data-km="${esc(plan.km ?? "")}" data-hours="${esc(plan.hours ?? "")}"`;
   const watch = typeof todayWatchPanelHtml === "function"
     ? todayWatchPanelHtml(plan, "", exportAttrs)
     : { canWatch: false, button: "" };
@@ -2133,11 +2578,13 @@ function paceGraph(plan) {
     ? `<div class="pace-export">${watch.button}</div>`
     : "";
 
+  const titleKm = Math.round(totalKm * 10) / 10;
+  const titleKmTxt = typeof fmtDist === "function" ? fmtDist(titleKm, 1) : String(titleKm);
   return `
     <section class="pace-card">
       <div class="pace-head">
         <div>
-          <h3>${esc(profile.title)}</h3>
+          <h3>${esc(profile.title)} · ~${esc(titleKmTxt)} ${esc(typeof distUnit === "function" ? distUnit() : "km")}</h3>
           <p class="muted">${esc(tt("pace.overviewLead"))}</p>
           ${estimate ? `<p class="pace-estimate">${esc(tt("pace.estimate", { summary: estimate }))}</p>` : ""}
         </div>
@@ -2243,7 +2690,7 @@ function activityHighlightStats(a) {
 function activitySplitsPanel(a) {
   const splitRows = activitySplitRows(a, "splits");
   const workRows = activitySplitRows(a, "work");
-  const isBike = a.cat === "bike" || a.cat === "ebike";
+  const isBike = a.cat === "bike" || a.cat === "ebike" || a.cat === "water" || a.cat === "ski";
   const isRun = a.cat === "run" || a.cat === "walk";
   if (!isBike && !isRun) return "";
   // Interval table only when we have real reps + recovery/warmup (not mislabeled autolaps).
@@ -2492,16 +2939,44 @@ function profilePrefsPayload(extra = {}) {
   };
 }
 
+/** Insert-or-update prefs. Avoid upsert: column-level grants + ON CONFLICT DO UPDATE fail under PostgREST. */
+async function saveProfilePrefs(extra = {}) {
+  if (typeof window.guardViewAsWrite === "function" && window.guardViewAsWrite("save profile")) {
+    throw new Error("Read-only while viewing as another user.");
+  }
+  const payload = profilePrefsPayload(extra);
+  const userId = payload.user_id;
+  if (!userId) throw new Error("Sign in required");
+  const patch = {
+    username: payload.username,
+    units: payload.units,
+    language: payload.language,
+    updated_at: payload.updated_at,
+  };
+  const { data, error } = await sb.from("profiles").update(patch).eq("user_id", userId).select("user_id").maybeSingle();
+  if (error) throw error;
+  if (data) return payload;
+  const { error: insErr } = await sb.from("profiles").insert(payload);
+  if (!insErr) return payload;
+  if (insErr.code === "23505") {
+    const { error: retryErr } = await sb.from("profiles").update(patch).eq("user_id", userId);
+    if (retryErr) throw retryErr;
+    return payload;
+  }
+  throw insErr;
+}
+
 async function saveUsernameQuiet(username) {
   const normalized = normalizeUsername(username);
   const current = window.CURRENT_PROFILE?.username || "";
   if (normalized === current) return normalized;
   const invalid = usernameError(normalized);
   if (invalid) throw new Error(invalid);
-  const { error } = await sb.from("profiles").upsert(profilePrefsPayload({ username: normalized }));
-  if (error) {
-    if (error.code === "23505") throw new Error(tt("username.taken"));
-    if (error.code === "23514") throw new Error(tt("username.chars"));
+  try {
+    await saveProfilePrefs({ username: normalized });
+  } catch (error) {
+    if (error?.code === "23505") throw new Error(tt("username.taken"));
+    if (error?.code === "23514") throw new Error(tt("username.chars"));
     throw error;
   }
   window.CURRENT_PROFILE = { ...(window.CURRENT_PROFILE || {}), username: normalized };
@@ -2514,20 +2989,25 @@ async function saveUsernameQuiet(username) {
 window.saveUsernameQuiet = saveUsernameQuiet;
 
 async function saveUnitsQuiet(unitsRaw) {
+  if (typeof window.guardViewAsWrite === "function" && window.guardViewAsWrite("save units")) {
+    throw new Error("Read-only while viewing as another user.");
+  }
   const units = normalizeUnits(unitsRaw);
   const current = normalizeUnits(window.CURRENT_PROFILE?.units);
   if (units === current && window.CURRENT_PROFILE?.units) {
     window.CURRENT_PROFILE = { ...(window.CURRENT_PROFILE || {}), units };
     return units;
   }
-  const { error } = await sb.from("profiles").upsert(profilePrefsPayload({ units }));
-  if (error) throw error;
+  await saveProfilePrefs({ units });
   window.CURRENT_PROFILE = { ...(window.CURRENT_PROFILE || {}), units };
   return units;
 }
 window.saveUnitsQuiet = saveUnitsQuiet;
 
 async function saveLanguageQuiet(langRaw) {
+  if (typeof window.guardViewAsWrite === "function" && window.guardViewAsWrite("save language")) {
+    throw new Error("Read-only while viewing as another user.");
+  }
   const normalize = window.I18N?.normalizeLang || ((v) => (v === "nl" ? "nl" : "en"));
   const language = normalize(langRaw);
   const current = profileLanguage();
@@ -2542,8 +3022,7 @@ async function saveLanguageQuiet(langRaw) {
     window.CURRENT_PROFILE = { ...(window.CURRENT_PROFILE || {}), language };
     return language;
   }
-  const { error } = await sb.from("profiles").upsert(profilePrefsPayload({ language }));
-  if (error) throw error;
+  await saveProfilePrefs({ language });
   window.CURRENT_PROFILE = { ...(window.CURRENT_PROFILE || {}), language };
   return language;
 }
@@ -2784,6 +3263,28 @@ function renderSettings() {
       <section class="card">
         <div class="card-head">
           <div>
+            <div class="eyebrow">${tt("settings.prefsEyebrow")}</div>
+            <h2>${tt("settings.themeTitle")}</h2>
+            <p class="muted" style="margin:6px 0 0">${tt("settings.themeHelp")}</p>
+          </div>
+        </div>
+        <form class="settings-form" data-settings="theme" novalidate>
+          <div class="home-zone-toggle setup-goal-toggle" role="tablist" aria-label="${esc(tt("settings.themeTitle"))}">
+            ${["system", "light", "dark"].map((mode) => {
+              const cur = typeof window.getThemePreference === "function" ? window.getThemePreference() : "system";
+              const label = mode === "system" ? tt("settings.themeSystem")
+                : mode === "light" ? tt("settings.themeLight") : tt("settings.themeDark");
+              const on = cur === mode;
+              return `<button class="home-zone-btn${on ? " active" : ""}" type="button" role="tab" aria-selected="${on ? "true" : "false"}" data-theme-pref="${mode}">${label}</button>`;
+            }).join("")}
+          </div>
+          <input type="hidden" name="theme" value="${esc(typeof window.getThemePreference === "function" ? window.getThemePreference() : "system")}" />
+          <p class="form-note" role="status"></p>
+        </form>
+      </section>
+      <section class="card">
+        <div class="card-head">
+          <div>
             <div class="eyebrow">${tt("settings.securityEyebrow")}</div>
             <h2>${tt("settings.passwordTitle")}</h2>
             <p class="muted" style="margin:6px 0 0">${tt("settings.passwordHelp")}</p>
@@ -2821,6 +3322,13 @@ function renderProfile(acts, now) {
        ${renderYearStats(acts, now)}
        ${renderStreak(acts, now)}`;
   const showIdent = panel === "hub";
+  const danger = panel === "hub"
+    ? `<section class="danger-zone" aria-labelledby="account-danger-heading">
+        <h2 id="account-danger-heading">${tt("settings.dangerZone")}</h2>
+        <p class="muted small-text">${tt("settings.deleteLead")}</p>
+        <button class="button small danger" type="button" data-action="delete-account">${tt("settings.deleteAccount")}</button>
+      </section>`
+    : "";
   return `
     ${showIdent ? `
     <section class="hero compact profile-hero">
@@ -2833,7 +3341,8 @@ function renderProfile(acts, now) {
         </div>
       </div>
     </section>` : ""}
-    ${body}`;
+    ${body}
+    ${danger}`;
 }
 window.renderProfile = renderProfile;
 
@@ -2979,9 +3488,11 @@ function eventListItem(e, now, { past = false } = {}) {
       </span>
       <span class="day-open" aria-hidden="true">›</span>
     </button>`;
+  const canPlan = !past && !isGoalRace(e);
   const actionBtns = (cls, extras = {}) => `
     <button class="${cls}${extras.cal || ""}" type="button" data-action="event-ics" data-id="${esc(e.id)}">${tt("events.calendar")}</button>
     <button class="${cls}" type="button" data-action="edit-event" data-id="${esc(e.id)}">${tt("events.edit")}</button>
+    ${canPlan ? `<button class="${cls}" type="button" data-action="plan-for-agenda-event" data-id="${esc(e.id)}">${hasPlan() ? tt("events.switchPrimary") : tt("events.createPlanForEvent")}</button>` : ""}
     <button class="${cls}${extras.danger || ""}" type="button" data-action="delete-event" data-id="${esc(e.id)}">${tt("events.remove")}</button>`;
   return `<li class="event-item ${e.race ? "race" : ""}${past ? " past" : ""}${multi ? " multi-day" : ""}">
     <div class="ev-row">
@@ -3727,11 +4238,12 @@ function eventsCard(now, upcoming, opts = {}) {
   const nextStepHint = isPublic === "yes"
     ? `Next: your effort and a private note — those stay only on your agenda.`
     : `Next: how hard this is for you.`;
+  const formOrFollowOpen = open || !!follow;
   return `
     <section class="card" id="events">
       <div class="card-head">
         <h2>${tt("home.upcomingEvents")}</h2>
-        <button class="button small" type="button" data-action="toggle-form">${tt("home.addEvent")}</button>
+        <button class="button small${formOrFollowOpen ? " ghost" : ""}" type="button" data-action="toggle-form">${formOrFollowOpen ? "Cancel" : tt("home.addEvent")}</button>
       </div>
       <form class="event-form${locked ? " from-public" : ""}"${open ? "" : " hidden"}${editId ? ` data-edit-id="${esc(editId)}"` : ""}${ownEvent ? ` data-own-event="1"` : ""}>
         <div class="event-entry full"${showFields ? " hidden" : ""}>
@@ -3940,15 +4452,30 @@ function syncCatalogRangeUi(range) {
   if (maxInput) maxInput.value = String(range.maxKm);
 }
 
+/** Strip distance suffixes so multi-distance events share one catalog entry. */
+function catalogBaseName(name) {
+  const raw = String(name || "").trim();
+  if (!raw) return raw;
+  // Order matters: longer phrases before shorter (Half Marathon before Marathon, 10 Miles before Mile).
+  const dist = String.raw`Half\s+Marathon|Marathon|Ultra|\d+(?:\.\d+)?\s*Miles?|\d+(?:\.\d+)?\s*Mile|\d+(?:\.\d+)?\s*K|\d+(?:\.\d+)?\s*km|\d+(?:\.\d+)?\s*m`;
+  const stripped = raw
+    .replace(new RegExp(String.raw`\s*[–—-]\s*(?:${dist})\s*$`, "i"), "")
+    .replace(new RegExp(String.raw`\s+(?:${dist})\s*$`, "i"), "")
+    .replace(/\s+Half\s*$/i, "")
+    .trim();
+  return stripped || raw;
+}
+
 function catalogEventGroups(rows) {
   const map = new Map();
   for (const row of rows) {
-    const key = `${row.date}|${row.name}|${row.sport}`;
+    const base = catalogBaseName(row.name);
+    const key = `${row.date}|${base}|${row.sport}|${row.location || ""}`;
     let g = map.get(key);
     if (!g) {
       g = {
         key,
-        name: row.name,
+        name: base,
         date: row.date,
         end_date: row.end_date,
         sport: row.sport,
@@ -3962,6 +4489,13 @@ function catalogEventGroups(rows) {
     }
     g.tbd = g.tbd || !!row.tbd;
     g.options.push(row);
+    // Prefer a longer end_date / richer formats from any option.
+    if (row.end_date && (!g.end_date || row.end_date > g.end_date)) g.end_date = row.end_date;
+    if (row.formats && !g.formats) g.formats = row.formats;
+  }
+  // Stable distance order within each group.
+  for (const g of map.values()) {
+    g.options.sort((a, b) => (Number(a.km) || 0) - (Number(b.km) || 0));
   }
   return [...map.values()];
 }
@@ -3970,8 +4504,33 @@ function catalogSportLabel(sport) {
   return (window.SPORT_LABEL && window.SPORT_LABEL[sport]) || sport || "";
 }
 
+function catalogFriendlyRunLabel(km) {
+  const n = Number(km);
+  if (!(n > 0)) return "";
+  if (Math.abs(n - 1.6) < 0.2) return "1 Mile";
+  if (Math.abs(n - 5) < 0.3) return "5K";
+  if (Math.abs(n - 6) < 0.35) return "5 Miles";
+  if (Math.abs(n - 10) < 0.4) return "10K";
+  if (Math.abs(n - 16.1) < 0.5) return "10 Miles";
+  if (Math.abs(n - 20) < 0.6) return "20K";
+  if (Math.abs(n - 21.1) < 0.6) return "Half marathon";
+  if (Math.abs(n - 42.2) < 0.8) return "Marathon";
+  return "";
+}
+
 function catalogDistLabel(row) {
-  if (row.distance_label) return row.distance_label;
+  if (row.sport === "run" || row.sport === "walk" || !row.sport) {
+    const friendly = catalogFriendlyRunLabel(row.km);
+    if (friendly) return friendly;
+  }
+  if (row.distance_label) {
+    // Prefer “Half marathon” over awkward “Marathon half” / raw km when we can.
+    const fixed = String(row.distance_label).replace(/\bMarathon\s+Half\b/gi, "Half marathon");
+    if (fixed && fixed !== "21.1 km") return fixed;
+    const fromKm = catalogFriendlyRunLabel(row.km);
+    if (fromKm) return fromKm;
+    return fixed;
+  }
   if (row.sport === "triathlon" && (row.swim_m || row.bike_km)) {
     const swim = row.swim_m != null
       ? (row.swim_m >= 1000 ? `${(row.swim_m / 1000).toFixed(row.swim_m % 1000 ? 2 : 0)}` : `${row.swim_m} m`)
@@ -4136,14 +4695,16 @@ function catalogListItem(g) {
   const opts = g.options.filter((o) => o.km != null || o.distance_label).length
     ? g.options
     : g.options.slice(0, 1);
+  const allOnAgenda = opts.length > 0 && opts.every((o) => agendaHasCatalogEvent(o));
   const pills = opts.map((o) => {
     const onAgenda = agendaHasCatalogEvent(o);
-    return `
-    <button type="button" class="catalog-pill${onAgenda ? " is-added" : ""}" data-action="catalog-add" data-catalog-id="${esc(o.id)}" title="${esc(onAgenda ? tt("events.alreadyOnAgenda") : tt("events.addDistance"))}"${onAgenda ? " disabled" : ""}>
-      ${esc(onAgenda ? tt("events.onAgenda") : catalogDistLabel(o))}
-    </button>`;
+    const dist = catalogDistLabel(o);
+    return `<span class="catalog-pill-dist${onAgenda ? " is-added" : ""}">${esc(dist)}${onAgenda ? ` · ${esc(tt("events.onAgenda"))}` : ""}</span>`;
   }).join("");
   const sport = g.sport || "run";
+  const multi = opts.length > 1;
+  const addAction = multi ? "catalog-pick-distance" : "catalog-add";
+  const addId = multi ? esc(g.key) : esc(opts[0]?.id || "");
   return `
     <li class="catalog-item sport-${esc(sport)}${g.tbd ? " is-tbd" : ""}">
       <div class="ev-date">${dateLabel}</div>
@@ -4152,7 +4713,14 @@ function catalogListItem(g) {
         <span class="ev-personal catalog-meta">
           ${catalogSportChip(sport)}${g.location ? `<span class="catalog-meta-sep">·</span><span>${esc(g.location)}</span>` : ""}${g.formats ? `<span class="catalog-meta-sep">·</span><span>${esc(g.formats)}</span>` : ""}
         </span>
-        <div class="catalog-pills">${pills || `<span class="muted">${esc(tt("events.distUnknown"))}</span>`}</div>
+        <div class="catalog-pills">
+          ${pills || `<span class="muted">${esc(tt("events.distUnknown"))}</span>`}
+          ${allOnAgenda
+            ? ""
+            : `<button type="button" class="catalog-pill catalog-pill-cta" data-action="${addAction}" data-catalog-id="${addId}" data-catalog-key="${esc(g.key)}" aria-label="${esc(tt("events.addShort"))}">
+                <span class="catalog-pill-add">${esc(tt("events.addShort"))}</span>
+              </button>`}
+        </div>
       </div>
     </li>`;
 }
@@ -4229,7 +4797,13 @@ function agendaHasCatalogEvent(ev) {
   });
 }
 
-async function addCatalogEventToAgenda(ev) {
+function publicEventSourceId(ev) {
+  if (!ev?.id) return null;
+  // Local catalog ids are not race_catalog UUIDs — leave empty so save works.
+  return isCatalogSourceId(ev.id) ? null : String(ev.id);
+}
+
+async function addPublicEventToAgenda(ev, { askEffort = true, quiet = false } = {}) {
   if (!ev) return null;
   if (!CURRENT_USER_ID) throw new Error(tt("events.addFail"));
   if (agendaHasCatalogEvent(ev)) {
@@ -4245,23 +4819,146 @@ async function addCatalogEventToAgenda(ev) {
     end_date: multi ? end : start,
     name: ev.name,
     location: ev.location || "",
-    sport: ev.sport || "run",
+    sport: ev.sport || (typeof window.inferSportFromEvent === "function" ? window.inferSportFromEvent(ev) : "run"),
     kind: multi ? "stage" : "race",
     km: Number(ev.km) > 0 ? Number(ev.km) : 0.1,
     swim_m: ev.swim_m || null,
     bike_km: ev.bike_km || null,
-    is_public: false,
-    event_note: ev.note || "",
-    source_id: null,
+    is_public: true,
+    event_note: ev.note || ev.event_note || "",
+    source_id: publicEventSourceId(ev),
     legs: [],
   };
   const saved = await apiRequest("POST", "/api/events", body);
+  eventFormDraft = null;
+  eventEditingId = null;
+  if (askEffort && saved?.id) {
+    eventFollowUpId = saved.id;
+    eventPersonalDraft = null;
+  }
   await refreshEvents();
-  toast(tt("events.addedToAgenda", { name: ev.name }));
+  // Quiet when effort sheet opens next — toast would interrupt the handoff.
+  if (!quiet && !askEffort) {
+    toast(hasPlan()
+      ? tt("events.addedSupporting", { name: ev.name })
+      : tt("events.addedToAgenda", { name: ev.name }));
+  }
   if (saved && eventOverlapsPlan(saved)) {
     autoNotifyCoachOfEventChange(saved).catch(() => {});
   }
   return saved;
+}
+
+async function addCatalogEventToAgenda(ev) {
+  return addPublicEventToAgenda(ev, { askEffort: true });
+}
+window.addPublicEventToAgenda = addPublicEventToAgenda;
+
+let pendingCatalogEffortId = null; // cancel deletes this newly added event
+
+function ensureEffortDialog() {
+  let dialog = document.getElementById("effort-dialog");
+  if (dialog && !dialog.querySelector("[data-effort-form]")) {
+    dialog.remove();
+    dialog = null;
+  }
+  if (dialog) return dialog;
+  dialog = document.createElement("dialog");
+  dialog.id = "effort-dialog";
+  dialog.className = "app-sheet-dialog effort-dialog";
+  dialog.innerHTML = `
+    <div class="dialog-body" data-effort-body>
+      <div class="dialog-head">
+        <h2 data-effort-title></h2>
+        <button class="icon-btn" type="button" data-action="skip-event-personal" aria-label="${esc(tt("common.cancel"))}">×</button>
+      </div>
+      <div data-effort-form></div>
+    </div>`;
+  dialog.addEventListener("cancel", (e) => {
+    e.preventDefault();
+    const cancelBtn = dialog.querySelector("[data-action=skip-event-personal]");
+    if (cancelBtn) cancelBtn.click();
+  });
+  document.body.appendChild(dialog);
+  return dialog;
+}
+
+async function openEffortDialog(ev, { pendingDeleteOnCancel = false } = {}) {
+  if (!ev?.id) return;
+  eventFollowUpId = String(ev.id);
+  eventPersonalDraft = null;
+  pendingCatalogEffortId = pendingDeleteOnCancel ? String(ev.id) : null;
+  const dialog = ensureEffortDialog();
+  const title = dialog.querySelector("[data-effort-title]");
+  const formHost = dialog.querySelector("[data-effort-form]");
+  if (title) title.textContent = ev.name || tt("events.edit");
+  if (formHost) formHost.innerHTML = eventPersonalForm(ev, { lead: true, sheet: true });
+  if (!dialog.open) {
+    try { dialog.showModal(); } catch { dialog.setAttribute("open", ""); }
+  }
+}
+
+function closeEffortDialog() {
+  const dialog = document.getElementById("effort-dialog");
+  if (!dialog) return;
+  try { if (dialog.open) dialog.close(); } catch { /* ignore */ }
+  const formHost = dialog.querySelector("[data-effort-form]");
+  if (formHost) formHost.innerHTML = "";
+}
+
+async function openCatalogDistancePicker(group) {
+  const opts = (group?.options || []).filter((o) => !agendaHasCatalogEvent(o));
+  if (!opts.length) {
+    toast(tt("events.alreadyOnAgenda"));
+    return null;
+  }
+  if (opts.length === 1) return opts[0];
+  const dialog = ensureConfirmDialog();
+  const titleEl = dialog.querySelector(".confirm-dialog-title");
+  const msgEl = dialog.querySelector(".confirm-dialog-message");
+  const okBtn = dialog.querySelector("[data-confirm-ok]");
+  const cancelBtns = dialog.querySelectorAll("[data-confirm-cancel]");
+  if (titleEl) titleEl.textContent = group.name || tt("events.addShort");
+  if (msgEl) {
+    msgEl.hidden = false;
+    msgEl.innerHTML = `
+      <p class="muted small-text" style="margin:0 0 10px">${esc(tt("events.pickDistance"))}</p>
+      <div class="choice-row catalog-distance-choices">
+        ${opts.map((o) => `
+          <button class="choice-btn" type="button" data-action="catalog-distance-choice" data-catalog-id="${esc(o.id)}">${esc(catalogDistLabel(o))}</button>
+        `).join("")}
+      </div>`;
+  }
+  if (okBtn) okBtn.hidden = true;
+  cancelBtns.forEach((btn) => {
+    if (btn.matches(".button")) btn.textContent = tt("common.cancel");
+  });
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (value) => {
+      if (settled) return;
+      settled = true;
+      dialog.removeEventListener("cancel", onEsc);
+      cancelBtns.forEach((btn) => btn.removeEventListener("click", onCancel));
+      dialog.querySelectorAll("[data-action=catalog-distance-choice]").forEach((b) => b.removeEventListener("click", onPick));
+      if (okBtn) okBtn.hidden = false;
+      try { if (dialog.open) dialog.close(); } catch { /* ignore */ }
+      resolve(value);
+    };
+    const onCancel = () => finish(null);
+    const onEsc = (e) => { e.preventDefault(); finish(null); };
+    const onPick = (e) => {
+      const id = e.currentTarget?.dataset?.catalogId;
+      const ev = opts.find((o) => String(o.id) === String(id));
+      finish(ev || null);
+    };
+    cancelBtns.forEach((btn) => btn.addEventListener("click", onCancel));
+    dialog.addEventListener("cancel", onEsc);
+    queueMicrotask(() => {
+      dialog.querySelectorAll("[data-action=catalog-distance-choice]").forEach((b) => b.addEventListener("click", onPick));
+    });
+    try { dialog.showModal(); } catch { finish(null); }
+  });
 }
 
 function renderPastEvents(now) {
@@ -4323,40 +5020,24 @@ function setAgendaPublic(form, value) {
   rememberEventForm(form);
 }
 
-window.applyPublicEventToAgenda = function applyPublicEventToAgenda(form, ev) {
-  form.date.value = ev.date || "";
-  form.name.value = ev.name || "";
-  if (form.location) form.location.value = ev.location || "";
-  const start = String(ev.date || "").slice(0, 10);
-  const end = String(ev.end_date || ev.date || "").slice(0, 10);
-  const multi = !!(start && end && end > start);
-  syncEventDurationUi(form, multi);
-  if (form.end_date) form.end_date.value = multi ? end : start;
-  const sport = ev.sport || (typeof window.inferSportFromEvent === "function" ? window.inferSportFromEvent(ev) : "run");
-  if (form.sport) form.sport.value = sport;
-  paintAgendaDistances(form, sport, false);
-  applyAgendaPreset(form, "custom");
-  if (form.km) form.km.value = ev.km != null ? displayDistValue(ev.km) : "";
-  if (form.effort) form.effort.value = "easy";
-  if (form.source_id) {
-    // Local catalog IDs are not race_catalog UUIDs — leave empty so save works.
-    form.source_id.value = (ev.id && !isCatalogSourceId(ev.id)) ? ev.id : "";
+window.applyPublicEventToAgenda = async function applyPublicEventToAgenda(form, ev) {
+  // Existing public/catalog events: add immediately, then ask effort only.
+  try {
+    eventFormDraft = null;
+    eventEditingId = null;
+    if (form) {
+      form.hidden = true;
+      delete form.dataset.editId;
+      delete form.dataset.ownEvent;
+      setAgendaEventLocked(form, false);
+      hideSimilarEventPrompt(form);
+    }
+    await addPublicEventToAgenda(ev, { askEffort: true });
+    render(true);
+    queueMicrotask(() => document.querySelector(".event-personal.is-followup")?.scrollIntoView({ block: "nearest" }));
+  } catch (err) {
+    toast(err.message || tt("events.addFail"), true);
   }
-  if (form.swim_m) form.swim_m.value = ev.swim_m || "";
-  if (form.bike_km) form.bike_km.value = ev.bike_km || "";
-  if (form.note) form.note.value = "";
-  if (form.event_note) form.event_note.value = "";
-  setAgendaPublic(form, "no");
-  hideSimilarEventPrompt(form);
-  setAgendaEventLocked(form, true);
-  delete form.dataset.ownEvent;
-  form.querySelector(".event-legs-field")?.remove();
-  const legsHost = form.querySelector(".event-multi-fields") || form.querySelector(".event-own-fields") || form;
-  const legsInput = legsJsonInput(form);
-  if (legsInput) legsInput.value = "[]";
-  else legsHost.insertAdjacentHTML("beforeend", `<input type="hidden" name="legs_json" value="[]" />`);
-  syncAgendaEventMode(form);
-  rememberEventForm(form);
 };
 
 function setAgendaEventLocked(form, locked) {
@@ -4467,12 +5148,14 @@ function showSimilarEventPrompt(form, matches) {
 
 
 function renderVolumeCard(acts, now) {
+  const multi = typeof isMultiDisciplineSport === "function"
+    && isMultiDisciplineSport(window.CURRENT_PLAN?.sport);
   return `
     <section class="card volume-card">
       <div class="card-head">
         <div>
           <div class="eyebrow">${tt("plan.load")}</div>
-          <h2>${tt("plan.weeklyRun", { unit: distUnit() })}</h2>
+          <h2>${multi ? tt("plan.weeklyHours") : tt("plan.weeklyRun", { unit: distUnit() })}</h2>
         </div>
         <a class="button ghost small" href="/progress">${tt("plan.progressReport")}</a>
       </div>
@@ -4482,14 +5165,17 @@ function renderVolumeCard(acts, now) {
 
 function weekKmSummary(w, acts, now) {
   const s = weekStart(w.wk);
-  if (s > now) return `<span class="km"><strong>${fmtDist(w.km, 0)}</strong> ${distUnit()} planned · long ${fmtDist(w.long, 0)}</span>`;
+  const planned = typeof weekPlannedRunKm === "function" ? weekPlannedRunKm(w) : (Number(w.km) || 0);
+  if (s > now) {
+    return `<span class="km"><strong>${fmtDist(planned, planned % 1 ? 1 : 0)}</strong> ${distUnit()} planned · long ${fmtDist(w.long, 0)}</span>`;
+  }
   const logged = weekRunKm(w, acts);
-  const pct = Math.round((logged / w.km) * 100);
+  const pct = planned > 0 ? Math.round((logged / planned) * 100) : 0;
   const inProgress = w.wk === weekOf(now) && ymd(now) !== ymd(addDays(s, 6));
   const level = inProgress ? "live" : pct >= 90 ? "good" : pct >= 60 ? "ok" : "low";
   return `
-    <span class="km logged lvl-${level}" title="${fmtDist(logged, 1)} of ${fmtDist(w.km, 0)} ${distUnit()} run${inProgress ? " (week in progress)" : ""}">
-      <span class="km-nums"><strong>${fmtDist(logged, 1)}</strong> / ${fmtDist(w.km, 0)} ${distUnit()} <em>${pct}%</em></span>
+    <span class="km logged lvl-${level}" title="${fmtDist(logged, 1)} of ${fmtDist(planned, 1)} ${distUnit()} run${inProgress ? " (week in progress)" : ""}">
+      <span class="km-nums"><strong>${fmtDist(logged, 1)}</strong> / ${fmtDist(planned, planned % 1 ? 1 : 0)} ${distUnit()} <em>${pct}%</em></span>
       <span class="km-bar"><span style="width:${Math.min(100, pct)}%"></span></span>
     </span>`;
 }
@@ -4669,6 +5355,11 @@ function planResearchTags(plan = window.CURRENT_PLAN) {
   else if (Number(plan?.run_km) >= 20) tags.push("Half marathon");
   else if (Number(plan?.run_km) >= 15 && sport === "run") tags.push("10 miles");
 
+  if (String(plan?.program || "").toLowerCase() === "start_to_run"
+    || /^start to run$/i.test(String(plan?.event_name || ""))) {
+    tags.push("Start to Run");
+  }
+
   const sources = planResearchSources(plan);
   const blob = sources.map((s) => `${s.title || ""} ${s.used_for || ""}`).join(" ");
   if (/periodiz/i.test(blob)) tags.push("Periodization");
@@ -4738,6 +5429,7 @@ function coachSendableChanges() {
 }
 
 async function queueWeekAdaptations(now = today()) {
+  if (typeof window.isViewingAsUser === "function" && window.isViewingAsUser()) return false;
   if (!CURRENT_USER_ID || !hasPlan()) return false;
   if (typeof proposeWeekAdaptations !== "function") return false;
   const proposals = proposeWeekAdaptations(ACTS, now);
@@ -4770,6 +5462,9 @@ async function queueWeekAdaptations(now = today()) {
 }
 
 async function queueNiggleAdaptation(now = today()) {
+  if (typeof window.guardViewAsWrite === "function" && window.guardViewAsWrite("adapt plan")) {
+    throw new Error("Read-only while viewing as another user.");
+  }
   if (!CURRENT_USER_ID || !hasPlan()) throw new Error("Sign in with a plan first");
   const wk = weekOf(now);
   const week = WEEKS[wk - 1];
@@ -4800,6 +5495,9 @@ async function queueNiggleAdaptation(now = today()) {
 }
 
 async function applyAdaptationChange(changeId) {
+  if (typeof window.guardViewAsWrite === "function" && window.guardViewAsWrite("apply adaptation")) {
+    throw new Error("Read-only while viewing as another user.");
+  }
   if (!CURRENT_USER_ID || !hasPlan()) throw new Error("Sign in with a plan first");
   const change = CHANGES.find((c) => c.id === changeId && c.type === "adapt");
   if (!change) throw new Error("Adaptation not found");
@@ -4809,27 +5507,39 @@ async function applyAdaptationChange(changeId) {
   if (!Number.isInteger(weekNum) || weekNum < 1 || !Array.isArray(days) || days.length !== 7) {
     throw new Error("Adaptation is incomplete");
   }
-  const weeks = WEEKS.map((w) => ({ ...w, days: (w.days || []).map((d) => (Array.isArray(d) ? d.slice() : d)) }));
+  const weeks = typeof normalizePlanWeeks === "function"
+    ? normalizePlanWeeks(WEEKS.map((w) => ({
+      ...w,
+      days: (w.days || []).map((d) => (typeof normalizePlanDay === "function" ? normalizePlanDay(d) : d)),
+    })))
+    : WEEKS.map((w) => ({ ...w, days: (w.days || []).map((d) => (Array.isArray(d) ? d.slice() : { ...d })) }));
   const idx = weeks.findIndex((w) => Number(w.wk) === weekNum);
   if (idx < 0) throw new Error("Week not found in plan");
   const nextNote = [weeks[idx].note, details.note].filter(Boolean).join(" ");
   weeks[idx] = {
     ...weeks[idx],
-    days,
+    days: typeof normalizePlanDay === "function" ? days.map((d) => normalizePlanDay(d)) : days,
     km: details.km != null ? details.km : weeks[idx].km,
     note: nextNote,
   };
-  const { error } = await sb.from("plans").update({ weeks }).eq("user_id", CURRENT_USER_ID);
+  const normalizedWeeks = typeof normalizePlanWeeks === "function" ? normalizePlanWeeks(weeks) : weeks;
+  const planId = window.CURRENT_PLAN?.id;
+  let planUpd = sb.from("plans").update({ weeks: normalizedWeeks });
+  planUpd = planId ? planUpd.eq("id", planId) : planUpd.eq("user_id", CURRENT_USER_ID).eq("active", true);
+  const { error } = await planUpd;
   if (error) throw error;
   const { error: chErr } = await sb.from("changes").update({ status: "applied" }).eq("user_id", CURRENT_USER_ID).eq("id", changeId);
   if (chErr) throw chErr;
-  window.WEEKS = weeks;
-  if (window.CURRENT_PLAN) window.CURRENT_PLAN.weeks = weeks;
+  window.WEEKS = normalizedWeeks;
+  if (window.CURRENT_PLAN) window.CURRENT_PLAN.weeks = normalizedWeeks;
   CHANGES = CHANGES.map((c) => (c.id === changeId ? { ...c, status: "applied" } : c));
-  return weeks[idx];
+  return normalizedWeeks[idx];
 }
 
 async function dismissAdaptationChange(changeId) {
+  if (typeof window.guardViewAsWrite === "function" && window.guardViewAsWrite("dismiss adaptation")) {
+    throw new Error("Read-only while viewing as another user.");
+  }
   if (!CURRENT_USER_ID) throw new Error("Sign in required");
   const { error } = await sb.from("changes").update({ status: "dismissed" }).eq("user_id", CURRENT_USER_ID).eq("id", changeId);
   if (error) throw error;
@@ -4837,8 +5547,9 @@ async function dismissAdaptationChange(changeId) {
 }
 
 function longLabel(week) {
-  const day = (week.days || []).find((d) => d && d[0] === "long");
-  return `${day ? day[1] : ""} ${week.focus || ""} ${week.note || ""}`;
+  const day = (week.days || []).find((d) => d && (typeof window.dayKind === "function" ? window.dayKind(d) : (d?.kind || d?.[0])) === "long");
+  const label = day ? (typeof window.dayLabel === "function" ? window.dayLabel(day) : (day.label || day[1] || "")) : "";
+  return `${label} ${week.focus || ""} ${week.note || ""}`;
 }
 
 function phaseBlocksForReview(weeks) {
@@ -5303,7 +6014,9 @@ async function sendCoachChat(text, opts = {}) {
       const previousNote = currentReviewNote();
       if (typeof window.runPullToRefresh === "function") await window.runPullToRefresh();
       else {
-        const { data: plan } = await sb.from("plans").select("*").eq("user_id", CURRENT_USER_ID).maybeSingle();
+        const plan = typeof window.loadActivePlanRow === "function"
+          ? await window.loadActivePlanRow(CURRENT_USER_ID)
+          : null;
         if (plan) applyPlanRow(plan);
         [CHANGES, FEEDBACK, BUSY, COACH_MESSAGES] = await Promise.all([
           loadChanges(),
@@ -5418,7 +6131,9 @@ async function sendCoachRequest(opts = {}) {
       const previousNote = currentReviewNote();
       if (typeof window.runPullToRefresh === "function") await window.runPullToRefresh();
       else {
-        const { data: plan } = await sb.from("plans").select("*").eq("user_id", CURRENT_USER_ID).maybeSingle();
+        const plan = typeof window.loadActivePlanRow === "function"
+          ? await window.loadActivePlanRow(CURRENT_USER_ID)
+          : null;
         if (plan) applyPlanRow(plan);
         [CHANGES, FEEDBACK, BUSY] = await Promise.all([loadChanges(), loadFeedback(), loadBusy()]);
         render(true);
@@ -5465,7 +6180,9 @@ async function pollCoachJob(jobId, opts = {}) {
       const previousNote = currentReviewNote();
       if (typeof window.runPullToRefresh === "function") await window.runPullToRefresh();
       else {
-        const { data: plan } = await sb.from("plans").select("*").eq("user_id", CURRENT_USER_ID).maybeSingle();
+        const plan = typeof window.loadActivePlanRow === "function"
+          ? await window.loadActivePlanRow(CURRENT_USER_ID)
+          : null;
         if (plan) applyPlanRow(plan);
         [CHANGES, FEEDBACK, BUSY, COACH_MESSAGES] = await Promise.all([
           loadChanges(),
@@ -5708,6 +6425,112 @@ function toast(message, isError = false) {
   clearTimeout(el._t);
   el._t = setTimeout(() => (el.className = ""), 4500);
 }
+window.toast = toast;
+
+/** In-app confirm (replaces window.confirm for plan remove / replace). */
+function ensureConfirmDialog() {
+  let dialog = document.getElementById("confirm-dialog");
+  if (dialog) return dialog;
+  dialog = document.createElement("dialog");
+  dialog.id = "confirm-dialog";
+  dialog.className = "confirm-dialog";
+  dialog.innerHTML = `
+    <div class="dialog-body confirm-dialog-body">
+      <div class="dialog-head">
+        <h2 class="confirm-dialog-title"></h2>
+        <button class="icon-btn" type="button" data-confirm-cancel aria-label="Close">×</button>
+      </div>
+      <p class="confirm-dialog-message"></p>
+      <div class="form-actions confirm-dialog-actions">
+        <button class="button ghost" type="button" data-confirm-cancel>Cancel</button>
+        <button class="button" type="button" data-confirm-ok>OK</button>
+      </div>
+    </div>`;
+  document.body.appendChild(dialog);
+  return dialog;
+}
+
+function confirmApp({
+  title = "",
+  message = "",
+  confirmLabel = "OK",
+  cancelLabel = "Cancel",
+  danger = false,
+} = {}) {
+  const dialog = ensureConfirmDialog();
+  const titleEl = dialog.querySelector(".confirm-dialog-title");
+  const msgEl = dialog.querySelector(".confirm-dialog-message");
+  const okBtn = dialog.querySelector("[data-confirm-ok]");
+  const cancelBtns = dialog.querySelectorAll("[data-confirm-cancel]");
+  if (titleEl) titleEl.textContent = title || "";
+  if (msgEl) {
+    msgEl.textContent = message || "";
+    msgEl.hidden = !message;
+  }
+  if (okBtn) {
+    okBtn.textContent = confirmLabel || "OK";
+    okBtn.className = danger ? "button danger" : "button";
+  }
+  cancelBtns.forEach((btn) => {
+    if (btn.matches(".button")) btn.textContent = cancelLabel || "Cancel";
+  });
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (value) => {
+      if (settled) return;
+      settled = true;
+      dialog.removeEventListener("cancel", onEsc);
+      okBtn?.removeEventListener("click", onOk);
+      cancelBtns.forEach((btn) => btn.removeEventListener("click", onCancel));
+      try { if (dialog.open) dialog.close(); } catch { /* ignore */ }
+      resolve(value);
+    };
+    const onOk = () => finish(true);
+    const onCancel = () => finish(false);
+    const onEsc = (e) => { e.preventDefault(); finish(false); };
+    okBtn?.addEventListener("click", onOk);
+    cancelBtns.forEach((btn) => btn.addEventListener("click", onCancel));
+    dialog.addEventListener("cancel", onEsc);
+    try { dialog.showModal(); } catch { finish(window.confirm(message || title)); }
+  });
+}
+window.confirmApp = confirmApp;
+
+function stashCreatePlanReturn(fromPath) {
+  try {
+    let path = fromPath;
+    if (!path) {
+      const base = location.pathname.replace(/^\/+|\/+$/g, "").split("/")[0] || "home";
+      path = (base && base !== "create-plan" && base !== "setup" && base !== "index.html")
+        ? `/${base}`
+        : "/home";
+    }
+    if (!path.startsWith("/")) path = `/${path}`;
+    // Never overwrite a real opener page with /home while already on /create-plan.
+    if (path === "/home" || path === "/create-plan" || path === "/setup") {
+      const existing = sessionStorage.getItem("create-plan-return") || window._createPlanReturn || "";
+      if (existing && existing !== "/home" && existing !== "/create-plan" && existing !== "/setup") {
+        return;
+      }
+    }
+    window._createPlanReturn = path;
+    sessionStorage.setItem("create-plan-return", path);
+  } catch { /* ignore */ }
+}
+window.stashCreatePlanReturn = stashCreatePlanReturn;
+
+function takeCreatePlanReturn(fallback = "/home") {
+  try {
+    const path = sessionStorage.getItem("create-plan-return")
+      || window._createPlanReturn
+      || "";
+    sessionStorage.removeItem("create-plan-return");
+    window._createPlanReturn = "";
+    if (path && path.startsWith("/") && path !== "/create-plan" && path !== "/setup") return path;
+  } catch { /* ignore */ }
+  return fallback;
+}
+window.takeCreatePlanReturn = takeCreatePlanReturn;
 
 async function refreshState(reopen) {
   [BUSY, CHANGES, GEAR] = await Promise.all([loadBusy(), loadChanges(), loadGear()]);
@@ -5736,13 +6559,20 @@ function selectedActivityYear(now = today()) {
   return now.getFullYear();
 }
 
+function activitySports(acts = ACTS) {
+  if (typeof syncYearSports === "function") return syncYearSports(acts);
+  if (typeof window.activityYearSports === "function") return window.activityYearSports(acts);
+  return typeof YEAR_SPORTS !== "undefined" ? YEAR_SPORTS : ["run", "swim", "bike", "ebike", "walk", "ski"];
+}
+
 function selectedActivityFilter() {
   const parts = pathParts();
   if (parts[0] !== "activities") return "";
+  const sports = activitySports();
   const first = parts[1] || "";
   const second = parts[2] || "";
-  if (YEAR_SPORTS.includes(first)) return first;
-  if (YEAR_SPORTS.includes(second)) return second;
+  if (sports.includes(first)) return first;
+  if (sports.includes(second)) return second;
   return "";
 }
 
@@ -5778,12 +6608,19 @@ function formatHours(sec) {
 function weekVolumeBySport(acts, start) {
   const from = ymd(start);
   const to = ymd(addDays(start, 6));
-  // Keep keys in lockstep with YEAR_SPORTS — missing keys turn session totals into NaN.
-  const byCat = Object.fromEntries(YEAR_SPORTS.map((cat) => [cat, 0]));
-  const timeByCat = Object.fromEntries(YEAR_SPORTS.map((cat) => [cat, 0]));
-  const countByCat = Object.fromEntries(YEAR_SPORTS.map((cat) => [cat, 0]));
+  const sports = activitySports(acts);
+  // Keep keys in lockstep with sport list — missing keys turn session totals into NaN.
+  const byCat = Object.fromEntries(sports.map((cat) => [cat, 0]));
+  const timeByCat = Object.fromEntries(sports.map((cat) => [cat, 0]));
+  const countByCat = Object.fromEntries(sports.map((cat) => [cat, 0]));
   (acts || []).forEach((a) => {
-    if (!a.date || a.date < from || a.date > to || byCat[a.cat] == null) return;
+    if (!a.date || a.date < from || a.date > to || !a.cat) return;
+    if (byCat[a.cat] == null) {
+      byCat[a.cat] = 0;
+      timeByCat[a.cat] = 0;
+      countByCat[a.cat] = 0;
+      if (!sports.includes(a.cat)) sports.push(a.cat);
+    }
     byCat[a.cat] += chartDist(a.cat, a.dist || 0);
     timeByCat[a.cat] += durationSec(a.time);
     countByCat[a.cat] += 1;
@@ -5794,16 +6631,16 @@ function weekVolumeBySport(acts, start) {
     byCat,
     timeByCat,
     countByCat,
-    total: YEAR_SPORTS.reduce((sum, cat) => sum + (byCat[cat] || 0), 0),
-    count: YEAR_SPORTS.reduce((sum, cat) => sum + (countByCat[cat] || 0), 0),
-    timeSec: YEAR_SPORTS.reduce((sum, cat) => sum + (timeByCat[cat] || 0), 0),
+    total: sports.reduce((sum, cat) => sum + (byCat[cat] || 0), 0),
+    count: sports.reduce((sum, cat) => sum + (countByCat[cat] || 0), 0),
+    timeSec: sports.reduce((sum, cat) => sum + (timeByCat[cat] || 0), 0),
   };
 }
 
 function renderActivityWeekChart(acts, year, filter, now) {
   const weeks = yearWeekStarts(year);
   const rows = weeks.map((start) => weekVolumeBySport(acts, start));
-  const cats = filter ? [filter] : YEAR_SPORTS;
+  const cats = filter ? [filter] : activitySports(acts);
   const peak = Math.max(0, ...rows.map((r) => cats.reduce((sum, cat) => sum + (r.byCat[cat] || 0), 0)));
   const { max: maxVal, step } = chartAxis(peak);
   const W = Math.max(760, 46 + weeks.length * 16);
@@ -5951,10 +6788,14 @@ function renderActivities(acts, now) {
   const filter = selectedActivityFilter();
   const year = selectedActivityYear(now);
   const pool = acts || [];
+  const sports = activitySports(pool);
   const yearPool = yearActs(pool, year);
   const rows = yearPool.filter((a) => !filter || a.cat === filter);
-  const totals = Object.fromEntries(YEAR_SPORTS.map((cat) => [cat, 0]));
-  yearPool.forEach((a) => { if (totals[a.cat] != null) totals[a.cat] += 1; });
+  const totals = Object.fromEntries(sports.map((cat) => [cat, 0]));
+  yearPool.forEach((a) => {
+    if (totals[a.cat] == null) totals[a.cat] = 0;
+    totals[a.cat] += 1;
+  });
   const years = activityYears(pool, now);
   const groups = [];
   let monthKey = "";
@@ -5969,7 +6810,7 @@ function renderActivities(acts, now) {
   });
   const chips = [
     ["", tt("common.all"), yearPool.length],
-    ...YEAR_SPORTS.map((cat) => [cat, YEAR_SPORT_LABEL(cat), totals[cat]]),
+    ...sports.map((cat) => [cat, YEAR_SPORT_LABEL(cat), totals[cat]]),
   ];
   const volume = activityVolume(rows, filter);
   const summary = rows.length
@@ -6126,8 +6967,32 @@ function render(force = false) {
     return;
   }
   if (currentRoute() === "create-plan") {
-    const hasForm = document.querySelector(".setup-form[data-create-only='1']");
-    if (typeof window.renderCreatePlan === "function" && !hasForm) {
+    // Dialog over the page that opened create — never force-paint Home (that flashed on cancel).
+    document.body.classList.remove("onboarding");
+    if (!APP_READY) {
+      if (window.CURRENT_USER_ID && typeof window.bootApp === "function") {
+        showAppLoading();
+        window.bootApp();
+      }
+      return;
+    }
+    if (typeof window.ensureHomeUnderCreatePlan === "function") {
+      window.ensureHomeUnderCreatePlan();
+    } else {
+      const app = document.getElementById("app");
+      const now = today();
+      const homeHtml = !hasPlan()
+        ? (typeof renderNoPlanHome === "function" ? renderNoPlanHome(ACTS || [], now) : "")
+        : (typeof renderHome === "function" ? renderHome(ACTS || [], now) : "");
+      if (app && homeHtml) {
+        app.dataset.route = "create-plan";
+        app.innerHTML = homeHtml;
+      }
+    }
+    const hasCreateUi = typeof window.hasCreatePlanUi === "function"
+      ? window.hasCreatePlanUi()
+      : !!document.querySelector(".setup-form[data-create-only='1'], .setup-creating, #create-plan-dialog[open]");
+    if (typeof window.renderCreatePlan === "function" && !hasCreateUi) {
       window.renderCreatePlan();
     }
     return;
@@ -6159,11 +7024,10 @@ function render(force = false) {
     );
   }
   updateNavSyncButton();
-  // Event add/remove go straight to coach chat — don't badge Full plan for those.
-  const pending = pendingChanges().filter((c) => c.type !== "event" && c.type !== "adapt").length;
+  // Pending-change nav badges temporarily hidden — revisit notification design later.
   document.querySelectorAll(".nav-badge:not(.coach-chat-badge)").forEach((badge) => {
-    badge.hidden = !pending;
-    badge.textContent = pending;
+    badge.hidden = true;
+    badge.textContent = "";
   });
   const app = document.getElementById("app");
   const prevRoute = app.dataset.route;
@@ -6215,6 +7079,9 @@ function render(force = false) {
 }
 
 async function cloudRequest(method, url, body) {
+  if (method && method !== "GET" && typeof window.guardViewAsWrite === "function" && window.guardViewAsWrite("cloud write")) {
+    throw new Error("Read-only while viewing as another user.");
+  }
   const uid = CURRENT_USER_ID;
   const ev = url.match(/^\/api\/events(?:\/([^/?]+))?$/);
   const busy = url.match(/^\/api\/busy(?:\/([^/?]+))?$/);
@@ -6397,10 +7264,13 @@ async function cloudRequest(method, url, body) {
       }
       if (error) throw error;
       if (patch.name && isGoalRace(existing) && window.CURRENT_PLAN) {
-        await sb.from("plans").update({
+        const planId = window.CURRENT_PLAN.id;
+        let planUpd = sb.from("plans").update({
           event_name: patch.name,
           run_km: existing.sport === "run" || existing.sport === "triathlon" ? patch.km : window.CURRENT_PLAN.run_km,
-        }).eq("user_id", uid);
+        });
+        planUpd = planId ? planUpd.eq("id", planId) : planUpd.eq("user_id", uid).eq("active", true);
+        await planUpd;
         window.CURRENT_PLAN.event_name = patch.name;
         if (existing.sport === "run" || existing.sport === "triathlon") window.CURRENT_PLAN.run_km = patch.km;
       }
@@ -6553,19 +7423,95 @@ async function cloudRequest(method, url, body) {
     if (error) throw error;
     return { ok: true, gearId };
   }
+  if (url.match(/^\/api\/activity-types$/)) {
+    if (method === "GET") {
+      const { data, error } = await sb.from("activity_types")
+        .select("slug,name,family,metrics,user_id")
+        .order("name");
+      if (error) throw error;
+      return { types: data || [] };
+    }
+    if (method === "POST") {
+      const name = String(body.name || "").trim();
+      if (!(name.length >= 2 && name.length <= 80)) throw new Error("Type name should be 2–80 characters");
+      const familyRaw = String(body.family || "other");
+      const family = (typeof window.ACTIVITY_FAMILIES !== "undefined" && window.ACTIVITY_FAMILIES.includes(familyRaw))
+        ? familyRaw
+        : (typeof window.inferActivityFamily === "function" ? window.inferActivityFamily(name) : "other");
+      const metrics = body.metrics
+        || (typeof window.metricsForFamily === "function" ? window.metricsForFamily(family) : "duration");
+      let slug = String(body.slug || "").trim().toLowerCase().replace(/[\s-]+/g, "_").replace(/[^a-z0-9_]/g, "");
+      if (!slug) slug = name.toLowerCase().replace(/[\s-]+/g, "_").replace(/[^a-z0-9_]/g, "") || "custom";
+      // Ensure unique slug for this user
+      const base = slug;
+      let n = 0;
+      while (true) {
+        const trySlug = n === 0 ? base : `${base}_${n}`;
+        const { data: existing } = await sb.from("activity_types").select("slug").eq("slug", trySlug).maybeSingle();
+        if (!existing) {
+          slug = trySlug;
+          break;
+        }
+        n += 1;
+        if (n > 20) throw new Error("Could not create a unique type slug");
+      }
+      const row = {
+        slug,
+        name,
+        family,
+        metrics,
+        user_id: uid,
+      };
+      const { data, error } = await sb.from("activity_types").insert(row).select("slug,name,family,metrics,user_id").maybeSingle();
+      if (error) throw error;
+      if (typeof window.rememberActivityType === "function") window.rememberActivityType(data || row);
+      return data || row;
+    }
+    throw new Error("Method not allowed");
+  }
   if (url.match(/^\/api\/activities$/)) {
     if (method === "POST") {
       const ds = String(body.date || "").slice(0, 10);
-      const cat = LOG_TYPES[body.type] ? body.type : "";
       if (!/^\d{4}-\d{2}-\d{2}$/.test(ds)) throw new Error("Pick a valid date");
       if (parseDate(ds) > today()) throw new Error("You can only log today or an older day");
-      if (!cat) throw new Error("Choose run, bike, swim or walk");
-      const spec = LOG_TYPES[cat];
-      const dist = Number(body.distance);
-      if (cat === "swim") {
-        if (!(dist >= 25 && dist <= 20000)) throw new Error("Swim distance should be metres, between 25 and 20,000");
-      } else if (!(dist > 0 && dist < 400)) {
-        throw new Error("Distance should be a positive number");
+
+      let typeSlug = String(body.type || "").trim();
+      if (typeSlug === "__new__" || body.newTypeName) {
+        const name = String(body.newTypeName || body.typeName || "").trim();
+        if (!(name.length >= 2 && name.length <= 80)) throw new Error("Type name should be 2–80 characters");
+        const familyRaw = String(body.family || "other");
+        const family = (window.ACTIVITY_FAMILIES || []).includes(familyRaw)
+          ? familyRaw
+          : (typeof window.inferActivityFamily === "function" ? window.inferActivityFamily(name) : "other");
+        const metrics = typeof window.metricsForFamily === "function" ? window.metricsForFamily(family) : "duration";
+        let slug = name.toLowerCase().replace(/[\s-]+/g, "_").replace(/[^a-z0-9_]/g, "") || "custom";
+        const base = slug;
+        for (let n = 0; n <= 20; n += 1) {
+          const trySlug = n === 0 ? base : `${base}_${n}`;
+          const { data: existing } = await sb.from("activity_types").select("slug").eq("slug", trySlug).maybeSingle();
+          if (!existing) { slug = trySlug; break; }
+          if (n === 20) throw new Error("Could not create a unique type slug");
+        }
+        const created = { slug, name, family, metrics, user_id: uid };
+        const { data: saved, error: typeErr } = await sb.from("activity_types").insert(created)
+          .select("slug,name,family,metrics,user_id").maybeSingle();
+        if (typeErr) throw typeErr;
+        if (typeof window.rememberActivityType === "function") window.rememberActivityType(saved || created);
+        typeSlug = (saved || created).slug;
+      }
+      const spec = resolveLogSpec(typeSlug);
+      if (!spec?.slug) throw new Error("Choose an activity type");
+      const cat = spec.family;
+      const durationOnly = spec.metrics === "duration" || spec.unitKey === "none";
+      let dist = body.distance === "" || body.distance == null ? null : Number(body.distance);
+      if (!durationOnly) {
+        if (cat === "swim") {
+          if (!(dist >= 25 && dist <= 20000)) throw new Error("Swim distance should be metres, between 25 and 20,000");
+        } else if (!(dist > 0 && dist < 400)) {
+          throw new Error("Distance should be a positive number");
+        }
+      } else {
+        dist = dist != null && Number.isFinite(dist) && dist > 0 ? dist : null;
       }
       let hr = null;
       if (body.hr !== "" && body.hr != null) {
@@ -6573,6 +7519,7 @@ async function cloudRequest(method, url, body) {
         if (!(hr >= 40 && hr <= 220)) throw new Error("Average heart rate should be between 40 and 220");
       }
       const duration = parseDurationInput(body.duration);
+      if (durationOnly && !(duration.sec > 0)) throw new Error("Enter a session time");
       const pace = computeAvgPace(cat, dist, duration.sec);
       const started = uniqueStartedAt(ds);
       const plan = planFor(ds);
@@ -6586,10 +7533,12 @@ async function cloudRequest(method, url, body) {
       const title = plan && scoreActivityAgainstPlan(provisional, plan)
         ? plan.label
         : spec.title;
-      const distText = cat === "swim" ? String(Math.round(dist)) : String(Math.round(dist * 100) / 100);
+      const distText = dist == null
+        ? ""
+        : (cat === "swim" ? String(Math.round(dist)) : String(Math.round(dist * 100) / 100));
       const row = {
         user_id: uid,
-        activity_type: spec.type,
+        activity_type: spec.slug,
         started_at: started,
         title,
         distance: dist,
@@ -6598,7 +7547,7 @@ async function cloudRequest(method, url, body) {
         max_hr: null,
         avg_pace: pace,
         raw: {
-          "Activity Type": spec.type,
+          "Activity Type": spec.type || spec.title,
           Date: started,
           Title: title,
           Distance: distText,
@@ -6607,6 +7556,8 @@ async function cloudRequest(method, url, body) {
           "Max HR": "",
           "Avg Pace": pace || "",
           Source: "manual",
+          typeSlug: spec.slug,
+          typeFamily: cat,
         },
       };
       const { error } = await sb.from("activities").insert(row);
@@ -6634,6 +7585,7 @@ async function apiRequest(method, url, body) {
 }
 
 async function clearBusyCoveredByEvents(events = EVENTS) {
+  if (typeof window.isViewingAsUser === "function" && window.isViewingAsUser()) return false;
   if (!CURRENT_USER_ID) return false;
   const covered = new Set();
   (events || []).forEach((ev) => {
@@ -6657,6 +7609,8 @@ async function clearBusyCoveredByEvents(events = EVENTS) {
 }
 
 async function syncPlanWithAgendaEvents(events = EVENTS) {
+  // View-as must show the stored plan as-is — never rewrite another user's weeks.
+  if (typeof window.isViewingAsUser === "function" && window.isViewingAsUser()) return false;
   if (!CURRENT_USER_ID || !hasPlan() || !Array.isArray(window.WEEKS) || !window.WEEKS.length) return false;
   if (typeof window.applyAgendaEventToWeeks !== "function") return false;
   const planStart = PLAN_START || window.CURRENT_PLAN?.start_date;
@@ -6673,7 +7627,9 @@ async function syncPlanWithAgendaEvents(events = EVENTS) {
     const multi = !!(ev.end_date && ev.end_date > ev.date)
       || (Array.isArray(ev.legs) && ev.legs.length > 1)
       || (typeof window.eventIsSoftKind === "function" && window.eventIsSoftKind(ev.kind));
-    if (!multi && !(Number(ev.km) >= 8)) return;
+    const hardRace = !!ev.race || Number(ev.km) >= 8;
+    // Soft multi-day / stage events always weave; single-day fillers need meaningful load or race flag.
+    if (!multi && !hardRace) return;
     const result = window.applyAgendaEventToWeeks(weeks, planStart, ev, { goalDate });
     weeks = result.weeks;
     if (result.changed) changed = true;
@@ -6685,7 +7641,10 @@ async function syncPlanWithAgendaEvents(events = EVENTS) {
   }
   if (!changed) return false;
   if (JSON.stringify(weeks) === JSON.stringify(window.WEEKS)) return true;
-  const { error } = await sb.from("plans").update({ weeks }).eq("user_id", CURRENT_USER_ID);
+  const planId = window.CURRENT_PLAN?.id;
+  let planUpd = sb.from("plans").update({ weeks });
+  planUpd = planId ? planUpd.eq("id", planId) : planUpd.eq("user_id", CURRENT_USER_ID).eq("active", true);
+  const { error } = await planUpd;
   if (error) throw error;
   window.WEEKS = weeks;
   if (window.CURRENT_PLAN) window.CURRENT_PLAN.weeks = weeks;
@@ -6835,6 +7794,21 @@ document.addEventListener("click", async (e) => {
         b.classList.toggle("is-on", b.dataset.units === value);
       });
     }
+    return;
+  }
+  const themeBtn = e.target.closest("button[data-theme-pref]");
+  if (themeBtn) {
+    const pref = themeBtn.dataset.themePref || "system";
+    if (typeof window.setThemePreference === "function") window.setThemePreference(pref);
+    const form = themeBtn.closest(".settings-form");
+    if (form?.theme) form.theme.value = pref;
+    form?.querySelectorAll?.("[data-theme-pref]")?.forEach?.((b) => {
+      const on = b.dataset.themePref === pref;
+      b.classList.toggle("active", on);
+      b.setAttribute("aria-selected", on ? "true" : "false");
+    });
+    const note = form?.querySelector(".form-note");
+    if (note) note.textContent = tt("settings.themeHelp");
     return;
   }
   const langBtn = e.target.closest("button[data-lang]");
@@ -7111,6 +8085,18 @@ document.addEventListener("click", async (e) => {
     return;
   }
   if (btn.dataset.action === "start-plan") {
+    if (typeof window.stashCreatePlanReturn === "function") window.stashCreatePlanReturn();
+    if (window.CURRENT_PLAN) {
+      const ok = await confirmApp({
+        title: tt("plan.remove"),
+        message: tt("events.replacePlanConfirm", { current: eventLabel() }),
+        confirmLabel: tt("events.createPlanForEvent"),
+        danger: true,
+      });
+      if (!ok) return;
+      // Keep the old plan until create succeeds — cancel must not wipe it.
+      // saveGeneratedPlan deactivates the previous active plan on save.
+    }
     if (typeof window.renderCreatePlan === "function") window.renderCreatePlan();
     else go("/create-plan");
     return;
@@ -7118,14 +8104,61 @@ document.addEventListener("click", async (e) => {
   if (btn.dataset.action === "remove-plan") {
     if (!window.CURRENT_PLAN) return;
     const name = eventLabel();
-    if (!confirm(`Remove the ${name} plan? Your activities stay. The goal race on this plan is removed. You can start a new plan from Home.`)) return;
+    const linkedName = window.CURRENT_PLAN.event_name || name;
+    const ok = await confirmApp({
+      title: tt("plan.remove"),
+      message: tt("plan.removeConfirm", { name }),
+      confirmLabel: tt("plan.remove"),
+      danger: true,
+    });
+    if (!ok) return;
+    let deleteLinkedEvent = false;
+    if (window.CURRENT_PLAN.event_date && linkedName) {
+      const dropEvent = await confirmApp({
+        title: tt("plan.remove"),
+        message: tt("plan.removeConfirmEvent", { event: linkedName }),
+        confirmLabel: tt("plan.removeDeleteEvent"),
+        cancelLabel: tt("plan.removeKeepEvent"),
+        danger: true,
+      });
+      deleteLinkedEvent = !!dropEvent;
+    }
     btn.disabled = true;
     try {
-      await window.removeCurrentPlan();
+      await window.removeCurrentPlan({ keepEvents: !deleteLinkedEvent, deleteLinkedEvent });
+      if (typeof window.refreshEvents === "function") await window.refreshEvents();
       toast(tt("plan.removed"));
     } catch (err) {
       btn.disabled = false;
       toast(err.message || "Could not remove the plan.", true);
+    }
+    return;
+  }
+  if (btn.dataset.action === "delete-account") {
+    if (!confirm(tt("settings.deleteConfirm"))) return;
+    if (!confirm(tt("settings.deleteConfirmAgain"))) return;
+    btn.disabled = true;
+    try {
+      const { data, error } = await sb.functions.invoke("account-deletion", {
+        body: { action: "request" },
+      });
+      if (error) throw error;
+      if (data?.error) throw new Error(data.error);
+      toast(tt("settings.deleteScheduled"));
+      if (typeof window.resetAuthEntry === "function") window.resetAuthEntry();
+      if (typeof window.resetApp === "function") window.resetApp();
+      else {
+        window.CURRENT_USER_ID = null;
+        window.CURRENT_PROFILE = null;
+        window.CURRENT_USER_EMAIL = "";
+      }
+      window.IS_ADMIN = false;
+      window.ADMIN_MFA_REQUIRED = false;
+      window.ADMIN_MFA_OK = true;
+      await sb.auth.signOut();
+    } catch (err) {
+      btn.disabled = false;
+      toast(err.message || tt("settings.deleteFailed"), true);
     }
     return;
   }
@@ -7173,6 +8206,7 @@ document.addEventListener("click", async (e) => {
         kind: btn.dataset.kind,
         label: btn.dataset.label,
         km: btn.dataset.km,
+        hours: btn.dataset.hours,
       });
     }
     return;
@@ -7235,7 +8269,12 @@ document.addEventListener("click", async (e) => {
       btn.disabled = true;
       try {
         const plan = btn.dataset.kind || btn.dataset.label
-          ? { kind: btn.dataset.kind, label: btn.dataset.label, km: btn.dataset.km ? Number(btn.dataset.km) : null }
+          ? {
+              kind: btn.dataset.kind,
+              label: btn.dataset.label,
+              km: btn.dataset.km ? Number(btn.dataset.km) : null,
+              hours: btn.dataset.hours ? Number(btn.dataset.hours) : null,
+            }
           : planFor(btn.dataset.date || ymd(today()));
         const result = apple
           ? (typeof downloadAppleWorkout === "function" ? await downloadAppleWorkout(plan) : { ok: false })
@@ -7420,36 +8459,91 @@ document.addEventListener("click", async (e) => {
     render(true);
     return;
   }
-  if (btn.dataset.action === "catalog-add") {
-    const id = btn.dataset.catalogId;
-    const ev = (window.EVENT_CATALOG || []).find((row) => String(row.id) === String(id));
-    if (!ev) return;
+  if (btn.dataset.action === "catalog-pick-distance" || btn.dataset.action === "catalog-add") {
     btn.disabled = true;
     (async () => {
       try {
-        await addCatalogEventToAgenda(ev);
+        let ev = null;
+        if (btn.dataset.action === "catalog-pick-distance") {
+          const key = btn.dataset.catalogKey || btn.dataset.catalogId;
+          const groups = catalogEventGroups(window.EVENT_CATALOG || []);
+          const group = groups.find((g) => String(g.key) === String(key));
+          if (!group) return;
+          ev = await openCatalogDistancePicker(group);
+          if (!ev) return;
+        } else {
+          const id = btn.dataset.catalogId;
+          ev = (window.EVENT_CATALOG || []).find((row) => String(row.id) === String(id));
+          if (!ev) return;
+        }
+        // Quiet add → open effort immediately (no toast / full-page flash between sheets).
+        const saved = await addPublicEventToAgenda(ev, { askEffort: true, quiet: true });
+        if (saved) await openEffortDialog(saved, { pendingDeleteOnCancel: true });
       } catch (err) {
         toast(err.message || tt("events.addFail"), true);
       } finally {
-        if (btn.isConnected && !agendaHasCatalogEvent(ev)) btn.disabled = false;
+        if (btn.isConnected) btn.disabled = false;
       }
     })();
     return;
   }
+  if (btn.dataset.action === "plan-for-agenda-event") {
+    const id = btn.dataset.id;
+    const ev = EVENTS.find((x) => String(x.id) === String(id));
+    if (!ev) return;
+    if (isGoalRace(ev) && window.CURRENT_PLAN) {
+      toast(tt("events.alreadyPrimary"));
+      return;
+    }
+    if (window.CURRENT_PLAN) {
+      const ok = await confirmApp({
+        title: tt("events.switchPrimary"),
+        message: tt("events.switchPrimaryConfirm", { event: ev.name, current: eventLabel() }),
+        confirmLabel: tt("events.createPlanForEvent"),
+        danger: true,
+      });
+      if (!ok) return;
+      // Defer plan removal until create succeeds (cancel keeps the old plan).
+    }
+    btn.disabled = true;
+    try {
+      document.getElementById("day-dialog")?.close();
+      if (typeof window.stashCreatePlanReturn === "function") {
+        window.stashCreatePlanReturn(currentRoute() === "events" ? "/events" : `/${currentRoute()}`);
+      }
+      if (typeof window.startPlanForAgendaEvent !== "function") throw new Error("Plan setup is not available.");
+      await window.startPlanForAgendaEvent(ev, { replace: false });
+    } catch (err) {
+      btn.disabled = false;
+      toast(err.message || tt("events.addFail"), true);
+    }
+    return;
+  }
   if (btn.dataset.action === "toggle-form") {
     const form = document.querySelector(".event-form");
-    if (!form) return;
-    const opening = form.hidden;
-    eventFollowUpId = null;
-    eventPersonalDraft = null;
-    if (!opening) {
+    const followOpen = !!eventFollowUpId || !!document.querySelector(".event-personal.is-followup")
+      || !!document.getElementById("effort-dialog")?.open;
+    const formOpen = form && !form.hidden;
+    const editOpen = !!document.getElementById("event-edit-dialog")?.open;
+    // Closing: clear add/edit/follow-up so the modal/form fully disappears.
+    if (formOpen || followOpen || editOpen || eventFormDraft?.open) {
+      eventFollowUpId = null;
+      eventPersonalDraft = null;
       eventFormDraft = null;
       eventEditingId = null;
-      delete form.dataset.editId;
-      delete form.dataset.ownEvent;
+      closeEffortDialog();
+      closeEventEditDialog();
+      if (form) {
+        form.hidden = true;
+        delete form.dataset.editId;
+        delete form.dataset.ownEvent;
+        setAgendaEventLocked(form, false);
+        hideSimilarEventPrompt(form);
+      }
       render(true);
       return;
     }
+    if (!form) return;
     document.querySelector(".event-personal.is-followup")?.remove();
     form.hidden = false;
     delete form.dataset.ownEvent;
@@ -7523,14 +8617,48 @@ document.addEventListener("click", async (e) => {
   if (btn.dataset.action === "back-event-personal") {
     const form = btn.closest(".event-personal");
     const ev = EVENTS.find((x) => String(x.id) === String(form?.dataset.id)) || followUpEvent();
-    if (!ev) return;
-    openEventFormForEdit(ev);
-    return;
-  }
-  if (btn.dataset.action === "skip-event-personal") {
+    // Own private events: Back returns to the masterdata form. Public/catalog: just close.
+    if (ev && !ev.source_id && !ev.is_public) {
+      openEventFormForEdit(ev);
+      return;
+    }
     eventFollowUpId = null;
     eventPersonalDraft = null;
     eventEditingId = null;
+    eventFormDraft = null;
+    const eventForm = document.querySelector(".event-form");
+    if (eventForm) {
+      eventForm.hidden = true;
+      delete eventForm.dataset.editId;
+      delete eventForm.dataset.ownEvent;
+    }
+    render(true);
+    return;
+  }
+  if (btn.dataset.action === "skip-event-personal") {
+    const idToDrop = pendingCatalogEffortId || null;
+    pendingCatalogEffortId = null;
+    eventFollowUpId = null;
+    eventPersonalDraft = null;
+    eventEditingId = null;
+    eventFormDraft = null;
+    closeEffortDialog();
+    const eventForm = document.querySelector(".event-form");
+    if (eventForm) {
+      eventForm.hidden = true;
+      delete eventForm.dataset.editId;
+      delete eventForm.dataset.ownEvent;
+    }
+    if (idToDrop) {
+      btn.disabled = true;
+      try {
+        // Silent undo of a just-added catalog pick — never toast "removed".
+        await apiRequest("DELETE", `/api/events/${encodeURIComponent(idToDrop)}`);
+        await refreshEvents();
+      } catch (err) {
+        toast(err.message || tt("events.addFail"), true);
+      }
+    }
     render(true);
     return;
   }
@@ -7539,10 +8667,19 @@ document.addEventListener("click", async (e) => {
     const ev = EVENTS.find((x) => String(x.id) === String(form?.dataset.id));
     if (!ev) return;
     if (isGoalRace(ev) && window.CURRENT_PLAN) {
-      toast("This event is already your plan.");
+      toast(tt("events.alreadyPrimary"));
       return;
     }
-    if (window.CURRENT_PLAN && !confirm(`Create a plan for ${ev.name}? This replaces your ${eventLabel()} plan.`)) return;
+    if (window.CURRENT_PLAN) {
+      const ok = await confirmApp({
+        title: tt("events.switchPrimary"),
+        message: tt("events.switchPrimaryConfirm", { event: ev.name, current: eventLabel() }),
+        confirmLabel: tt("events.createPlanForEvent"),
+        danger: true,
+      });
+      if (!ok) return;
+      // Defer plan removal until create succeeds (cancel keeps the old plan).
+    }
     const errorEl = form?.querySelector(".form-error");
     if (errorEl) errorEl.textContent = "";
     btn.disabled = true;
@@ -7552,9 +8689,13 @@ document.addEventListener("click", async (e) => {
       eventFollowUpId = null;
       eventPersonalDraft = null;
       eventEditingId = null;
+      closeEffortDialog();
       document.getElementById("day-dialog")?.close();
+      if (typeof window.stashCreatePlanReturn === "function") {
+        window.stashCreatePlanReturn(currentRoute() === "events" ? "/events" : `/${currentRoute()}`);
+      }
       if (typeof window.startPlanForAgendaEvent !== "function") throw new Error("Plan setup is not available.");
-      await window.startPlanForAgendaEvent(ev, { replace: !!window.CURRENT_PLAN });
+      await window.startPlanForAgendaEvent(ev, { replace: false });
     } catch (err) {
       btn.disabled = false;
       if (errorEl) errorEl.textContent = err.message || "Could not start a plan.";
@@ -7634,18 +8775,43 @@ document.addEventListener("click", async (e) => {
   if (btn.dataset.action === "delete-event") {
     const ev = EVENTS.find((x) => String(x.id) === String(btn.dataset.id));
     if (!ev) return;
-    if (!confirm(`Remove “${ev.name}” from your agenda?`)) return;
-    const dropPlan = isGoalRace(ev) && window.CURRENT_PLAN
-      && confirm(`This is the goal of your ${eventLabel()} plan. Remove that plan too so you can start a new one for a different event?`);
+    // Goal race: removing the event requires also removing the plan (or abort).
+    if (isGoalRace(ev) && window.CURRENT_PLAN) {
+      const dropBoth = typeof confirmApp === "function"
+        ? await confirmApp({
+          title: tt("events.remove"),
+          message: tt("events.removeGoalConfirm", {
+            name: ev.name,
+            plan: eventLabel(),
+          }) || `“${ev.name}” is the goal of your ${eventLabel()} plan. Remove the plan and this event? Choose No to keep both.`,
+          confirmLabel: tt("plan.removeDeleteEvent") || "Yes",
+          cancelLabel: tt("plan.removeKeepEvent") || "No",
+          danger: true,
+        })
+        : confirm(`“${ev.name}” is the goal of your ${eventLabel()} plan. Remove both?`);
+      if (!dropBoth) return;
+      try {
+        await window.removeCurrentPlan({ deleteLinkedEvent: true, keepEvents: false });
+        toast("Plan and goal race removed. Start a new plan for the event you want.");
+      } catch (err) {
+        toast(err.message || "Could not remove the plan.", true);
+      }
+      return;
+    }
+    const okRemove = typeof confirmApp === "function"
+      ? await confirmApp({
+        title: tt("events.remove"),
+        message: tt("events.removeConfirm", { name: ev.name }) || `Remove “${ev.name}” from your agenda?`,
+        confirmLabel: tt("plan.removeDeleteEvent") || "Yes",
+        cancelLabel: tt("plan.removeKeepEvent") || "No",
+        danger: true,
+      })
+      : confirm(`Remove “${ev.name}” from your agenda?`);
+    if (!okRemove) return;
     const fromDialog = !!btn.closest("#day-dialog");
     const date = ev.date;
     const snapshot = { ...ev };
     try {
-      if (dropPlan) {
-        await window.removeCurrentPlan();
-        toast("Plan and goal race removed. Start a new plan for the event you want.");
-        return;
-      }
       await apiRequest("DELETE", `/api/events/${encodeURIComponent(ev.id)}`);
       await refreshEvents();
       toast(`Removed ${ev.name}.`);
@@ -7936,12 +9102,18 @@ document.addEventListener("submit", async (e) => {
     const dialogForm = logForm.classList.contains("log-form-dialog");
     const date = (dialogForm && logForm.date?.value) ? logForm.date.value : (logForm.dataset.date || logForm.date?.value);
     const sport = logForm.type.value;
-    const rawDist = logForm.distance.value;
-    const distance = sport === "swim" ? rawDist : String(parseDistInput(rawDist));
+    const newTypeName = logForm.newTypeName?.value || "";
+    const spec = resolveLogSpec(sport === "__new__" ? "other" : sport);
+    const rawDist = logForm.distance?.value;
+    const distance = !rawDist && rawDist !== 0
+      ? ""
+      : (spec.family === "swim" ? rawDist : String(parseDistInput(rawDist)));
     try {
       await apiRequest("POST", "/api/activities", {
         date,
         type: sport,
+        newTypeName: sport === "__new__" ? newTypeName : undefined,
+        family: sport === "__new__" ? "other" : spec.family,
         distance,
         duration: logForm.duration.value,
         hr: logForm.hr.value,
@@ -7993,11 +9165,14 @@ document.addEventListener("submit", async (e) => {
       const saved = await apiRequest("PATCH", `/api/events/${encodeURIComponent(personalForm.dataset.id)}`, payload);
       const date = saved?.date;
       if (eventFollowUpId === personalForm.dataset.id) eventFollowUpId = null;
+      pendingCatalogEffortId = null;
       eventPersonalDraft = null;
       eventEditingId = null;
+      closeEffortDialog();
       await refreshEvents();
       if (date && document.getElementById("day-dialog")?.open) openDay(date);
       toast("Saved for you.");
+      render(true);
     } catch (err) {
       if (errorEl) errorEl.textContent = err.message;
       else toast(err.message, true);
@@ -8106,13 +9281,17 @@ document.addEventListener("submit", async (e) => {
     hideSimilarEventPrompt(form);
     eventFormDraft = null;
     eventEditingId = null;
-    eventFollowUpId = saved?.id || editId || null;
+    closeEventEditDialog();
     await refreshEvents();
-    document.querySelector(".event-personal.is-followup")?.scrollIntoView({ block: "nearest" });
     if (saved?.event_note_skipped) toast("Event saved. The public event note needs a database update before it can be stored.", true);
-    else toast(editId ? "Event updated." : "Event saved.");
-    if (isNew && saved && hasPlan()) {
-      autoNotifyCoachOfEventChange(saved).catch(() => {});
+    else if (editId) toast("Event updated.");
+    else if (isNew && hasPlan()) toast(tt("events.addedSupporting", { name: saved?.name || data.name || "Event" }));
+    else toast("Event saved.");
+    if (isNew && saved) {
+      await openEffortDialog(saved, { pendingDeleteOnCancel: true });
+      if (hasPlan()) autoNotifyCoachOfEventChange(saved).catch(() => {});
+    } else {
+      render(true);
     }
   } catch (err) {
     setEventFormError(err.message || "Could not save that event.");
@@ -8401,6 +9580,7 @@ function showAppLoading() {
 }
 
 window.bootApp = function bootApp() {
+  if (typeof window.restorePlanDayAccessors === "function") window.restorePlanDayAccessors();
   if (currentRoute() === "setup") {
     // Returning users with a plan must not get stuck on leftover /setup.
     if (hasPlan()) {
@@ -8415,13 +9595,7 @@ window.bootApp = function bootApp() {
       return Promise.resolve();
     }
   }
-  if (currentRoute() === "create-plan") {
-    const hasForm = document.querySelector(".setup-form[data-create-only='1']");
-    if (typeof window.renderCreatePlan === "function" && !hasForm) {
-      window.renderCreatePlan();
-    }
-    return Promise.resolve();
-  }
+  // /create-plan boots like Home, then render() opens the create dialog over it.
   document.body.classList.remove("onboarding");
   if (APP_READY) {
     if (hasPlan() && typeof window.syncPlanDates === "function") window.syncPlanDates();
@@ -8443,6 +9617,9 @@ window.bootApp = function bootApp() {
   showAppLoading();
   APP_BOOTING = (async () => {
     if (hasPlan() && typeof window.syncPlanDates === "function") window.syncPlanDates();
+    if (typeof window.loadActivityTypes === "function") {
+      try { await window.loadActivityTypes(sb); } catch { /* seed fallback */ }
+    }
     const [acts, events, feedback, busy, changes, gear, messages] = await Promise.all([
       loadActivities(),
       loadEvents(),
@@ -8453,6 +9630,7 @@ window.bootApp = function bootApp() {
       hasPlan() ? loadCoachMessages() : Promise.resolve([]),
     ]);
     if (gen !== APP_BOOT_GEN || window.CURRENT_USER_ID !== bootUserId) return;
+    if (typeof syncYearSports === "function") syncYearSports(acts);
     ACTS = acts;
     EVENTS = events;
     FEEDBACK = feedback;
@@ -8478,23 +9656,27 @@ window.bootApp = function bootApp() {
     if (hasPlan()) await Promise.all([loadProgressReport(), loadWeekFeedbackStamp()]);
     if (gen !== APP_BOOT_GEN || window.CURRENT_USER_ID !== bootUserId) return;
     APP_READY = true;
-    if (hasPlan()) {
-      const adapted = await queueWeekAdaptations(today());
-      if (gen !== APP_BOOT_GEN || window.CURRENT_USER_ID !== bootUserId) return;
-      const queued = await queueStageReviews(today());
-      if (gen !== APP_BOOT_GEN || window.CURRENT_USER_ID !== bootUserId) return;
-      if (queued) await sendCoachRequest({ silent: true });
-      else await resumeCoachJob();
-      await resumeFeedbackJob();
-      if (adapted) render(true);
+    if (hasPlan() && !(typeof window.isViewingAsUser === "function" && window.isViewingAsUser())) {
+      // Coach extras must not block login — a throw here used to dump users back
+      // on the sign-in card with a PostgREST / stack-overflow error.
+      // Skip entirely while admin is in read-only view-as mode.
+      try {
+        const adapted = await queueWeekAdaptations(today());
+        if (gen !== APP_BOOT_GEN || window.CURRENT_USER_ID !== bootUserId) return;
+        const queued = await queueStageReviews(today());
+        if (gen !== APP_BOOT_GEN || window.CURRENT_USER_ID !== bootUserId) return;
+        if (queued) await sendCoachRequest({ silent: true });
+        else await resumeCoachJob();
+        await resumeFeedbackJob();
+        if (adapted) render(true);
+      } catch (err) {
+        console.warn("Boot coach extras failed", err);
+      }
     }
     if (gen !== APP_BOOT_GEN || window.CURRENT_USER_ID !== bootUserId) return;
     render(true);
     maybeToastShoeWear();
-    // After first paint: pull Garmin/Strava if they haven't synced today.
-    if (typeof maybeAutoSyncConnections === "function") {
-      maybeAutoSyncConnections().catch(() => {});
-    }
+    // Do not auto-sync Garmin/Strava on boot/refresh — only the Sync button / Connections actions.
   })().finally(() => {
     if (gen === APP_BOOT_GEN) APP_BOOTING = null;
   });
@@ -8505,6 +9687,11 @@ window.resetApp = function resetApp() {
   APP_BOOT_GEN += 1;
   APP_READY = false;
   APP_BOOTING = null;
+  window.VIEW_AS = null;
+  window.IS_ADMIN = false;
+  window.ADMIN_MFA_REQUIRED = false;
+  window.ADMIN_MFA_OK = true;
+  if (typeof window.paintViewAsBanner === "function") window.paintViewAsBanner();
   ACTS = [];
   EVENTS = [];
   FEEDBACK = { weeks: {}, activities: {} };
@@ -8542,16 +9729,23 @@ window.resetApp = function resetApp() {
   window.CURRENT_PROFILE = null;
   window.CURRENT_USER_EMAIL = "";
   document.body.classList.remove("onboarding");
-  // Drop leftover /setup so the next account doesn't inherit onboarding from this one.
+  // Leave every app route (incl. /profile) so sign-in isn't stuck under a deep link
+  // and a hard refresh cannot briefly paint the previous account's page.
+  // Prefer /home over bare "/" so re-login paints Home without a blank main.
   const pathBase = location.pathname.replace(/^\/+|\/+$/g, "").split("/")[0] || "";
-  if (pathBase === "setup" || pathBase === "create-plan") {
-    history.replaceState(null, "", "/" + location.search);
+  if (pathBase && pathBase !== "index.html" && pathBase !== "home") {
+    history.replaceState(null, "", "/home" + (location.search || ""));
+  } else if (!pathBase || pathBase === "index.html") {
+    history.replaceState(null, "", "/home" + (location.search || ""));
   }
   const app = document.getElementById("app");
   if (app) {
-    app.dataset.route = "";
-    app.dataset.sport = "";
+    delete app.dataset.route;
+    delete app.dataset.sport;
+    app.hidden = false;
+    app.removeAttribute("hidden");
   }
+  if (typeof syncCoachChatUi === "function") syncCoachChatUi();
 };
 
 let COACH_CHAT_RESIZE_T = null;

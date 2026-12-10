@@ -18,12 +18,17 @@
   --bike: #8e6bbf;
   --ebike: #3d9a8b;
   --walk: #9a9a9f;
+  --ski: #5b8fa8;
+  --strength: #c47a4a;
+  --water: #2a9d8f;
+  --other: #7a7a80;
   --rest: #c8c6bf;
   --radius: 14px;
+  color-scheme: light dark;
 }
 
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme="light"]) {
     --bg: #141416;
     --surface: #1d1d20;
     --text: #f2f2f2;
@@ -31,6 +36,20 @@
     --line: #2d2d31;
     --rest: #4a4a4f;
   }
+}
+
+:root[data-theme="dark"] {
+  --bg: #141416;
+  --surface: #1d1d20;
+  --text: #f2f2f2;
+  --muted: #9a9aa1;
+  --line: #2d2d31;
+  --rest: #4a4a4f;
+  color-scheme: dark;
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
 }
 
 * { box-sizing: border-box; }
@@ -229,6 +248,15 @@ button.countdown:focus-visible { outline: 2px solid var(--accent); outline-offse
   border: 1px solid var(--line);
   border-radius: 12px;
   background: var(--bg);
+}
+.setup-goal-toggle {
+  grid-template-columns: 1fr 1fr 1fr;
+  margin: 0 0 8px;
+}
+.sport-select-label {
+  display: grid;
+  gap: 6px;
+  margin: 0;
 }
 .home-zone-btn {
   appearance: none;
@@ -492,11 +520,23 @@ button.countdown:focus-visible { outline: 2px solid var(--accent); outline-offse
 .chip.k-long { background: var(--long); }
 .chip.k-event, .chip.k-race { background: var(--event); }
 .chip.k-swim { background: var(--swim); }
-.chip.k-walkswim { background: linear-gradient(90deg, var(--walk), var(--swim)); }
+.chip.k-walkswim { background: linear-gradient(90deg, #5a7fa0, var(--swim)); color: #fff; }
+.chip.k-walkrun {
+  background: linear-gradient(90deg, #5c6570, var(--run));
+  color: #fff;
+  text-shadow: 0 1px 0 rgba(0, 0, 0, 0.28);
+}
 .chip.k-bike { background: var(--bike); }
 .chip.k-ebike { background: var(--ebike); }
 .chip.k-brick { background: linear-gradient(90deg, var(--bike), var(--run)); }
-.chip.k-walk { background: var(--walk); }
+.chip.k-walk {
+  background: #5c6570;
+  color: #fff;
+}
+.chip.k-ski { background: var(--ski); }
+.chip.k-strength { background: var(--strength); }
+.chip.k-water { background: var(--water); }
+.chip.k-other { background: var(--other); }
 .chip.k-rest, .chip.k-travel { background: var(--rest); color: var(--text); }
 
 .status { font-size: 13px; font-weight: 700; width: 20px; height: 20px; border-radius: 50%; display: inline-grid; place-items: center; }
@@ -510,8 +550,14 @@ button.countdown:focus-visible { outline: 2px solid var(--accent); outline-offse
 .actual.k-swim { border-color: var(--swim); }
 .actual.k-bike { border-color: var(--bike); }
 .actual.k-ebike { border-color: var(--ebike); }
+.actual.k-walk { border-color: var(--walk); }
+.actual.k-ski { border-color: var(--ski); }
+.actual.k-strength { border-color: var(--strength); }
+.actual.k-water { border-color: var(--water); }
+.actual.k-other { border-color: var(--other); }
 .actual.is-matched { color: var(--text); border-left-width: 3px; }
 .actual.is-unmatched { opacity: 0.78; }
+.actual.is-recovery { opacity: 0.72; }
 .match-tag {
   font-size: 10px; font-weight: 700; letter-spacing: 0.02em; text-transform: uppercase;
   padding: 2px 6px; border-radius: 0; line-height: 1.4; white-space: nowrap;
@@ -531,6 +577,11 @@ button.countdown:focus-visible { outline: 2px solid var(--accent); outline-offse
 .match-tag.unmatched {
   background: color-mix(in srgb, var(--line) 80%, transparent); color: var(--muted);
 }
+.match-tag.recovery {
+  background: color-mix(in srgb, var(--walk, #6b8f71) 16%, transparent);
+  color: color-mix(in srgb, var(--walk, #6b8f71) 85%, var(--text));
+  border: 1px solid color-mix(in srgb, var(--walk, #6b8f71) 35%, transparent);
+}
 .match-summary {
   margin: 8px 0 0; font-size: 13px; color: var(--muted);
   display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
@@ -547,6 +598,7 @@ button.countdown:focus-visible { outline: 2px solid var(--accent); outline-offse
   border-left-color: color-mix(in srgb, var(--muted) 70%, var(--run));
 }
 .activity.is-unmatched { opacity: 0.88; }
+.activity.is-recovery { opacity: 0.82; }
 .activity-head h3 { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .event-note { font-size: 13px; color: var(--event); margin-top: 3px; }
 .event-note-row {
@@ -1048,11 +1100,17 @@ button.cal-cell:focus-visible {
   background: color-mix(in srgb, var(--build) 22%, transparent);
   color: var(--text);
 }
+.catalog-add-hint {
+  margin: 6px 0 0;
+}
 .catalog-pills {
   display: flex; flex-wrap: wrap; gap: 6px;
   margin-top: 8px;
 }
 .catalog-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
   border: 1px solid var(--line);
   background: var(--surface);
   color: var(--text);
@@ -1063,9 +1121,84 @@ button.cal-cell:focus-visible {
   font-weight: 600;
   cursor: pointer;
 }
+button.catalog-pill { cursor: pointer; }
+.catalog-pill-dist {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--text);
+  border-radius: 999px;
+  padding: 5px 10px;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.catalog-pill-dist.is-added {
+  border-color: color-mix(in srgb, var(--base) 45%, var(--line));
+  background: color-mix(in srgb, var(--base) 12%, var(--surface));
+  color: var(--base);
+}
+.catalog-pill-cta {
+  border-color: var(--accent);
+}
+.catalog-pill-add {
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}
+/* Effort / edit sheets — same chrome as day-dialog, not confirm-dialog. */
+#effort-dialog.app-sheet-dialog,
+#event-edit-dialog.app-sheet-dialog {
+  width: min(560px, calc(100vw - 32px));
+  max-height: calc(100vh - 48px);
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.25);
+}
+#event-edit-dialog.app-sheet-dialog {
+  width: min(640px, calc(100vw - 32px));
+}
+#effort-dialog.app-sheet-dialog::backdrop,
+#event-edit-dialog.app-sheet-dialog::backdrop {
+  background: rgba(20, 20, 22, 0.45);
+  backdrop-filter: blur(2px);
+}
+#effort-dialog .event-personal,
+#event-edit-dialog .event-form {
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  border-radius: 0;
+}
+#effort-dialog .personal-lead {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--muted);
+}
+#effort-dialog .plan-offer {
+  padding: 12px 0 0;
+  border-top: 1px solid var(--line);
+}
+#event-edit-dialog .event-form {
+  display: grid;
+  grid-template-columns: 160px 1fr;
+  gap: 10px;
+}
 .catalog-pill:hover {
   border-color: var(--accent);
   color: var(--accent);
+}
+.catalog-pill:hover .catalog-pill-add {
+  background: var(--accent);
+  color: #fff;
 }
 .catalog-pill.is-added,
 .catalog-pill:disabled {
@@ -1414,16 +1547,32 @@ button.button { border: none; cursor: pointer; font: inherit; font-weight: 600; 
 
 #day-dialog,
 #log-dialog,
-#watch-dialog {
+#watch-dialog,
+#confirm-dialog {
   width: min(760px, calc(100vw - 32px)); max-height: calc(100vh - 48px);
   padding: 0; border: 1px solid var(--line); border-radius: 18px;
   background: var(--surface); color: var(--text); box-shadow: 0 24px 60px rgba(0, 0, 0, 0.25);
 }
 #log-dialog { width: min(520px, calc(100vw - 32px)); }
 #watch-dialog { width: min(360px, calc(100vw - 32px)); }
+#confirm-dialog { width: min(420px, calc(100vw - 32px)); }
 #day-dialog::backdrop,
 #log-dialog::backdrop,
-#watch-dialog::backdrop { background: rgba(20, 20, 22, 0.45); backdrop-filter: blur(2px); }
+#watch-dialog::backdrop,
+#confirm-dialog::backdrop { background: rgba(20, 20, 22, 0.45); backdrop-filter: blur(2px); }
+.confirm-dialog-body { display: grid; gap: 12px; }
+.confirm-dialog-message {
+  margin: 0;
+  color: var(--text);
+  line-height: 1.45;
+  white-space: pre-wrap;
+}
+.confirm-dialog-actions { justify-content: flex-end; margin-top: 4px; }
+.confirm-dialog-actions .button.danger {
+  background: var(--peak, #c44);
+  border-color: transparent;
+  color: #fff;
+}
 .watch-dialog-choices {
   display: grid;
   gap: 10px;
@@ -2396,11 +2545,14 @@ button.button { border: none; cursor: pointer; font: inherit; font-weight: 600; 
 .account-menu.active .user-chip,
 .nav-more.open .nav-more-btn,
 .nav-more.active .nav-more-btn {
-  background: var(--text); color: var(--bg);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--text);
 }
 .account-menu.open .user-avatar,
 .account-menu.active .user-avatar {
-  background: var(--bg); color: var(--text);
+  /* Keep the accent avatar — don't invert to near-white in light mode. */
+  background: var(--accent);
+  color: #fff;
 }
 .account-menu-panel,
 .nav-more-panel {
@@ -2418,6 +2570,12 @@ button.button { border: none; cursor: pointer; font: inherit; font-weight: 600; 
 .account-menu-action {
   display: block; padding: 9px 12px; border-radius: 8px;
   text-decoration: none; color: var(--text); font-weight: 600; font-size: 14px;
+}
+/* display:block on menu links must not resurrect Admin for non-admins.
+   Only Admin uses data-admin-only — do not hide Settings/Connections via a blanket a[hidden]. */
+.account-menu-panel a[data-admin-only][hidden],
+[data-admin-only][hidden] {
+  display: none !important;
 }
 .account-menu-action {
   width: 100%;
@@ -2992,6 +3150,10 @@ a.year-stat:focus-visible { outline: 2px solid var(--text); outline-offset: 2px;
 .year-stat.k-bike { border-left-color: var(--bike); }
 .year-stat.k-ebike { border-left-color: var(--ebike); }
 .year-stat.k-walk { border-left-color: var(--walk); }
+.year-stat.k-ski { border-left-color: var(--ski); }
+.year-stat.k-strength { border-left-color: var(--strength); }
+.year-stat.k-water { border-left-color: var(--water); }
+.year-stat.k-other { border-left-color: var(--other); }
 .year-stat.active.k-run { box-shadow: 0 0 0 2px var(--run); }
 .year-stat.active.k-swim { box-shadow: 0 0 0 2px var(--swim); }
 .year-stat.active.k-bike { box-shadow: 0 0 0 2px var(--bike); }
@@ -3032,10 +3194,18 @@ details.act-month > summary.act-month-head .muted { margin-left: auto; }
 .week-vol-chart .b-bike { fill: var(--bike); }
 .week-vol-chart .b-ebike { fill: var(--ebike); }
 .week-vol-chart .b-walk { fill: var(--walk); }
+.week-vol-chart .b-ski { fill: var(--ski); }
+.week-vol-chart .b-strength { fill: var(--strength); }
+.week-vol-chart .b-water { fill: var(--water); }
+.week-vol-chart .b-other { fill: var(--other); }
 .week-vol-chart .wkbar.cur .b-run,
 .week-vol-chart .wkbar.cur .b-swim,
 .week-vol-chart .wkbar.cur .b-bike,
-.week-vol-chart .wkbar.cur .b-walk { filter: brightness(1.08); }
+.week-vol-chart .wkbar.cur .b-walk,
+.week-vol-chart .wkbar.cur .b-ski,
+.week-vol-chart .wkbar.cur .b-strength,
+.week-vol-chart .wkbar.cur .b-water,
+.week-vol-chart .wkbar.cur .b-other { filter: brightness(1.08); }
 .week-vol-chart .wkbar.cur text { fill: var(--text); font-weight: 700; }
 .week-vol-chart .wkbar.future { opacity: 0.28; }
 .week-vol-legend { flex-wrap: wrap; margin-top: 10px; }
@@ -3044,6 +3214,10 @@ details.act-month > summary.act-month-head .muted { margin-left: auto; }
 .lg-bike { background: var(--bike); }
 .lg-ebike { background: var(--ebike); }
 .lg-walk { background: var(--walk); }
+.lg-ski { background: var(--ski); }
+.lg-strength { background: var(--strength); }
+.lg-water { background: var(--water); }
+.lg-other { background: var(--other); }
 .act-month-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; margin-bottom: 4px; }
 .act-month-head h2 { font-size: 15px; margin: 0; }
 .year-month { margin-top: 18px; }
@@ -3058,6 +3232,10 @@ details.act-month > summary.act-month-head .muted { margin-left: auto; }
 .month-chart.k-bike .mbar { fill: var(--bike); }
 .month-chart.k-ebike .mbar { fill: var(--ebike); }
 .month-chart.k-walk .mbar { fill: var(--walk); }
+.month-chart.k-ski .mbar { fill: var(--ski); }
+.month-chart.k-strength .mbar { fill: var(--strength); }
+.month-chart.k-water .mbar { fill: var(--water); }
+.month-chart.k-other .mbar { fill: var(--other); }
 .month-chart .mbar-wrap.cur .mbar { filter: brightness(1.08); }
 .month-chart .mbar-wrap.cur text { fill: var(--text); font-weight: 700; }
 .month-chart .mbar-wrap.future { opacity: 0.28; }
@@ -3174,6 +3352,44 @@ body.onboarding .coach-chat-nav,
 body.onboarding .sync-btn,
 body.onboarding .nav-sep { display: none; }
 .setup-card { width: min(560px, 100%); }
+/* Returning-user create-plan: modal over Home so Cancel is instant. */
+#create-plan-dialog.create-plan-dialog {
+  width: min(640px, calc(100vw - 24px));
+  max-height: calc(100dvh - 24px);
+  margin: auto;
+  padding: 0;
+  border: none;
+  border-radius: 20px;
+  background: transparent;
+  color: var(--text);
+  color-scheme: light dark;
+  overflow: auto;
+}
+#create-plan-dialog.create-plan-dialog::backdrop {
+  background: rgba(20, 20, 22, 0.45);
+  backdrop-filter: blur(2px);
+}
+#create-plan-dialog .setup-card-dialog {
+  width: 100%;
+  margin: 0;
+  color: var(--text);
+  background: var(--surface);
+  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.18);
+}
+#create-plan-dialog .auth-card h1,
+#create-plan-dialog .setup-creating-label,
+#create-plan-dialog .picked-name {
+  color: var(--text);
+}
+#create-plan-dialog .setup-form legend {
+  color: var(--muted);
+}
+.setup-creating-label {
+  color: var(--text);
+}
+.auth-card h1 {
+  color: var(--text);
+}
 .setup-step-label {
   margin: 0 0 8px;
   font-size: 12px;
@@ -3374,7 +3590,9 @@ body.onboarding .nav-sep { display: none; }
 }
 .choice-btn.active .rec,
 .choice-btn.is-on .rec {
-  color: color-mix(in srgb, var(--bg) 82%, var(--accent));
+  /* Active buttons invert to dark fill — keep badge readable (not near-white). */
+  color: color-mix(in srgb, var(--bg) 55%, var(--accent));
+  opacity: 0.95;
 }
 .setup-form .run-days-field .choice-btn {
   min-width: 4.75rem;
@@ -3397,6 +3615,17 @@ body.onboarding .nav-sep { display: none; }
 .event-entry { display: grid; gap: 10px; }
 .extra-discipline { display: grid; gap: 6px; margin-top: 10px; }
 .extra-discipline .muted { margin: 0; }
+.extra-discipline-select-label { display: block; margin: 0; }
+.extra-discipline-select {
+  width: 100%;
+  max-width: 280px;
+  font: inherit;
+  padding: 8px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  color: inherit;
+}
 .week-picker th { position: relative; }
 .week-picker .row-end { width: 36px; padding-left: 6px; }
 .row-remove {
@@ -3463,15 +3692,22 @@ body.onboarding .nav-sep { display: none; }
   align-items: flex-start;
   gap: 10px;
   margin-top: 14px;
+  margin-bottom: 8px;
+  padding: 12px 10px;
+  border-radius: 10px;
   font-size: 13px !important;
   color: var(--text) !important;
   line-height: 1.45;
+  cursor: pointer;
 }
 .own-risk-field input[type=checkbox] {
   margin-top: 3px;
-  width: 16px;
-  height: 16px;
+  width: 18px;
+  height: 18px;
   flex-shrink: 0;
+}
+.setup-form .setup-actions {
+  margin-top: 6px;
 }
 .setup-connect {
   margin: 0 0 18px;
@@ -4632,9 +4868,11 @@ body.recap-open {
 .recap-sport-row .k-bike { background: var(--bike); }
 .recap-sport-row .k-swim { background: var(--swim); }
 .recap-sport-row .k-walk { background: var(--walk); }
-.recap-sport-row .k-ski { background: #6b8cae; }
+.recap-sport-row .k-ski { background: var(--ski); }
 .recap-sport-row .k-ebike { background: var(--ebike); }
-.recap-sport-row .k-other { background: color-mix(in srgb, #fff 35%, #6e6e73); }
+.recap-sport-row .k-strength { background: var(--strength); }
+.recap-sport-row .k-water { background: var(--water); }
+.recap-sport-row .k-other { background: var(--other); }
 
 .recap-month-events {
   margin-top: 28px;
@@ -5269,4 +5507,33 @@ body.recap-open {
 }
 .admin-sync-actions .button {
   white-space: nowrap;
+}
+
+/* Admin read-only view-as banner */
+.view-as-banner {
+  position: sticky;
+  top: 0;
+  z-index: 40;
+  padding: 10px 16px;
+  background: color-mix(in srgb, var(--peak) 14%, var(--surface));
+  border-bottom: 1px solid color-mix(in srgb, var(--peak) 35%, var(--line));
+  color: var(--text);
+}
+.view-as-banner-inner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  max-width: 1100px;
+  margin: 0 auto;
+}
+.view-as-banner strong { font-weight: 700; }
+body.view-as-readonly .view-as-banner .button {
+  flex: 0 0 auto;
+}
+/* Soften write-looking controls while viewing as — hard blocks remain in JS. */
+body.view-as-readonly [data-action="nav-sync"],
+body.view-as-readonly .logout-btn {
+  opacity: 0.55;
 }

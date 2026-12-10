@@ -57,6 +57,13 @@ async function saveStrengthMode(mode) {
   try { localStorage.setItem(strengthModeStorageKey(), next); } catch { /* ignore */ }
   const form = typeof document !== "undefined" ? document.querySelector(".setup-form") : null;
   if (form) form.dataset.strengthMode = next;
+  // Gear page reads strengthAccessLevel() from profile + localStorage — keep both in sync.
+  try {
+    const route = typeof window.currentRoute === "function"
+      ? window.currentRoute()
+      : (location.pathname.replace(/^\/+|\/+$/g, "").split("/")[0] || "");
+    if (route === "gear" && typeof window.render === "function") window.render(true);
+  } catch { /* ignore */ }
   return next;
 }
 
