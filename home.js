@@ -1,4 +1,17 @@
 // Home week cards and day detail rendering (extracted from app.js).
+function isQuietExtraActivity(a) {
+  if (typeof activityIsQuietExtra === "function") return activityIsQuietExtra(a);
+  if (typeof activityIsCommute === "function") return activityIsCommute(a);
+  return a?.cat === "walk" || a?.cat === "ebike";
+}
+
+function unmatchedActivityTagHtml(a) {
+  if (isQuietExtraActivity(a)) {
+    return `<span class="match-tag recovery" title="${esc(tt("day.recoveryHint"))}">${esc(tt("day.recoveryTag"))}</span>`;
+  }
+  return `<span class="match-tag unmatched" title="${esc(tt("day.unmatchedHint"))}">${esc(tt("day.unmatched"))}</span>`;
+}
+
 function dayActivityMatchLine(a, dayMatch, planKind, opts = {}) {
   const claim = typeof activityPlanClaim === "function" ? activityPlanClaim(a) : null;
   const info = dayMatch?.byDatetime?.[a.datetime] || (claim?.planDate && opts.planDate && claim.planDate === opts.planDate ? claim.match : null);
@@ -28,17 +41,10 @@ function dayActivityMatchLine(a, dayMatch, planKind, opts = {}) {
         ${activityLine(a)} <span class="muted small-text">${esc(tt("day.matchedOtherDay", { day: forDay }))}</span>
       </div>`;
   }
-  // Commute walks / e-bikes stay quiet. Intentional ones show as Extra.
-  const commute = typeof activityIsCommute === "function" && activityIsCommute(a);
-  if (commute && a.cat === "walk" && !plannedSportCats(planKind).includes("walk")) {
-    return `<div class="actual k-${a.cat}">${activityLine(a)}</div>`;
-  }
-  if (commute && a.cat === "ebike" && !plannedSportCats(planKind).includes("ebike")) {
-    return `<div class="actual k-${a.cat}">${activityLine(a)}</div>`;
-  }
+  // Low-effort / commute → Recovery. Intentional unmatched work → Extra.
   return `
-    <div class="actual k-${a.cat} is-unmatched">
-      <span class="match-tag unmatched" title="${esc(tt("day.unmatchedHint"))}">${esc(tt("day.unmatched"))}</span>
+    <div class="actual k-${a.cat} ${isQuietExtraActivity(a) ? "is-recovery" : "is-unmatched"}">
+      ${unmatchedActivityTagHtml(a)}
       ${activityLine(a)}
     </div>`;
 }
@@ -159,9 +165,7 @@ function plannedSessionBar(plan, dayMatch, ds, { open = false, includeBusy = tru
     ? planLabelWithEstimate(plan.kind, plan.label, plan.km)
     : plan.label;
   const guides = evs.length ? [] : guidesFor(plan.kind, plan.label, plan.km);
-  const quietExtra = (a) => typeof activityIsCommute === "function"
-    ? activityIsCommute(a)
-    : (a.cat === "walk" || a.cat === "ebike");
+  const quietExtra = isQuietExtraActivity;
   let matchChip = "";
   if (dayMatch?.trainable && dayMatch.done) {
     const conf = dayMatch.match?.confidence || "low";
@@ -241,12 +245,8 @@ function renderDayDetail(ds) {
       matchChip = `<span class="match-tag matched conf-${conf}" title="${esc([matchConfidenceLabel(conf), ...extras].filter(Boolean).join(" · "))}">${esc(tt("day.matched"))}</span>`;
     } else if (claim && claim.planDate !== ds) {
       matchChip = `<span class="match-tag matched" title="${esc(tt("day.matched"))}">${esc(tt("day.matched"))}</span>`;
-    } else if (
-      dayMatch.trainable
-      && (a.cat !== "walk" || plannedSportCats(plan?.kind).includes("walk"))
-      && (a.cat !== "ebike" || plannedSportCats(plan?.kind).includes("ebike"))
-    ) {
-      matchChip = `<span class="match-tag unmatched" title="${esc(tt("day.unmatchedHint"))}">${esc(tt("day.unmatched"))}</span>`;
+    } else if (dayMatch.trainable) {
+      matchChip = unmatchedActivityTagHtml(a);
     }
     return `
       <div class="activity-head">
@@ -265,8 +265,9 @@ function renderDayDetail(ds) {
     const matchInfo = dayMatch.byDatetime[a.datetime] || null;
     const feedbackPlan = matchInfo ? plan : (claim?.plan || null);
     const unmatched = !matchInfo && !claim && dayMatch.trainable;
+    const quiet = unmatched && isQuietExtraActivity(a);
     return `
-      <section class="activity k-${a.cat} ${matchInfo || (claim && claim.planDate === ds) ? `is-matched conf-${(matchInfo || claim.match)?.confidence || "low"}` : unmatched ? "is-unmatched" : ""}">
+      <section class="activity k-${a.cat} ${matchInfo || (claim && claim.planDate === ds) ? `is-matched conf-${(matchInfo || claim.match)?.confidence || "low"}` : quiet ? "is-recovery" : unmatched ? "is-unmatched" : ""}">
         ${activityMeta(a, a.title || activityLine(a), matchInfo, claim)}
         ${typeof activityHighlightStats === "function" ? activityHighlightStats(a) : ""}
         ${typeof activityPaceGraph === "function" ? activityPaceGraph(a) : ""}
@@ -307,9 +308,7 @@ function renderDayDetail(ds) {
   // Agenda event cards already include today’s disciplines + game plan — skip duplicate guides.
   const guides = evs.length ? [] : (plan ? guidesFor(plan.kind, plan.label, plan.km) : []);
   const showGuidesOpen = !dayActs.length;
-  const quietExtra = (a) => typeof activityIsCommute === "function"
-    ? activityIsCommute(a)
-    : (a.cat === "walk" || a.cat === "ebike");
+  const quietExtra = isQuietExtraActivity;
   const flexBits = typeof matchSummaryExtras === "function" && dayMatch.done ? matchSummaryExtras(dayMatch) : [];
   const matchSummary = !fromActivities && dayMatch.trainable && dayMatch.done
     ? `<p class="match-summary conf-${dayMatch.match?.confidence || "low"}"><span class="match-tag matched">${esc(tt("day.matched"))}</span> ${esc([matchConfidenceLabel(dayMatch.match?.confidence), ...flexBits].filter(Boolean).join(" · "))}${dayMatch.unmatched.some((a) => !quietExtra(a)) ? ` · ${esc(tt("day.extraLogged"))}` : ""}</p>`

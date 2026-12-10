@@ -40,15 +40,31 @@ Hard-refresh before each retest. Accounts (passwords only in gitignored `secrets
   - **Expected:** Strip = Busy only (no Bike chip). Monday rides not matched to Sunday. Day detail can still show what was planned.
 
 ### V5-03 — Walks not all shown as Extra / commute vs non-commute
-- **Status:** fixed — needs retest (`strava-sync` + `strava-webhook` deployed 2026-12-10 16:50 Europe/Brussels)
+- **Status:** fixed — needs retest (recovery tagging 2026-12-10 evening Europe/Brussels)
 - **Reported:** 2026-12-10 (Europe/Brussels)
-- **Notes:** Yes — re-sync Strava for that user to stamp `raw.commute` on older rows (new activities get it via webhook). Title heuristic already quiets `Ochtendwandeling` / `Ochtendrit` without re-sync. Apple Watch/HealthKit has **no separate e-bike workout type** (still `cycling`; Watch may adjust calories). Garmin/Training Pal keep `bike` vs `ebike`. Low-effort “recovery” tags are not a user control yet — possible follow-up (HR / Strava workout_type / manual tag).
-- **Retest (client heuristic, no deploy):**
-  1. Hard-refresh; open days with `Ochtendwandeling` / `Ochtendrit` vs e.g. `Naar de kerstmarkt…`.
-  - **Expected:** Routine ochtend/middag titles stay quiet; non-commute walks show **Extra**.
+- **Notes:** Strava `commute` flag preferred; title heuristic when missing (`Ochtendwandeling` / `Ochtendrit`). Apple Watch has **no e-bike type** (always cycling) — distinguish sport vs e-bike via **effort (HR)** + short weekday duration, optional gear assignment, or mark commute in Strava. Unmatched **low-effort** sessions now show **Recovery** (not Extra) and do not count as bonus training; they also won’t claim quality/long/race/brick (or short bike plan days).
+- **Retest (client, no deploy):**
+  1. Hard-refresh `http://localhost:8003`; view-as Mario; open weekday mornings with `Ochtendrit` / walks vs a higher-HR intentional session.
+  - **Expected:** Low-effort / commute-like → **Recovery** tag; intentional unmatched work → **Extra**; planned matches still **Matched**.
 - **Retest (after Strava re-sync):**
-  1. Re-sync the athlete; confirm new/updated activities have `raw.commute` true/false.
-  - **Expected:** Strava’s commute flag drives quiet vs Extra (heuristic only when flag missing).
+  1. Re-sync the athlete; confirm `raw.commute` true/false where Strava has it.
+  - **Expected:** Flag wins over title heuristic when present.
+
+### V5-06 — Refresh triggers device sync
+- **Status:** fixed — needs retest
+- **Reported:** 2026-12-10 (Europe/Brussels)
+- **Notes:** Boot used to call `maybeAutoSyncConnections()` after first paint (Garmin/Strava if not synced today). Removed — refresh/boot only reloads app data. Sync stays on the Sync button / Connections actions. Pull-to-refresh was already data-only.
+- **Retest:**
+  1. Hard-refresh Home while Garmin/Strava connected and last sync was earlier today or yesterday.
+  - **Expected:** No automatic device sync / sync toast; Connections “last sync” time unchanged until you tap Sync.
+
+### V5-07 — “1” badge on Full plan
+- **Status:** explained — not a plan-day bug
+- **Reported:** 2026-12-10 (Europe/Brussels)
+- **Notes:** Full plan nav badge = count of **pending coach changes** (non-event). Mario has one pending: `Busy on 2026-12-06`. Send to coach or dismiss to clear the **1**. (Coach-chat badge separately shows `1` when there is unread chat.)
+- **Retest:**
+  1. View-as Mario → Full plan badge.
+  - **Expected:** Badge **1** while that busy change is pending; gone after coach applies/dismisses it.
 
 ### V5-04 — Garmin sync stuck on HTML 504 error (Pauline)
 - **Status:** fixed — needs retest (`garmin-sync` deployed 2026-12-10 16:50 Europe/Brussels)

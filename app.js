@@ -173,20 +173,78 @@ function activityIsCommute(act) {
 }
 window.activityIsCommute = activityIsCommute;
 
+function activityAvgHr(act) {
+  const fromAct = Number(act?.hr);
+  if (Number.isFinite(fromAct) && fromAct >= 60) return fromAct;
+  const raw = Number(act?.raw?.["Avg HR"]);
+  if (Number.isFinite(raw) && raw >= 60) return raw;
+  return null;
+}
+
+function activityMaxHrHint(act) {
+  const raw = Number(act?.raw?.["Max HR"]);
+  if (Number.isFinite(raw) && raw >= 100) return raw;
+  if (typeof trainingMetrics === "function") {
+    const max = Number(trainingMetrics()?.max_hr);
+    if (max >= 150) return max;
+  }
+  return null;
+}
+
+/** 0–1 aerobic load guess from HR (+ zones when present). Null when HR is unusable. */
+function activityEffortFrac(act) {
+  const hr = activityAvgHr(act);
+  if (!(hr >= 90)) return null;
+  const maxHint = activityMaxHrHint(act) || hr + 40;
+  if (typeof effortFraction === "function") return effortFraction(hr, maxHint, act);
+  if (maxHint > hr) return Math.max(0.55, Math.min(0.98, hr / maxHint));
+  return null;
+}
+
+/**
+ * Low-effort = easy aerobic load (≈ Z1–low Z2), or short transport-like duration when HR is missing.
+ * Used to tag unmatched sessions as Recovery instead of Extra.
+ */
+function activityIsLowEffort(act) {
+  if (!act) return false;
+  const frac = activityEffortFrac(act);
+  if (frac != null) return frac <= 0.74;
+  const sec = durationSec(act.time);
+  if (!(sec > 0)) return false;
+  if (act.cat === "walk" || act.cat === "ebike") return sec <= 55 * 60;
+  if (act.cat === "bike") return sec <= 40 * 60;
+  if (act.cat === "run") return sec <= 35 * 60;
+  return false;
+}
+window.activityIsLowEffort = activityIsLowEffort;
+
+/** Quiet extras: commute or low-effort — not intentional bonus training. */
+function activityIsQuietExtra(act) {
+  return activityIsCommute(act) || activityIsLowEffort(act);
+}
+window.activityIsQuietExtra = activityIsQuietExtra;
+
 function scoreActivityAgainstPlan(act, plan) {
   if (!act || !plan) return null;
   const wanted = plannedSportCats(plan.kind);
   if (!wanted.length || !wanted.includes(act.cat)) return null;
   // Commutes / easy transport should not satisfy a planned training session.
-  // (No separate "effort" field on activities today — Strava commute + workout_type are the signals.)
   const commute = activityIsCommute(act);
+  const lowEffort = activityIsLowEffort(act);
   if (commute && plan.kind !== "walk" && plan.kind !== "ebike") return null;
+  // Low-effort sessions shouldn't claim quality / long / race / brick.
+  if (lowEffort && MATCH_SPACING_HARD_KINDS.has(plan.kind)) return null;
+  // Short easy bike rides also shouldn't fill a planned bike training day.
+  if (lowEffort && plan.kind === "bike" && durationSec(act.time) > 0 && durationSec(act.time) < 50 * 60) {
+    return null;
+  }
   const planned = parsePlannedDistance(plan);
   const dist = matchDistanceScore(planned, act);
   const time = matchTimeBonus(plan, act);
   let score = Math.min(100, MATCH_SPORT_SCORE + dist.points + time);
   // Walk/ebike plan days may still accept a commute, but never as a high-confidence hit.
   if (commute) score = Math.min(score, 50);
+  else if (lowEffort) score = Math.min(score, 58);
   // Quality / long / race / brick need a real distance signal — sport-only is too weak.
   if (MATCH_SPACING_HARD_KINDS.has(plan.kind) && !(planned?.value > 0 && dist.points >= 12)) {
     return null;
@@ -9500,10 +9558,7 @@ window.bootApp = function bootApp() {
     if (gen !== APP_BOOT_GEN || window.CURRENT_USER_ID !== bootUserId) return;
     render(true);
     maybeToastShoeWear();
-    // After first paint: pull Garmin/Strava if they haven't synced today.
-    if (typeof maybeAutoSyncConnections === "function") {
-      maybeAutoSyncConnections().catch(() => {});
-    }
+    // Do not auto-sync Garmin/Strava on boot/refresh — only the Sync button / Connections actions.
   })().finally(() => {
     if (gen === APP_BOOT_GEN) APP_BOOTING = null;
   });
