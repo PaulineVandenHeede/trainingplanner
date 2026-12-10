@@ -189,17 +189,24 @@ async function returnAfterStrava(returnTo) {
 function queueStravaPostConnectSync(returnTo) {
   if (window._stravaPostConnectSync) return window._stravaPostConnectSync;
   window._stravaPostConnectSync = (async () => {
+    const fromSetup = returnTo === "/setup";
     try {
-      if (returnTo === "/setup" && typeof window.setSetupConnectSyncing === "function") {
+      if (fromSetup && typeof window.setSetupConnectSyncing === "function") {
         window.setSetupConnectSyncing({ strava: true });
       }
-      const message = await performStravaSync();
-      toast(message || "Strava connected and synced.");
+      if (fromSetup) {
+        // Setup: last 4 weeks first so weekly volume can fill; deep history continues after.
+        const message = await performStravaSetupSync();
+        toast(message || "Strava connected — recent weeks synced.");
+      } else {
+        const message = await performStravaSync();
+        toast(message || "Strava connected and synced.");
+      }
     } catch (err) {
       toast(err?.message || "Strava connected, but sync failed.", true);
     } finally {
       window._stravaPostConnectSync = null;
-      if (returnTo === "/setup") {
+      if (fromSetup) {
         if (typeof window.setSetupConnectSyncing === "function") {
           window.setSetupConnectSyncing({ strava: false });
         }
@@ -209,6 +216,7 @@ function queueStravaPostConnectSync(returnTo) {
           }
         } catch { /* keep current status */ }
         if (typeof window.paintSetupConnect === "function") window.paintSetupConnect();
+        if (typeof window.updateSetupWeeklySyncHint === "function") window.updateSetupWeeklySyncHint();
       } else if (typeof window.render === "function") {
         try { render(true); } catch { /* ignore */ }
       }
@@ -282,7 +290,8 @@ window.syncConnectedSourcesForSetup = async function syncConnectedSourcesForSetu
     jobs.push(window.setupGarminSync({ permission: true }).catch(() => null));
   }
   if (STRAVA.connected) {
-    jobs.push(performStravaSync().catch(() => null));
+    // Recent weeks first (fills weekly volume); deep history continues in the background.
+    jobs.push(performStravaSetupSync().catch(() => null));
   }
   if (jobs.length) await Promise.all(jobs);
   try {
@@ -430,14 +439,27 @@ function garminLastSyncLabel() {
   return `${day}${time}`;
 }
 
+function sanitizeGarminError(message) {
+  const raw = String(message || "").trim();
+  if (!raw) return "";
+  // Older failures stored HTML gateway pages from Garmin 502/504 responses.
+  if (/<!DOCTYPE|<html|ie6 oldie/i.test(raw)) {
+    return "Garmin was temporarily unavailable. Tap Sync again.";
+  }
+  if (raw.length > 220) return `${raw.slice(0, 200).trim()}…`;
+  return raw;
+}
+
 function garminStatusLine() {
   if (!GARMIN.loaded) return "Checking connection…";
   if (!GARMIN.connected) {
-    if (GARMIN.lastError) return GARMIN.lastError;
+    if (GARMIN.lastError) return sanitizeGarminError(GARMIN.lastError);
     return "Not connected. Create a Personal API key on Garmin Connect, then paste it below.";
   }
   const when = garminLastSyncLabel();
-  if (GARMIN.lastError) return `Last sync failed${when ? ` (${when})` : ""}: ${GARMIN.lastError}`;
+  if (GARMIN.lastError) {
+    return `Last sync failed${when ? ` (${when})` : ""}: ${sanitizeGarminError(GARMIN.lastError)}`;
+  }
   if (GARMIN.lastSyncStatus) return `${when ? `Last sync ${when} · ` : ""}${GARMIN.lastSyncStatus}`;
   return "Connected. Sync to pull sessions from Garmin Connect.";
 }
@@ -516,12 +538,22 @@ async function performGarminSync() {
   return gearBits.length ? `${base} ${gearBits.join(", ")}.` : base;
 }
 
-async function performStravaSync() {
+/**
+ * @param {{ recent?: boolean, deep?: boolean }} [opts]
+ * - recent: last ~4 weeks only (setup weekly volume)
+ * - deep: force 365-day lookback; default is one-time after connect
+ */
+async function performStravaSync(opts = {}) {
+  const recent = opts.recent === true;
   // One-time deeper lookback after raising FIRST_SYNC_DAYS (90 → 365), so prior races land.
   const deepKey = `strava-deep-sync-365:${CURRENT_USER_ID || "anon"}`;
-  const deep = localStorage.getItem(deepKey) !== "done";
-  const data = await invokeStrava({ action: "sync", deep });
-  if (data?.ok) localStorage.setItem(deepKey, "done");
+  const deep = !recent && (opts.deep === true || localStorage.getItem(deepKey) !== "done");
+  const data = await invokeStrava({
+    action: "sync",
+    recent: recent || undefined,
+    deep: deep || undefined,
+  });
+  if (data?.ok && deep) localStorage.setItem(deepKey, "done");
   STRAVA = {
     connected: true,
     shareWithCoach: STRAVA.shareWithCoach,
@@ -546,6 +578,7 @@ async function performStravaSync() {
   }
   const n = data.added || 0;
   const bits = [];
+  if (data.recent) bits.push("last 4 weeks");
   if (data.deep) bits.push("365-day lookback");
   if (data.skippedDup) bits.push(`skipped ${data.skippedDup} already on Garmin`);
   if (data.splitsAdded) bits.push(`${data.splitsAdded} with pace splits`);
@@ -559,6 +592,43 @@ async function performStravaSync() {
       : "Strava sync complete — no activities in range.");
   return bits.length ? `${base} ${bits.join(", ")}.` : base;
 }
+
+/** Setup path: recent weeks first (unblocks weekly volume), then deep history in the background. */
+async function performStravaSetupSync() {
+  const recentMsg = await performStravaSync({ recent: true });
+  if (typeof window.setSetupStravaBackground === "function") {
+    window.setSetupStravaBackground(true);
+  }
+  const setupForm = document.querySelector(".setup-form");
+  if (setupForm && typeof window.fillWeeklyFromSynced === "function") {
+    window.fillWeeklyFromSynced(setupForm, { force: true });
+  }
+  if (typeof window.updateSetupWeeklySyncHint === "function") {
+    window.updateSetupWeeklySyncHint();
+  }
+  // Deep backfill must not block Continue / plan step — fire and forget.
+  if (!window._stravaSetupDeepSync) {
+    window._stravaSetupDeepSync = performStravaSync({ deep: true })
+      .catch(() => null)
+      .finally(() => {
+        window._stravaSetupDeepSync = null;
+        if (typeof window.setSetupStravaBackground === "function") {
+          window.setSetupStravaBackground(false);
+        }
+        try {
+          const form = document.querySelector(".setup-form");
+          if (form && typeof window.fillWeeklyFromSynced === "function") {
+            window.fillWeeklyFromSynced(form, { force: true });
+          }
+          if (typeof window.updateSetupWeeklySyncHint === "function") {
+            window.updateSetupWeeklySyncHint();
+          }
+        } catch { /* ignore */ }
+      });
+  }
+  return recentMsg;
+}
+window.performStravaSetupSync = performStravaSetupSync;
 
 function setSyncButtonsDisabled(disabled) {
   document.querySelectorAll(".sync-btn, [data-action=garmin-sync], [data-action=strava-sync]").forEach((el) => {
@@ -616,7 +686,9 @@ async function runNavSync() {
 async function runPullToRefresh() {
   if (typeof hasPlan === "function" && hasPlan() && typeof CURRENT_USER_ID !== "undefined" && CURRENT_USER_ID) {
     try {
-      const { data: plan } = await sb.from("plans").select("*").eq("user_id", CURRENT_USER_ID).eq("active", true).maybeSingle();
+      const plan = typeof window.loadActivePlanRow === "function"
+        ? await window.loadActivePlanRow(CURRENT_USER_ID)
+        : null;
       if (plan && typeof applyPlanRow === "function") applyPlanRow(plan);
     } catch { /* keep existing plan */ }
   }
@@ -650,7 +722,7 @@ async function runPullToRefresh() {
 }
 window.runPullToRefresh = runPullToRefresh;
 
-/** Once per app open: sync connected Garmin/Strava if they haven't synced today. */
+/** Kept for compatibility; boot/refresh must not device-sync. Use Sync / Connections instead. */
 window.AUTO_SYNC_TRIED = false;
 
 function connectionNeedsTodaySync(status) {
@@ -660,51 +732,8 @@ function connectionNeedsTodaySync(status) {
 }
 
 async function maybeAutoSyncConnections() {
-  if (window.AUTO_SYNC_TRIED) return false;
-  const route = typeof currentRoute === "function" ? currentRoute() : "";
-  if (route === "setup" || route === "create-plan") return false;
-  window.AUTO_SYNC_TRIED = true;
-
-  if (!GARMIN.loaded || !STRAVA.loaded) {
-    await Promise.all([
-      GARMIN.loaded ? Promise.resolve() : loadGarminStatus(),
-      STRAVA.loaded ? Promise.resolve() : loadStravaStatus(),
-    ]);
-  }
-  const needGarmin = connectionNeedsTodaySync(GARMIN);
-  const needStrava = connectionNeedsTodaySync(STRAVA);
-  if (!needGarmin && !needStrava) return false;
-
-  setSyncButtonsDisabled(true);
-  if (typeof updateNavSyncButton === "function") updateNavSyncButton();
-  const messages = [];
-  try {
-    if (needGarmin) {
-      try {
-        messages.push(await performGarminSync());
-      } catch (err) {
-        GARMIN.lastError = err?.message || "Garmin sync failed.";
-      }
-    }
-    if (needStrava) {
-      try {
-        messages.push(await performStravaSync());
-      } catch (err) {
-        STRAVA.lastError = err?.message || "Strava sync failed.";
-      }
-    }
-    try {
-      if (typeof window.refreshFitnessPaces === "function") await window.refreshFitnessPaces(ACTS);
-    } catch { /* keep existing paces */ }
-    if (typeof render === "function") render(true);
-    // Quiet unless something new came in.
-    const news = messages.filter((m) => /Synced \d+ new/i.test(m));
-    if (news.length && typeof toast === "function") toast(news.join(" "));
-  } finally {
-    setSyncButtonsDisabled(false);
-    if (typeof updateNavSyncButton === "function") updateNavSyncButton();
-  }
-  return true;
+  // Intentionally a no-op: refreshing / rebooting the app must not pull Garmin or Strava.
+  return false;
 }
 window.maybeAutoSyncConnections = maybeAutoSyncConnections;
 

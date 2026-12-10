@@ -246,14 +246,17 @@ function planProgressStats(acts, now) {
     week.days.forEach((day, i) => {
       const date = addDays(weekStart(week.wk), i);
       const ds = ymd(date);
-      const kind = typeof dayKind === "function" ? dayKind(day) : (day?.kind || day?.[0]);
-      const label = typeof dayLabel === "function" ? dayLabel(day) : (day?.label || day?.[1] || "");
-      const km = typeof dayKm === "function" ? dayKm(day) : (Number(day?.km ?? day?.[2]) || null);
+      const kind = typeof window.dayKind === "function" ? window.dayKind(day) : (day?.kind || day?.[0]);
+      const label = typeof window.dayLabel === "function" ? window.dayLabel(day) : (day?.label || day?.[1] || "");
+      const km = typeof window.dayKm === "function" ? window.dayKm(day) : (Number(day?.km ?? day?.[2]) || null);
       const wanted = plannedSportCats(kind);
       if (!wanted.length || BUSY[ds]) return;
       if (date > now) return;
       planned += 1;
-      if (km) plannedKm += km;
+      const effKm = typeof planEffectiveKm === "function"
+        ? planEffectiveKm({ kind, label: fmtPlanLabel(label), km })
+        : km;
+      if (effKm) plannedKm += effKm;
       const dayActs = acts.filter((a) => a.date === ds);
       const plan = {
         week,
@@ -261,8 +264,8 @@ function planProgressStats(acts, now) {
         kind,
         label: fmtPlanLabel(label),
         km,
-        hours: typeof dayHours === "function" ? dayHours(day) : null,
-        legs: typeof dayLegs === "function" ? dayLegs(day) : null,
+        hours: typeof window.dayHours === "function" ? window.dayHours(day) : null,
+        legs: typeof window.dayLegs === "function" ? window.dayLegs(day) : null,
         day,
       };
       if (planDayDone(plan, dayActs, acts)) done += 1;
@@ -706,7 +709,13 @@ function renderMultiSportLoadChart(acts, now) {
       : null;
     return { w, bySport, total, logged, loggedTotal };
   });
-  const max = Math.max(6, ...rows.map((r) => r.total + 1), ...rows.map((r) => (r.loggedTotal || 0) + 1));
+  const peak = Math.max(
+    0,
+    ...rows.map((r) => r.total || 0),
+    ...rows.map((r) => r.loggedTotal || 0),
+  );
+  // Scale to the data (Start-to-Run ~5h must not sit under a fixed 6–50 axis).
+  const { max, step } = chartAxis(Math.max(peak * 1.05, peak + (peak < 4 ? 0.5 : 1), peak || 1));
   const bw = (W - pad * 2) / n;
   const y = (v) => H - pad - (v / max) * (H - pad * 2);
   const curWk = weekOf(now);
@@ -756,9 +765,8 @@ function renderMultiSportLoadChart(acts, now) {
       </a>`);
   });
   const ticks = [];
-  const step = max > 16 ? 4 : 2;
-  for (let v = step; v < max; v += step) ticks.push(v);
-  const grid = ticks.map((v) => `<line x1="${pad}" x2="${W - pad}" y1="${y(v)}" y2="${y(v)}"></line><text class="axis" x="${pad - 6}" y="${y(v) + 4}" text-anchor="end">${v}</text>`).join("");
+  for (let v = step; v < max - step * 0.05; v += step) ticks.push(Math.round(v * 10) / 10);
+  const grid = ticks.map((v) => `<line x1="${pad}" x2="${W - pad}" y1="${y(v)}" y2="${y(v)}"></line><text class="axis" x="${pad - 6}" y="${y(v) + 4}" text-anchor="end">${formatChartTick(v)}</text>`).join("");
   const legend = [
     ...sports.map((sport) => `<span><i class="lg-${sport}"></i>${YEAR_SPORT_LABEL(sport)}</span>`),
     `<span><i class="lg-actual"></i>${tt("plan.loggedHours")}</span>`,
@@ -775,7 +783,11 @@ function renderChart(acts, now) {
     return renderMultiSportLoadChart(acts, now);
   }
   const W = 900, H = 220, pad = 28, n = WEEKS.length;
-  const max = Math.max(55, ...WEEKS.map((w) => w.km + 5));
+  const plannedKm = WEEKS.map((w) => (
+    typeof weekPlannedRunKm === "function" ? weekPlannedRunKm(w) : (Number(w.km) || 0)
+  ));
+  const peakKm = Math.max(0, ...plannedKm);
+  const { max, step } = chartAxis(Math.max(peakKm * 1.05, peakKm + (peakKm < 8 ? 0.5 : 1), peakKm || 1));
   const bw = (W - pad * 2) / n;
   const y = (v) => H - pad - (v / max) * (H - pad * 2);
   const curWk = weekOf(now);
@@ -785,14 +797,15 @@ function renderChart(acts, now) {
     const x = pad + i * bw;
     const s = weekStart(w.wk), e = addDays(s, 6);
     const dates = `${short(s)} – ${short(e)}`;
-    const longKm = Math.min(w.long, w.km);
+    const weekKm = plannedKm[i] || 0;
+    const longKm = Math.min(Number(w.long) || 0, weekKm);
     const actual = s <= now ? weekRunKm(w, acts) : null;
     const progress = actual !== null ? fmtDistWithUnit(actual, 1) : "—";
-    const aria = `Week ${w.wk}, ${dates}: ${fmtDistWithUnit(w.km, 0)}, long ${fmtDistWithUnit(w.long, 0)}, progress ${actual !== null ? fmtDistWithUnit(actual, 1) : "not started"}`;
+    const aria = `Week ${w.wk}, ${dates}: ${fmtDistWithUnit(weekKm, 1)}, long ${fmtDistWithUnit(w.long, 0)}, progress ${actual !== null ? fmtDistWithUnit(actual, 1) : "not started"}`;
     const tipSide = i < 2 ? " tip-start" : i >= n - 2 ? " tip-end" : "";
     bars.push(`
       <g class="wkbar ${w.wk === curWk ? "cur" : ""}">
-        <rect class="b-total p-${w.phase}" x="${x + 3}" y="${y(w.km)}" width="${bw - 6}" height="${H - pad - y(w.km)}" rx="3"></rect>
+        <rect class="b-total p-${w.phase}" x="${x + 3}" y="${y(weekKm)}" width="${bw - 6}" height="${H - pad - y(weekKm)}" rx="3"></rect>
         <rect class="b-long" x="${x + 3}" y="${y(longKm)}" width="${bw - 6}" height="${H - pad - y(longKm)}" rx="3"></rect>
         ${actual !== null ? `<circle class="b-actual" cx="${x + bw / 2}" cy="${y(actual)}" r="4"></circle>` : ""}
         <text x="${x + bw / 2}" y="${H - 10}" text-anchor="middle">${w.wk}</text>
@@ -802,15 +815,15 @@ function renderChart(acts, now) {
         <span class="chart-tip">
           <em>${tt("plan.weekN", { week: w.wk })}</em>
           <em class="chart-tip-dates">${esc(dates)}</em>
-          <span>${tt("plan.weekly")} <strong>${fmtDistWithUnit(w.km, 0)}</strong></span>
+          <span>${tt("plan.weekly")} <strong>${fmtDistWithUnit(weekKm, 1)}</strong></span>
           <span>${tt("plan.long")} <strong>${fmtDistWithUnit(w.long, 0)}</strong></span>
           <span>${tt("plan.progress")} <strong>${esc(progress)}</strong></span>
         </span>
       </a>`);
   });
   const ticks = [];
-  for (let v = 10; v < max; v += 10) ticks.push(v);
-  const grid = ticks.map((v) => `<line x1="${pad}" x2="${W - pad}" y1="${y(v)}" y2="${y(v)}"></line><text class="axis" x="${pad - 6}" y="${y(v) + 4}" text-anchor="end">${v}</text>`).join("");
+  for (let v = step; v < max - step * 0.05; v += step) ticks.push(Math.round(v * 10) / 10);
+  const grid = ticks.map((v) => `<line x1="${pad}" x2="${W - pad}" y1="${y(v)}" y2="${y(v)}"></line><text class="axis" x="${pad - 6}" y="${y(v) + 4}" text-anchor="end">${formatChartTick(v)}</text>`).join("");
   return `<div class="chart-scroll"><div class="chart-inner">
       <svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="Weekly run ${distUnit()}">${grid}${bars.join("")}</svg>
       <div class="chart-hovers">${hovers.join("")}</div>

@@ -9,8 +9,8 @@ import { createClient } from "jsr:@supabase/supabase-js@2";
  * - Never returns OAuth tokens / API keys
  * - Mutating actions written to admin_audit_log
  *
- * Actions include overview/sync_health/users/audit, Strava/Garmin sync triggers,
- * and delete_user (Strava deauth + auth.admin.deleteUser; app rows cascade).
+ * Actions include overview/sync_health/users/audit, public event approve/reject,
+ * Strava/Garmin sync triggers, and delete_user (Strava deauth + auth.admin.deleteUser).
  */
 
 const CORS = {
@@ -80,6 +80,8 @@ Deno.serve(async (req) => {
     before?: number | null;
     enrichOnly?: boolean;
     today?: string;
+    eventId?: string;
+    eventUserId?: string;
   } = {};
   try {
     body = await req.json();
@@ -167,6 +169,37 @@ Deno.serve(async (req) => {
         return json({ error: "Valid userId required." }, 400);
       }
       const result = await handleDeleteUser(admin, user.id, targetUserId);
+      return json({ ok: true, ...result });
+    }
+    if (action === "public_events") {
+      const data = await handlePublicEvents(admin);
+      return json({ ok: true, ...data });
+    }
+    if (action === "approve_public_event") {
+      const eventId = String(body.eventId || "").trim();
+      const eventUserId = String(body.eventUserId || body.userId || "").trim().toLowerCase();
+      if (!eventId || !/^[0-9a-f-]{36}$/.test(eventUserId)) {
+        return json({ error: "eventId and eventUserId required." }, 400);
+      }
+      const result = await handleApprovePublicEvent(admin, eventUserId, eventId);
+      await audit(admin, user.id, "approve_public_event", eventUserId, {
+        eventId,
+        catalogId: result.catalogId,
+        name: result.name,
+      });
+      return json({ ok: true, ...result });
+    }
+    if (action === "reject_public_event") {
+      const eventId = String(body.eventId || "").trim();
+      const eventUserId = String(body.eventUserId || body.userId || "").trim().toLowerCase();
+      if (!eventId || !/^[0-9a-f-]{36}$/.test(eventUserId)) {
+        return json({ error: "eventId and eventUserId required." }, 400);
+      }
+      const result = await handleRejectPublicEvent(admin, eventUserId, eventId);
+      await audit(admin, user.id, "reject_public_event", eventUserId, {
+        eventId,
+        name: result.name,
+      });
       return json({ ok: true, ...result });
     }
     return json({ error: "Unknown action" }, 400);
@@ -469,6 +502,130 @@ async function handleAudit(admin: Sb) {
     return { entries: [], note: error.message };
   }
   return { entries: data || [] };
+}
+
+/** Public agenda submissions awaiting catalog approval (private events excluded). */
+async function handlePublicEvents(admin: Sb) {
+  const { data, error } = await admin
+    .from("events")
+    .select("id,user_id,name,date,end_date,km,location,sport,kind,source_id,event_note,created_at,is_public")
+    .eq("is_public", true)
+    .order("created_at", { ascending: false })
+    .limit(200);
+  if (error) throw new Error(error.message);
+
+  const { data: catalog, error: catErr } = await admin
+    .from("race_catalog")
+    .select("id,name,date,km");
+  if (catErr) throw new Error(catErr.message);
+
+  const catalogKeys = new Set(
+    (catalog || []).map((row) =>
+      `${String(row.name || "").trim().toLowerCase()}|${String(row.date || "").slice(0, 10)}|${Number(row.km).toFixed(1)}`
+    ),
+  );
+  const catalogByKey = new Map(
+    (catalog || []).map((row) => [
+      `${String(row.name || "").trim().toLowerCase()}|${String(row.date || "").slice(0, 10)}|${Number(row.km).toFixed(1)}`,
+      row.id,
+    ]),
+  );
+
+  const emails = await emailMap(admin, (data || []).map((e) => e.user_id));
+  const events = (data || []).map((ev) => {
+    const key = `${String(ev.name || "").trim().toLowerCase()}|${String(ev.date || "").slice(0, 10)}|${Number(ev.km || 0).toFixed(1)}`;
+    const inCatalog = catalogKeys.has(key) || !!ev.source_id;
+    return {
+      id: ev.id,
+      userId: ev.user_id,
+      email: emails.get(ev.user_id) || "",
+      name: ev.name,
+      date: ev.date,
+      endDate: ev.end_date,
+      km: ev.km,
+      location: ev.location || "",
+      sport: ev.sport || "run",
+      kind: ev.kind || "race",
+      sourceId: ev.source_id || catalogByKey.get(key) || null,
+      eventNote: ev.event_note || "",
+      createdAt: ev.created_at,
+      approved: inCatalog,
+    };
+  });
+
+  return {
+    events,
+    pending: events.filter((e) => !e.approved).length,
+    approved: events.filter((e) => e.approved).length,
+  };
+}
+
+async function handleApprovePublicEvent(admin: Sb, eventUserId: string, eventId: string) {
+  const { data: ev, error } = await admin
+    .from("events")
+    .select("*")
+    .eq("user_id", eventUserId)
+    .eq("id", eventId)
+    .maybeSingle();
+  if (error) throw new Error(error.message);
+  if (!ev) throw new Error("Event not found");
+  if (!ev.is_public) throw new Error("Only public events can be approved.");
+
+  const name = String(ev.name || "").trim();
+  const date = String(ev.date || "").slice(0, 10);
+  const km = Number(ev.km);
+  if (!name || !date || !(km > 0)) throw new Error("Event needs name, date, and distance.");
+
+  let catalogId = ev.source_id || null;
+  if (!catalogId) {
+    const { data: existing } = await admin
+      .from("race_catalog")
+      .select("id")
+      .eq("name", name)
+      .eq("date", date)
+      .eq("km", km)
+      .maybeSingle();
+    catalogId = existing?.id || null;
+  }
+  if (!catalogId) {
+    const { data: inserted, error: insErr } = await admin
+      .from("race_catalog")
+      .insert({ name, date, km })
+      .select("id")
+      .single();
+    if (insErr) throw new Error(insErr.message);
+    catalogId = inserted.id;
+  }
+
+  // Link matching public rows to the catalog entry.
+  await admin
+    .from("events")
+    .update({ source_id: catalogId, is_public: true })
+    .eq("is_public", true)
+    .eq("name", name)
+    .eq("date", date)
+    .eq("km", km)
+    .is("source_id", null);
+
+  return { catalogId, name, date, km };
+}
+
+async function handleRejectPublicEvent(admin: Sb, eventUserId: string, eventId: string) {
+  const { data: ev, error } = await admin
+    .from("events")
+    .select("id,name,is_public")
+    .eq("user_id", eventUserId)
+    .eq("id", eventId)
+    .maybeSingle();
+  if (error) throw new Error(error.message);
+  if (!ev) throw new Error("Event not found");
+  const { error: updErr } = await admin
+    .from("events")
+    .update({ is_public: false })
+    .eq("user_id", eventUserId)
+    .eq("id", eventId);
+  if (updErr) throw new Error(updErr.message);
+  return { name: ev.name };
 }
 
 async function emailMap(admin: Sb, userIds: string[]) {

@@ -1,44 +1,79 @@
-# QA: onboarding + create-plan (2026-03-04)
+# QA checklist — v4 testing bugs
 
-Test accounts:
-- `liverton.lola@gmail.com`
-- `vandenheede.pauline2@gmail.com` (+ Strava)
+Hard-refresh before each pass (`http://localhost:8000` or published SPA on `feature/v4-testing-bugs`).  
+Accounts (passwords only in gitignored `secrets/test-accounts.local.md`): `liverton.lola@gmail.com` · `vandenheede.pauline2@gmail.com` (Strava).
 
-Shared test password used for signup: `TrainPal#2026Test!`
+**Prep**
+- [ ] SPA matches this branch (local hard-refresh or publish)
+- [x] `admin` edge deployed
+- [x] Half marathon naming migration applied
+- [ ] Optional: deploy `strava-sync` before item 13
 
-## Pre-check
-- Live site login UI loads at `/home` (Sign in / Create account).
-- Supabase `auth.users`: **neither email exists yet** → full signup + onboarding required.
+---
 
-## Progress
-### liverton.lola@gmail.com
-- [x] Signup + email confirm
-- [x] Onboarding step 1 — name `Lola Liverton`, units metric
-- [x] Onboarding step 2 — Sofico Gent Marathon 42.2km / 30km/week / intermediate / 5 run days / strength yes / bodyweight
-- [x] Plan created → home Week 1 of 16 · Base, 107 days to event
-- [x] DB: username, metric, event, weekly_km=30, run_days=5, include_strength, 16 weeks
-- [x] `/create-plan` as returning user — form opens (Create plan eyebrow, Cancel, no Skip/Back-to-connect)
-- [x] Create second plan — verified locally: Gent kept `active=false`, Ironman Belgium became live (Week 1 of 32 · Rebuild, 275 days)
+## Checklist
 
-### vandenheede.pauline2@gmail.com
-- [x] Signup + email confirm
-- [x] Strava OAuth with `training-friends` → Connected + sync (363 activities)
-- [x] Step 1 continue after profile-save fix override → name `Pauline Vandenheede`, metric
-- [x] Step 2: weekly volume prefilled **23.4 km** from Strava; Ironman Belgium Knokke-Heist triathlon
-- [x] Plan created → home Week 1 of 32 · Rebuild, 275 days to race; activities “up to 3 Dec”
+### Account & chrome
+- [ ] **Login** — Tab moves email → password; Enter signs in to Home (not blank `/`)
+- [ ] **Theme** — Settings → System / Light / Dark flip immediately and survive refresh; light mode readable
+- [ ] **Install eyebrow** — says **Install**, not “On your phone”
+- [ ] **Avatar colour** — in light mode, avatar keeps its accent while the account menu is open
+- [ ] **Account menu (Lola)** — always Overview + Connections + Settings; never Admin — check **with** a plan and **after removing** the plan
 
-## Issues log
-1. **Minor UX (signup lead copy):** Create account tab still says "Sign in to open your plan."
-2. **Tab switch clears success note** after signup.
-3. **Possible autofill flicker** between emails while filling password.
-4. **Units hint says "location" but uses browser locale region** (`en-US` → imperial) even when timezone is `Europe/Brussels`. Misleading copy; wrong default for EU users with en-US browser language.
-5. **CRITICAL — create-plan cannot replace existing plan:** ~~`plans_user_id_key`~~ **Fixed:** migration `20261204_plans_multi_active` (applied) + `saveGeneratedPlan` deactivates the current plan then inserts a new `active` row. Prior plans are kept; only one is active. Agenda “create plan for event” uses the same deactivate path. Client publish still required for live SPA.
-6. **Fitness run-days copy says "For a 10K"** on a General fitness plan (because fitness maps to preset `10k` internally). Copy feels wrong for fitness goal.
-7. **Observed once:** selected public event disappeared after weekly-volume interaction during automation (may be race from parallel actions / clear). Re-selected and filled via sequential CDP without loss — needs human recheck.
-8. **Hidden leftover search results** can remain in DOM/a11y after picking an event.
-9. **CRITICAL — Coach chat rail stays open on login + onboarding:** **Fixed in repo:** `syncCoachChatUi()` on `resetApp`, login/auth loading/password-reset, and setup shell; rail only when `hasPlan()` + home/plan/activities.
-10. **CRITICAL — Setup step 1 wiped by `enterApp` → `loadOrCreatePlan` → `renderOnboarding`:** **Fixed in repo:** `loadOrCreatePlan` skips remount when setup UI exists; `stashSetupIdentityDraft` keeps name+units across Strava OAuth; Strava return prefers `paintSetupConnect` over full remount.
-11. **Production Strava passcode:** live secret is `training-friends` (code fallback `tri-friends-70.3` rejected).
-12. **CRITICAL — profiles upsert broken after account-deletion grants:** `revoke insert/update` + column grants; plain insert/update work, but `.upsert()` fails with `permission denied for table profiles` (PostgREST ON CONFLICT needs table-level UPDATE). Blocked Continue until insert override / client fix. **Fixed in repo:** `saveProfilePrefs` insert-or-update in `app.js` (needs deploy). DB column grants re-applied via `20261204_fix_profiles_column_grants`.
-13. **Strava sync UX:** Step 2 briefly kept “Syncing activities…” while weekly volume already showed 23.4; later correctly “Prefilling 23.4 km/week from your synced activities.”
+### Create plan — goals & fitness
+- [ ] **Goal toggle** — A race / A time goal / General fitness use the same home-zone toggle style as Today/Week
+- [ ] **Sport label once** — fitness (and time-goal) show **Sport** as a single legend, not repeated on the select
+- [ ] **Fitness Sport dropdown** — includes run, triathlon, duathlon, aquathlon, walk, **walk/run**
+- [ ] **Time goal** — Sport is a dropdown (same style), not only race chips
+- [ ] **Start to Run** — weekly volume field is hidden / forced to 0 (not required)
+- [ ] **0 km + 1 day** — Beginner, day options 1/2/3, no false “need ~3” pressure warning when 1 day is selected
+- [ ] **Recommended days prefill** — when UI says “3 days recommended” (or N), week grid already has those N days marked before you tap chips
+- [ ] **Walk–jog chip** — light mode: Start to Run / Walk–jog chip text is clearly readable
 
+### Cancel & remove
+- [ ] **Cancel from `/plan`** — Create plan → Cancel returns to `/plan` (no flash / no `/home`)
+- [ ] **Cancel from Events** — Create your training plan → Cancel returns to events (not setup step 1; no “Skip for now”)
+- [ ] **Remove plan** — in-app dialogs only (no browser `confirm`); then Yes deletes linked agenda event, No keeps it (not as goal)
+- [ ] **Remove goal event** — agenda remove on the plan’s goal asks to drop **plan + event**; Yes removes both; No keeps both
+
+### Browse calendar / catalog
+- [ ] **Multi-distance grouping** — Park Miles = one entry with 5K/10K/20K chips; Antwerp Miles = one entry with 1/5/10 Miles; CrossCup style
+- [ ] **Add → distance → effort** — stays on Browse calendar; distance popup then effort sheet hand off immediately (no jump to My agenda)
+- [ ] **Effort sheet chrome** — matches day-dialog look (not a bare confirm dump)
+- [ ] **Cancel effort** — event not left on agenda; **no** “Removed from your agenda” toast
+- [ ] **Naming** — Sofico Gent **Half Marathon** (not “Marathon Half”); friendly chips (Half marathon, 10 Miles, 5K, 20K, …)
+
+### Agenda create / switch primary
+- [ ] **createOnly dialog** — Create your training plan on a non-goal event: prefilled event, no Skip, Cancel → events
+- [ ] **Week seed survives mileage** — with 3 recommended days, grid has them; changing mileage does **not** wipe the run row
+- [ ] **Create after I understand** — tick days if needed → check I understand → Create succeeds (no “choose run days”; run row stays)
+- [ ] **Own-risk click** — tapping on/near “I understand…” only toggles the checkbox — does **not** create the plan
+- [ ] **Switch-primary Cancel** — Switch primary → confirm → Cancel create without saving → **old plan still active**
+
+### Plan start & overview
+- [ ] **First session tomorrow+** — create a plan in the evening (~after 18:00); today has no session
+- [ ] **Week-1 blank past days** — create on a Saturday → Mon–Fri of week 1 empty/rest
+- [ ] **Load chart scale** — Y-axis fits real peak (e.g. ~5), not a fixed ~50 with tiny bars
+
+### Edit event
+- [ ] **Actions** — event detail shows Calendar / Edit / Remove only
+- [ ] **Private edit** — opens in-app sheet (day-dialog chrome); full fields + Cancel/Save
+- [ ] **Public/catalog edit** — effort (+ note) sheet only + Cancel/Save; same chrome
+
+### Strava (optional — Pauline2)
+- [ ] **Prefill** — after `strava-sync` deploy: last ~4 weeks sync; weekly volume prefills; Continue usable while deeper history syncs *(skip until ready)*
+
+---
+
+## Sign-off
+- [ ] All checklist items pass on published SPA (or agreed local build)
+- [ ] No passwords or secrets written into this doc
+
+---
+
+## Earlier onboarding (done — do not re-run unless resetting accounts)
+
+**Lola:** signup → Sofico Gent Marathon plan → second plan (Ironman Belgium) as active.  
+**Pauline2:** signup → Strava (`training-friends`) → volume prefilled 23.4 km → Ironman Belgium plan.
+
+Historical bugs / fixes from that pass live in git history for this file if needed.

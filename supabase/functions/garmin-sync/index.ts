@@ -17,6 +17,7 @@ const ADMIN_SPLIT_LOOKBACK_DAYS = 800;
 /** Hardcoded owners — env can add more, never remove these. */
 const HARD_ADMIN_IDS = new Set([
   "d2ca7333-0d4f-4afe-92af-41d40e6158ac",
+  "3dce375f-3d44-45e7-8b18-88f05dba8ce0",
 ]);
 
 function adminIds(): Set<string> {
@@ -326,7 +327,7 @@ async function handleAdminSync(
 
   if (!enrichOnly) {
     try {
-      const sync = await handleSync(admin, admin, userId, full || true, day);
+      const sync = await handleSync(admin, admin, userId, full === true, day);
       added = Number(sync.added) || 0;
       updated = Number(sync.updated) || 0;
       total = Number(sync.total) || 0;
@@ -554,6 +555,10 @@ function isRateLimitError(err: unknown) {
   return err instanceof Error && /\(429\)/.test(err.message);
 }
 
+function isTransientGarminStatus(status: number) {
+  return status === 408 || status === 425 || status === 500 || status === 502 || status === 503 || status === 504;
+}
+
 async function obtainToken(apiKey: string): Promise<string> {
   let lastErr = "Garmin token failed";
   for (let attempt = 0; attempt <= MAX_429_RETRIES; attempt++) {
@@ -572,8 +577,12 @@ async function obtainToken(apiKey: string): Promise<string> {
       return text;
     }
     lastErr = garminError("token", res.status, text);
-    if (res.status !== 429 || attempt === MAX_429_RETRIES) break;
-    await sleep(parseRetrySeconds(text) * 1000);
+    const retryable = res.status === 429 || isTransientGarminStatus(res.status);
+    if (!retryable || attempt === MAX_429_RETRIES) break;
+    const waitSec = res.status === 429
+      ? parseRetrySeconds(text)
+      : Math.min(8, 2 ** attempt);
+    await sleep(waitSec * 1000);
   }
   throw new Error(lastErr);
 }
@@ -625,20 +634,29 @@ async function garminGet(token: string, path: string): Promise<unknown> {
       }
     }
     lastErr = garminError(path, res.status, text);
-    if (res.status !== 429 || attempt === MAX_429_RETRIES) break;
-    await sleep(parseRetrySeconds(text) * 1000);
+    const retryable = res.status === 429 || isTransientGarminStatus(res.status);
+    if (!retryable || attempt === MAX_429_RETRIES) break;
+    const waitSec = res.status === 429
+      ? parseRetrySeconds(text)
+      : Math.min(8, 2 ** attempt);
+    await sleep(waitSec * 1000);
   }
   throw new Error(lastErr);
 }
 
 function garminError(where: string, status: number, body: string) {
-  const snippet = String(body || "").replace(/\s+/g, " ").slice(0, 180);
+  const raw = String(body || "");
+  const looksHtml = /^\s*</.test(raw) || /<!DOCTYPE|<html/i.test(raw);
+  const snippet = looksHtml ? "" : raw.replace(/\s+/g, " ").slice(0, 180);
   if (status === 401 || status === 403) {
     return "Garmin rejected the key or token. Create a new Personal API key and save it again.";
   }
   if (status === 429) {
     const wait = parseRetrySeconds(body);
-    return `Garmin rate limit hit — wait about ${wait}s then Sync again. (${snippet || "429"})`;
+    return `Garmin rate limit hit — wait about ${wait}s then Sync again.`;
+  }
+  if (isTransientGarminStatus(status)) {
+    return `Garmin was temporarily unavailable (${status}) during ${where}. Wait a moment and Sync again.`;
   }
   return `Garmin ${where} failed (${status})${snippet ? `: ${snippet}` : ""}`;
 }

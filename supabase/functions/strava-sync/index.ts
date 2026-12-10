@@ -11,8 +11,12 @@ const STRAVA_API = "https://www.strava.com/api/v3";
 const STRAVA_SCOPES = "read,activity:read_all,profile:read_all";
 /** First connect / deep backfill window — long enough to keep prior race evidence (e.g. a spring half). */
 const FIRST_SYNC_DAYS = 365;
+/** Setup / onboarding: last ~4 weeks so weekly volume can fill before the deep backfill finishes. */
+const RECENT_SYNC_DAYS = 28;
 const PAGE_SIZE = 50;
 const DETAIL_BUDGET = 40;
+/** Keep recent sync snappy — summaries are enough for typical weekly volume. */
+const RECENT_DETAIL_BUDGET = 8;
 const STATE_TTL_MS = 15 * 60 * 1000;
 
 /** Temporary placeholders until real Strava API credentials are set as Edge Function secrets. */
@@ -69,6 +73,8 @@ Deno.serve(async (req) => {
     state?: string;
     full?: boolean;
     deep?: boolean;
+    /** Last ~4 weeks only — used during account setup so weekly volume can fill quickly. */
+    recent?: boolean;
     shareWithCoach?: boolean;
     returnTo?: string;
   } = {};
@@ -95,7 +101,11 @@ Deno.serve(async (req) => {
     }
     if (action === "disconnect") return json(await handleDisconnect(admin, user.id));
     if (action === "sync") {
-      return json(await handleSync(admin, user.id, body.full === true, body.deep === true));
+      return json(await handleSync(admin, user.id, {
+        full: body.full === true,
+        deep: body.deep === true,
+        recent: body.recent === true,
+      }));
     }
     return json({ error: "Unknown action" }, 400);
   } catch (err) {
@@ -215,14 +225,27 @@ async function handleDisconnect(admin: Sb, userId: string) {
   return { ok: true, connected: false, removed };
 }
 
-async function handleSync(admin: Sb, userId: string, full = false, deep = false) {
+async function handleSync(
+  admin: Sb,
+  userId: string,
+  opts: { full?: boolean; deep?: boolean; recent?: boolean } = {},
+) {
+  const full = !!opts.full;
+  // recent wins over deep: setup asks for the last 4 weeks first, then deep in the background.
+  const recent = !!opts.recent;
+  const deep = !recent && !!opts.deep;
   const conn = await loadConn(admin, userId);
   if (!conn) throw new Error("Connect Strava first.");
 
   try {
     const access = await ensureAccessToken(admin, userId, conn);
     // deep: re-open the first-sync lookback even after an earlier short sync (e.g. 90 → 365 days).
-    const after = full ? null : syncAfterEpoch(deep ? null : conn.last_sync_at);
+    // recent: fixed 28-day window for onboarding weekly volume (ignores last_sync_at).
+    const after = full
+      ? null
+      : recent
+        ? recentAfterEpoch()
+        : syncAfterEpoch(deep ? null : conn.last_sync_at);
     const summaries = await listActivities(access, after);
     const index = await loadActivityIndex(admin, userId);
     let added = 0;
@@ -230,7 +253,7 @@ async function handleSync(admin: Sb, userId: string, full = false, deep = false)
     let skippedDup = 0;
     let total = 0;
     let detailed = 0;
-    let detailBudget = DETAIL_BUDGET;
+    let detailBudget = recent ? RECENT_DETAIL_BUDGET : DETAIL_BUDGET;
     const pendingGear: { startedAt: string; gearId: string; activityType: string }[] = [];
 
     let splitsAdded = 0;
@@ -348,9 +371,11 @@ async function handleSync(admin: Sb, userId: string, full = false, deep = false)
       : "";
     const status = full
       ? `Full history: ${added} added, ${Math.max(0, total - added - skippedDup)} already saved.${dupNote}${splitNote}${gearNote}${metricsNote}`
-      : deep
-        ? `Deep sync (${FIRST_SYNC_DAYS}d): ${added} added, ${updated} updated (${total} total${detailed ? `, ${detailed} detailed` : ""}).${dupNote}${splitNote}${gearNote}${metricsNote}`
-        : `Synced ${added} new, ${updated} updated (${total} total${detailed ? `, ${detailed} detailed` : ""}).${dupNote}${splitNote}${gearNote}${metricsNote}`;
+      : recent
+        ? `Recent sync (${RECENT_SYNC_DAYS}d): ${added} added, ${updated} updated (${total} total${detailed ? `, ${detailed} detailed` : ""}).${dupNote}${splitNote}${gearNote}${metricsNote}`
+        : deep
+          ? `Deep sync (${FIRST_SYNC_DAYS}d): ${added} added, ${updated} updated (${total} total${detailed ? `, ${detailed} detailed` : ""}).${dupNote}${splitNote}${gearNote}${metricsNote}`
+          : `Synced ${added} new, ${updated} updated (${total} total${detailed ? `, ${detailed} detailed` : ""}).${dupNote}${splitNote}${gearNote}${metricsNote}`;
     await admin.from("strava_connections").update({
       last_sync_at: now,
       last_sync_status: status,
@@ -372,6 +397,8 @@ async function handleSync(admin: Sb, userId: string, full = false, deep = false)
       metrics,
       full,
       deep,
+      recent,
+      recentDays: recent ? RECENT_SYNC_DAYS : undefined,
       lastSyncAt: now,
       lastSyncStatus: status,
       lastError: null,
@@ -893,6 +920,12 @@ function syncAfterEpoch(lastSyncAt: string | null): number {
   return Math.floor(d.getTime() / 1000);
 }
 
+function recentAfterEpoch(): number {
+  const d = new Date();
+  d.setUTCDate(d.getUTCDate() - RECENT_SYNC_DAYS);
+  return Math.floor(d.getTime() / 1000);
+}
+
 async function mapStravaToRow(
   sb: Sb,
   userId: string,
@@ -941,6 +974,8 @@ async function mapStravaToRow(
   const avgPower = src.average_watts ?? summary.average_watts;
   const cadence = src.average_cadence ?? summary.average_cadence;
   const workoutType = src.workout_type ?? summary.workout_type;
+  const commuteRaw = src.commute ?? summary.commute;
+  const trainerRaw = src.trainer ?? summary.trainer;
 
   const distDisplay = distance == null
     ? ""
@@ -967,6 +1002,14 @@ async function mapStravaToRow(
     typeFamily: resolved.family,
   };
   if (workoutType != null && workoutType !== "") raw.stravaWorkoutType = workoutType;
+  if (typeof commuteRaw === "boolean") {
+    raw.commute = commuteRaw;
+    raw.stravaCommute = commuteRaw;
+  }
+  if (typeof trainerRaw === "boolean") {
+    raw.trainer = trainerRaw;
+    raw.stravaTrainer = trainerRaw;
+  }
   const splits = extractStravaSplits(detail, cat);
   if (splits.length) raw.splits = splits;
 

@@ -653,6 +653,85 @@ function minutesToKm(minutes, zone) {
   return minutes / (paceZones()[zone].sec / 60);
 }
 
+/**
+ * Cool-down km after the main set — keep in sync with workout-export coolDownMeters.
+ *
+ * Always at least 1.5 km (same floor as the watch export). If the plan-day
+ * budget still has more left after warm-up + work + recoveries, use that
+ * leftover so the day can still total to the planned km.
+ *   leftover 3.0 → 3.0   |   leftover 0.2 or over-budget → 1.5
+ */
+function coolDownKm(totalKm, usedKm) {
+  const left = Math.round(((Number(totalKm) || 0) - (Number(usedKm) || 0)) * 100) / 100;
+  return Math.max(1.5, left);
+}
+window.coolDownKm = coolDownKm;
+
+/** Estimated total km from sessionProfile segments (includes warm-up / cool-down). */
+function sessionEstimatedKm(kind, label, km) {
+  if (typeof sessionProfile !== "function") return null;
+  const profile = sessionProfile(kind, label, km);
+  if (!profile?.segments?.length) return null;
+  const total = profile.segments.reduce((sum, s) => sum + (Number(s.km) || 0), 0);
+  if (!(total > 0)) return null;
+  return Math.round(total * 10) / 10;
+}
+window.sessionEstimatedKm = sessionEstimatedKm;
+
+/** Planned day km for matching/feedback — prefer structured estimate when it exceeds the stored budget. */
+function planEffectiveKm(plan) {
+  if (!plan) return null;
+  const stored = Number(plan.km);
+  const est = sessionEstimatedKm(plan.kind, plan.label, plan.km);
+  if (est > 0 && (!(stored > 0) || est > stored + 0.35)) return est;
+  return stored > 0 ? stored : (est > 0 ? est : null);
+}
+window.planEffectiveKm = planEffectiveKm;
+
+const RUN_VOLUME_KINDS = new Set(["run", "quality", "long", "event", "race"]);
+
+/** Weekly planned run km including cool-down bumps from session estimates. */
+function weekPlannedRunKm(week) {
+  const days = week?.days || [];
+  let sum = 0;
+  let n = 0;
+  days.forEach((day) => {
+    const kind = typeof window.dayKind === "function" ? window.dayKind(day) : (day?.kind || day?.[0]);
+    if (!RUN_VOLUME_KINDS.has(kind)) return;
+    const label = typeof window.dayLabel === "function" ? window.dayLabel(day) : (day?.label || day?.[1] || "");
+    const km = typeof window.dayKm === "function" ? window.dayKm(day) : (Number(day?.km ?? day?.[2]) || null);
+    const eff = planEffectiveKm({ kind, label, km });
+    if (eff > 0) {
+      sum += eff;
+      n += 1;
+    }
+  });
+  if (n > 0) return Math.round(sum * 10) / 10;
+  return Number(week?.km) || 0;
+}
+window.weekPlannedRunKm = weekPlannedRunKm;
+
+/**
+ * Rewrite "Run ~5 · …" style labels when the structured estimate (WU+work+CD)
+ * clearly exceeds the plan-day km budget stored on the week.
+ */
+function planLabelWithEstimate(kind, label, km) {
+  const text = typeof fmtPlanLabel === "function" ? fmtPlanLabel(label) : String(label || "");
+  const est = sessionEstimatedKm(kind, label, km);
+  if (!(est > 0)) return text;
+  const planned = Number(km) || 0;
+  if (planned > 0 && est <= planned + 0.35) return text;
+  const estTxt = typeof fmtDist === "function" ? fmtDist(est, 1) : String(est);
+  if (/^Run\s*~?\s*[\d.]+/i.test(text)) {
+    return text.replace(/^Run\s*~?\s*[\d.]+/i, `Run ~${estTxt}`);
+  }
+  if (/^Quality\s+[\d.]+/i.test(text)) {
+    return text.replace(/^Quality\s+[\d.]+/i, `Quality ~${estTxt}`);
+  }
+  return text;
+}
+window.planLabelWithEstimate = planLabelWithEstimate;
+
 function finishSegments(raw, totalKm) {
   const segments = raw.map((s) => {
     const km = s.km != null ? s.km : minutesToKm(s.minutes, s.zone);
@@ -660,10 +739,10 @@ function finishSegments(raw, totalKm) {
     if (s.minutes != null && Number(s.minutes) > 0) out.minutes = Number(s.minutes);
     return out;
   }).filter((s) => s.km > 0);
-  if (totalKm) {
+  if (totalKm != null && Number(totalKm) > 0) {
     const used = segments.reduce((sum, s) => sum + s.km, 0);
-    const left = Math.round((totalKm - used) * 100) / 100;
-    if (left >= 0.3) segments.push({ name: "Cool-down", km: left, zone: "easy" });
+    const cool = coolDownKm(totalKm, used);
+    if (cool > 0) segments.push({ name: "Cool-down", km: cool, zone: "easy" });
   }
   return segments;
 }
@@ -982,14 +1061,19 @@ function runFeedback(act, plan, acts, opts = {}) {
 
   out.push(...flexMatchFeedback(act, plan, opts));
 
+  const plannedKm = typeof planEffectiveKm === "function" ? planEffectiveKm(plan) : Number(plan?.km) || null;
   if (!plan && window.CURRENT_PLAN) out.push("This run falls outside the plan window.");
   else if (!plan) out.push(`${act.dist} km run.`);
   else if (!runKinds.includes(plan.kind)) out.push(`No run was planned today (${plan.label.toLowerCase()}). Extra runs are fine occasionally, but recovery days are part of the plan.`);
-  else if (plan.km) {
-    const diff = act.dist - plan.km;
-    if (Math.abs(diff) <= Math.max(0.5, plan.km * 0.08)) out.push(`Distance right on the planned ${plan.km} km.`);
-    else if (diff > 0) out.push(`${diff.toFixed(1)} km more than the planned ${plan.km} km. Fine now and then; don't let it become a habit while volume builds.`);
-    else out.push(`${Math.abs(diff).toFixed(1)} km short of the planned ${plan.km} km. No need to make it up.`);
+  else if (plannedKm > 0 && Number(act.dist) > 0.2) {
+    const diff = act.dist - plannedKm;
+    const plannedTxt = Number.isInteger(plannedKm) ? String(plannedKm) : plannedKm.toFixed(1);
+    if (Math.abs(diff) <= Math.max(0.5, plannedKm * 0.08)) out.push(`Distance right on the planned ${plannedTxt} km.`);
+    else if (diff > 0) out.push(`${diff.toFixed(1)} km more than the planned ${plannedTxt} km. Fine now and then; don't let it become a habit while volume builds.`);
+    else out.push(`${Math.abs(diff).toFixed(1)} km short of the planned ${plannedTxt} km. No need to make it up.`);
+  } else if (plannedKm > 0 && !(Number(act.dist) > 0.2)) {
+    const plannedTxt = Number.isInteger(plannedKm) ? String(plannedKm) : plannedKm.toFixed(1);
+    out.push(`Planned about ${plannedTxt} km (incl. warm-up / cool-down) — distance didn’t come through from the watch, so this compares on effort and timing instead.`);
   }
 
   if (pace && isEasy) {
@@ -1122,7 +1206,7 @@ function weekFeedback(week, acts, now) {
   const out = [];
   const s = weekStart(week.wk);
   const daysIn = Math.min(7, daysBetween(s, now) + 1);
-  const target = week.km;
+  const target = typeof weekPlannedRunKm === "function" ? weekPlannedRunKm(week) : week.km;
   const km = weekRunKm(week, acts);
   const weekActs = acts.filter((a) => a.date >= ymd(s) && a.date <= ymd(addDays(s, 6)));
 
@@ -2496,7 +2580,9 @@ function cloneWeekDays(week) {
   return (week.days || []).map(cloneDay);
 }
 
-function dayKm(day) {
+// Do not name this dayKm — a top-level function dayKm would overwrite
+// window.dayKm from plan-gen.js and recurse until "Maximum call stack size exceeded".
+function adaptDayKm(day) {
   if (typeof window.dayKm === "function") return window.dayKm(day);
   const n = Number(day?.km ?? day?.[2]);
   return Number.isFinite(n) && n > 0 ? n : 0;
@@ -2516,7 +2602,7 @@ function weekRunVolume(days) {
   return days.reduce((sum, d) => {
     const kind = dayKindOf(d);
     if (!["run", "quality", "long", "event", "race", "walkrun"].includes(kind)) return sum;
-    return sum + dayKm(d);
+    return sum + adaptDayKm(d);
   }, 0);
 }
 
@@ -2541,7 +2627,7 @@ function softenLabel(label, mode) {
 }
 
 function trimLongDay(day, factor = 0.88) {
-  const km = dayKm(day);
+  const km = adaptDayKm(day);
   let label = dayLabelOf(day);
   let nextKm = km;
   if (km > 0) {
@@ -2558,7 +2644,7 @@ function trimLongDay(day, factor = 0.88) {
 }
 
 function asEasyDay(day) {
-  const km = dayKm(day);
+  const km = adaptDayKm(day);
   const label = km > 0 ? `${km} km easy` : softenLabel(dayLabelOf(day) || "Easy run", "niggle");
   return makeAdaptedDay("run", label, { km: km > 0 ? km : undefined });
 }
@@ -2573,7 +2659,7 @@ function assessWeekSessions(week, acts, now) {
   const days = (week.days || []).map((day, i) => {
     const kind = dayKindOf(day);
     const label = dayLabelOf(day);
-    const km = dayKm(day) || null;
+    const km = adaptDayKm(day) || null;
     const ds = ymd(addDays(start, i));
     const busy = !!(typeof BUSY !== "undefined" && BUSY[ds]);
     const trainable = (typeof plannedSportCats === "function" ? plannedSportCats(kind) : []).length > 0;
@@ -2658,7 +2744,7 @@ function buildRescueProposal(assess) {
         0.75,
       );
       nextDays[slot.i] = makeAdaptedDay("long", dayLabelOf(shortened), {
-        km: dayKm(shortened) || undefined,
+        km: adaptDayKm(shortened) || undefined,
       });
       actions.push(`Move a shortened long to ${DAY_NAMES()[slot.i]}`);
       longPending = { i: slot.i };
@@ -2813,14 +2899,14 @@ function buildNiggleProposal(week, now) {
     } else if (kind === "run") {
       const easy = asEasyDay(day);
       nextDays[i] = makeAdaptedDay("run", softenLabel(dayLabelOf(easy), "niggle"), {
-        km: dayKm(easy) || undefined,
+        km: adaptDayKm(easy) || undefined,
       });
     } else if (kind === "brick") {
       nextDays[i] = makeAdaptedDay("brick", "Easy brick · keep short · easy run off the bike");
       actions.push(`${DAY_NAMES()[i]} brick shortened / easy`);
     } else if (kind === "bike" && isKeySession(kind, dayLabelOf(day))) {
       nextDays[i] = makeAdaptedDay("bike", softenLabel(dayLabelOf(day), "niggle"), {
-        km: dayKm(day) || undefined,
+        km: adaptDayKm(day) || undefined,
         hours: typeof window.dayHours === "function" ? window.dayHours(day) : undefined,
       });
       actions.push(`${DAY_NAMES()[i]} key bike — keep easy`);

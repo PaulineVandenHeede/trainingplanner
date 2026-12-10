@@ -1,4 +1,17 @@
 // Home week cards and day detail rendering (extracted from app.js).
+function isQuietExtraActivity(a) {
+  if (typeof activityIsQuietExtra === "function") return activityIsQuietExtra(a);
+  if (typeof activityIsCommute === "function") return activityIsCommute(a);
+  return a?.cat === "walk" || a?.cat === "ebike";
+}
+
+function unmatchedActivityTagHtml(a) {
+  if (isQuietExtraActivity(a)) {
+    return `<span class="match-tag recovery" title="${esc(tt("day.recoveryHint"))}">${esc(tt("day.recoveryTag"))}</span>`;
+  }
+  return `<span class="match-tag unmatched" title="${esc(tt("day.unmatchedHint"))}">${esc(tt("day.unmatched"))}</span>`;
+}
+
 function dayActivityMatchLine(a, dayMatch, planKind, opts = {}) {
   const claim = typeof activityPlanClaim === "function" ? activityPlanClaim(a) : null;
   const info = dayMatch?.byDatetime?.[a.datetime] || (claim?.planDate && opts.planDate && claim.planDate === opts.planDate ? claim.match : null);
@@ -28,16 +41,10 @@ function dayActivityMatchLine(a, dayMatch, planKind, opts = {}) {
         ${activityLine(a)} <span class="muted small-text">${esc(tt("day.matchedOtherDay", { day: forDay }))}</span>
       </div>`;
   }
-  // Walks / e-bikes on non-matching days stay quiet — not a failed training match.
-  if (a.cat === "walk" && !plannedSportCats(planKind).includes("walk")) {
-    return `<div class="actual k-${a.cat}">${activityLine(a)}</div>`;
-  }
-  if (a.cat === "ebike" && !plannedSportCats(planKind).includes("ebike")) {
-    return `<div class="actual k-${a.cat}">${activityLine(a)}</div>`;
-  }
+  // Low-effort / commute → Recovery. Intentional unmatched work → Extra.
   return `
-    <div class="actual k-${a.cat} is-unmatched">
-      <span class="match-tag unmatched" title="${esc(tt("day.unmatchedHint"))}">${esc(tt("day.unmatched"))}</span>
+    <div class="actual k-${a.cat} ${isQuietExtraActivity(a) ? "is-recovery" : "is-unmatched"}">
+      ${unmatchedActivityTagHtml(a)}
       ${activityLine(a)}
     </div>`;
 }
@@ -61,12 +68,14 @@ function matchedActsForDay(dayMatch, dayActs) {
 
 function dayRow(week, i, acts, now) {
   const day = week.days[i];
-  const kind = typeof dayKind === "function" ? dayKind(day) : (day?.kind || day?.[0]);
-  const rawLabel = typeof dayLabel === "function" ? dayLabel(day) : (day?.label || day?.[1] || "");
-  const km = typeof dayKm === "function" ? dayKm(day) : (Number(day?.km ?? day?.[2]) || null);
-  const hours = typeof dayHours === "function" ? dayHours(day) : (Number(day?.hours) || null);
-  const legs = typeof dayLegs === "function" ? dayLegs(day) : (day?.legs || null);
-  const label = fmtPlanLabel(rawLabel);
+  const kind = typeof window.dayKind === "function" ? window.dayKind(day) : (day?.kind || day?.[0]);
+  const rawLabel = typeof window.dayLabel === "function" ? window.dayLabel(day) : (day?.label || day?.[1] || "");
+  const km = typeof window.dayKm === "function" ? window.dayKm(day) : (Number(day?.km ?? day?.[2]) || null);
+  const hours = typeof window.dayHours === "function" ? window.dayHours(day) : (Number(day?.hours) || null);
+  const legs = typeof window.dayLegs === "function" ? window.dayLegs(day) : (day?.legs || null);
+  const label = typeof planLabelWithEstimate === "function"
+    ? planLabelWithEstimate(kind, rawLabel, km)
+    : fmtPlanLabel(rawLabel);
   const date = addDays(weekStart(week.wk), i);
   const ds = ymd(date);
   const dayActs = acts.filter((a) => a.date === ds);
@@ -109,12 +118,17 @@ function dayRow(week, i, acts, now) {
     ? `<span class="recovery-chip lvl-${rec.band}" title="${esc(tt("day.recovery"))} · ${esc(typeof recoveryDayLabel === "function" ? recoveryDayLabel(rec.band) : rec.band)} ${rec.score}">${esc(typeof recoveryActionLabel === "function" ? recoveryActionLabel(rec.band) : rec.score)}</span>`
     : "";
   const spacingNote = dayMatch.spacing?.text || dayMatch.match?.spacing?.text;
+  // Busy days: show Busy only in the week strip (planned sport chip is confusing).
+  // Day detail still keeps the planned session for coach rework.
+  const sessionLine = busy
+    ? ""
+    : `<div class="session"><span class="chip k-${kind}">${KIND_LABEL(kind)}</span><span class="label">${label}</span>${recoveryChip}${status}</div>`;
   return `
-    <li class="day clickable ${isToday ? "today" : ""} ${isPast ? "past" : ""} ${busy ? "busy" : ""} ${done ? "is-matched" : dayActs.length && wanted.length ? "has-unmatched" : ""}" data-date="${ds}" tabindex="0" role="button" title="${esc(hint)}">
+    <li class="day clickable ${isToday ? "today" : ""} ${isPast ? "past" : ""} ${busy ? "busy" : ""} ${done ? "is-matched" : dayActs.length && wanted.length && !busy ? "has-unmatched" : ""}" data-date="${ds}" tabindex="0" role="button" title="${esc(hint)}">
       <div class="day-date"><strong>${DAY_NAMES()[i]}</strong><span>${short(date)}</span></div>
       <div class="day-body">
         ${busy ? `<div class="busy-line"><span class="chip k-busy">${tt("common.busy")}</span>${busy.reason ? esc(busy.reason) : tt("day.noTraining")}</div>` : ""}
-        <div class="session"><span class="chip k-${kind}">${KIND_LABEL(kind)}</span><span class="label">${label}</span>${recoveryChip}${status}</div>
+        ${sessionLine}
         ${eventLines(week, i, ds)}
         ${shownActs.map((a) => dayActivityMatchLine(a, dayMatch, kind, { planDate: ds, showActDay: true })).join("")}
         ${spacingNote ? `<p class="muted small-text match-spacing">${esc(spacingNote)}</p>` : ""}
@@ -147,8 +161,11 @@ function loggedDayRow(i, start, acts, now) {
 function plannedSessionBar(plan, dayMatch, ds, { open = false, includeBusy = true, includeChecklist = true } = {}) {
   if (!plan) return "";
   const evs = typeof eventsOn === "function" ? eventsOn(ds) : [];
+  const displayLabel = typeof planLabelWithEstimate === "function"
+    ? planLabelWithEstimate(plan.kind, plan.label, plan.km)
+    : plan.label;
   const guides = evs.length ? [] : guidesFor(plan.kind, plan.label, plan.km);
-  const quietExtra = (a) => a.cat === "walk" || a.cat === "ebike";
+  const quietExtra = isQuietExtraActivity;
   let matchChip = "";
   if (dayMatch?.trainable && dayMatch.done) {
     const conf = dayMatch.match?.confidence || "low";
@@ -165,12 +182,13 @@ function plannedSessionBar(plan, dayMatch, ds, { open = false, includeBusy = tru
   const flexNotes = typeof matchSummaryExtras === "function" && dayMatch?.done
     ? matchSummaryExtras(dayMatch)
     : [];
+  const busy = includeBusy && BUSY[ds] && !(typeof eventsOn === "function" && eventsOn(ds).length);
   return `
     <details class="plan-session-bar"${open ? " open" : ""}>
       <summary>
-        <span class="chip k-${plan.kind}">${KIND_LABEL(plan.kind)}</span>
-        <span class="plan-session-label">${esc(plan.label)}</span>
-        ${matchChip}
+        <span class="chip k-${busy ? "busy" : plan.kind}">${busy ? tt("common.busy") : KIND_LABEL(plan.kind)}</span>
+        <span class="plan-session-label">${esc(busy ? `${tt("common.busy")} · ${displayLabel}` : displayLabel)}</span>
+        ${busy ? "" : matchChip}
         <span class="plan-session-hint muted">${esc(tt("day.plannedSessionTap"))}</span>
       </summary>
       <div class="plan-session-body">
@@ -199,13 +217,21 @@ function renderDayDetail(ds) {
   const evs = eventsOn(ds);
   const fromActivities = currentRoute() === "activities";
   const primary = dayActs[0] || walks[0] || ebikes[0] || null;
+  const busyDay = !fromActivities && BUSY[ds] && !(evs || []).length;
+  const planTitle = plan
+    ? (typeof planLabelWithEstimate === "function"
+      ? planLabelWithEstimate(plan.kind, plan.label, plan.km)
+      : plan.label)
+    : "";
   const title = fromActivities
     ? (primary?.title || (primary ? activityLine(primary) : tt("day.loggedDay")))
-    : plan
-      ? plan.label
-      : hasPlan()
-        ? "Outside the plan"
-        : (primary?.title || tt("day.loggedDay"));
+    : busyDay
+      ? tt("common.busy")
+      : plan
+        ? planTitle
+        : hasPlan()
+          ? "Outside the plan"
+          : (primary?.title || tt("day.loggedDay"));
 
   const activityMeta = (a, label, matchInfo, claim) => {
     const time = a.datetime.slice(11, 16);
@@ -219,12 +245,8 @@ function renderDayDetail(ds) {
       matchChip = `<span class="match-tag matched conf-${conf}" title="${esc([matchConfidenceLabel(conf), ...extras].filter(Boolean).join(" · "))}">${esc(tt("day.matched"))}</span>`;
     } else if (claim && claim.planDate !== ds) {
       matchChip = `<span class="match-tag matched" title="${esc(tt("day.matched"))}">${esc(tt("day.matched"))}</span>`;
-    } else if (
-      dayMatch.trainable
-      && (a.cat !== "walk" || plannedSportCats(plan?.kind).includes("walk"))
-      && (a.cat !== "ebike" || plannedSportCats(plan?.kind).includes("ebike"))
-    ) {
-      matchChip = `<span class="match-tag unmatched" title="${esc(tt("day.unmatchedHint"))}">${esc(tt("day.unmatched"))}</span>`;
+    } else if (dayMatch.trainable) {
+      matchChip = unmatchedActivityTagHtml(a);
     }
     return `
       <div class="activity-head">
@@ -243,8 +265,9 @@ function renderDayDetail(ds) {
     const matchInfo = dayMatch.byDatetime[a.datetime] || null;
     const feedbackPlan = matchInfo ? plan : (claim?.plan || null);
     const unmatched = !matchInfo && !claim && dayMatch.trainable;
+    const quiet = unmatched && isQuietExtraActivity(a);
     return `
-      <section class="activity k-${a.cat} ${matchInfo || (claim && claim.planDate === ds) ? `is-matched conf-${(matchInfo || claim.match)?.confidence || "low"}` : unmatched ? "is-unmatched" : ""}">
+      <section class="activity k-${a.cat} ${matchInfo || (claim && claim.planDate === ds) ? `is-matched conf-${(matchInfo || claim.match)?.confidence || "low"}` : quiet ? "is-recovery" : unmatched ? "is-unmatched" : ""}">
         ${activityMeta(a, a.title || activityLine(a), matchInfo, claim)}
         ${typeof activityHighlightStats === "function" ? activityHighlightStats(a) : ""}
         ${typeof activityPaceGraph === "function" ? activityPaceGraph(a) : ""}
@@ -285,7 +308,7 @@ function renderDayDetail(ds) {
   // Agenda event cards already include today’s disciplines + game plan — skip duplicate guides.
   const guides = evs.length ? [] : (plan ? guidesFor(plan.kind, plan.label, plan.km) : []);
   const showGuidesOpen = !dayActs.length;
-  const quietExtra = (a) => a.cat === "walk" || a.cat === "ebike";
+  const quietExtra = isQuietExtraActivity;
   const flexBits = typeof matchSummaryExtras === "function" && dayMatch.done ? matchSummaryExtras(dayMatch) : [];
   const matchSummary = !fromActivities && dayMatch.trainable && dayMatch.done
     ? `<p class="match-summary conf-${dayMatch.match?.confidence || "low"}"><span class="match-tag matched">${esc(tt("day.matched"))}</span> ${esc([matchConfidenceLabel(dayMatch.match?.confidence), ...flexBits].filter(Boolean).join(" · "))}${dayMatch.unmatched.some((a) => !quietExtra(a)) ? ` · ${esc(tt("day.extraLogged"))}` : ""}</p>`
@@ -308,7 +331,9 @@ function renderDayDetail(ds) {
 
   const heading = fromActivities
     ? `<h2>${primary ? `<span class="chip k-${primary.cat}">${KIND_LABEL(primary.cat) || primary.cat}</span> ` : ""}${esc(title)}</h2>`
-    : `<h2>${plan ? `<span class="chip k-${plan.kind}">${KIND_LABEL(plan.kind)}</span> ` : ""}${esc(title)}</h2>`;
+    : busyDay
+      ? `<h2><span class="chip k-busy">${tt("common.busy")}</span> ${esc(planTitle || title)}</h2>`
+      : `<h2>${plan ? `<span class="chip k-${plan.kind}">${KIND_LABEL(plan.kind)}</span> ` : ""}${esc(title)}</h2>`;
 
   return `
     <header class="dialog-head">
@@ -400,8 +425,10 @@ function weekCard(week, acts, now, title, opts = {}) {
   const s = weekStart(week.wk), e = addDays(s, 6);
   const actual = weekRunKm(week, acts);
   const showActual = s <= now;
-  const pct = Math.min(100, Math.round((actual / week.km) * 100));
+  const planned = typeof weekPlannedRunKm === "function" ? weekPlannedRunKm(week) : (Number(week.km) || 0);
+  const pct = planned > 0 ? Math.min(100, Math.round((actual / planned) * 100)) : 0;
   const hideNote = !!opts.hideNote;
+  const plannedTxt = fmtDist(planned, planned % 1 ? 1 : 0);
   return `
     <section class="card">
       <div class="card-head">
@@ -412,13 +439,13 @@ function weekCard(week, acts, now, title, opts = {}) {
         <span class="pill p-${week.phase}">${week.phase}</span>
       </div>
       <div class="targets">
-        <div><span>${tt("home.targetRun")}</span><strong>${fmtDistWithUnit(week.km, 0)}</strong></div>
+        <div><span>${tt("home.targetRun")}</span><strong>${fmtDistWithUnit(planned, planned % 1 ? 1 : 0)}</strong></div>
         <div><span>${tt("home.targetLong")}</span><strong>${fmtDistWithUnit(week.long, 0)}</strong></div>
         ${extraSportTargets(week)}
       </div>
       ${showActual ? `
         <div class="progress">
-          <div class="progress-label">${tt("home.loggedRun", { unit: distUnit() })} <strong>${fmtDist(actual, 1)}</strong> / ${fmtDist(week.km, 0)}</div>
+          <div class="progress-label">${tt("home.loggedRun", { unit: distUnit() })} <strong>${fmtDist(actual, 1)}</strong> / ${plannedTxt}</div>
           <div class="bar"><div style="width:${pct}%"></div></div>
         </div>` : ""}
       ${!hideNote && week.note ? `<p class="note">${week.note}</p>` : ""}
@@ -641,7 +668,7 @@ function todayMoveCandidates(plan) {
   const free = freeDaysInWeek(plan.week, plan.i);
   if (!free.length) return [];
   const longIdx = plan.week.days.findIndex((d, j) => {
-    const k = typeof dayKind === "function" ? dayKind(d) : (d?.kind || d?.[0]);
+    const k = typeof window.dayKind === "function" ? window.dayKind(d) : (d?.kind || d?.[0]);
     return j !== plan.i && ["long", "event", "race", "brick"].includes(k);
   });
   const notNextToLong = free.filter((d) => longIdx === -1 || Math.abs(d.i - longIdx) > 1);
@@ -821,10 +848,15 @@ function todaySessionCard(acts, now) {
     statusClass = "free";
   }
 
+  const planTitle = plan
+    ? (typeof planLabelWithEstimate === "function"
+      ? planLabelWithEstimate(plan.kind, plan.label, plan.km)
+      : plan.label)
+    : "";
   const title = busy
     ? tt("common.busy")
     : plan
-      ? plan.label
+      ? planTitle
       : dayActs[0]?.title || tt("home.todayFree");
   const chip = busy
     ? `<span class="chip k-busy">${tt("common.busy")}</span>`
