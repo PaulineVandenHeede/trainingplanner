@@ -2432,11 +2432,13 @@ function paceGraph(plan) {
     ? `<div class="pace-export">${watch.button}</div>`
     : "";
 
+  const titleKm = Math.round(totalKm * 10) / 10;
+  const titleKmTxt = typeof fmtDist === "function" ? fmtDist(titleKm, 1) : String(titleKm);
   return `
     <section class="pace-card">
       <div class="pace-head">
         <div>
-          <h3>${esc(profile.title)}</h3>
+          <h3>${esc(profile.title)} · ~${esc(titleKmTxt)} ${esc(typeof distUnit === "function" ? distUnit() : "km")}</h3>
           <p class="muted">${esc(tt("pace.overviewLead"))}</p>
           ${estimate ? `<p class="pace-estimate">${esc(tt("pace.estimate", { summary: estimate }))}</p>` : ""}
         </div>

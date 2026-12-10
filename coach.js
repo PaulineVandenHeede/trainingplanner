@@ -653,16 +653,52 @@ function minutesToKm(minutes, zone) {
   return minutes / (paceZones()[zone].sec / 60);
 }
 
-/** Cool-down km after the main set — keep in sync with workout-export coolDownMeters. */
+/**
+ * Cool-down km after the main set — keep in sync with workout-export coolDownMeters.
+ *
+ * Design (practical coaching convention, not a literature prescription):
+ * - Prefer filling leftover planned volume after warm-up + work + recoveries.
+ * - If the athlete’s paces already consume that budget (common on short quality
+ *   days for slower runners), still keep a floor cool-down of 1.5 km so the
+ *   graph / estimate match what we send to the watch.
+ */
 function coolDownKm(totalKm, usedKm) {
   const left = Math.round(((Number(totalKm) || 0) - (Number(usedKm) || 0)) * 100) / 100;
-  // Always keep a cool-down on structured sessions. Timed reps sized from the
-  // athlete's paces can consume the whole planned km (especially slower athletes),
-  // which used to drop the cool-down from the graph/estimate while the watch
-  // export still appended ~1.5 km.
   if (left >= 0.3) return left;
   return 1.5;
 }
+
+/** Estimated total km from sessionProfile segments (includes warm-up / cool-down). */
+function sessionEstimatedKm(kind, label, km) {
+  if (typeof sessionProfile !== "function") return null;
+  const profile = sessionProfile(kind, label, km);
+  if (!profile?.segments?.length) return null;
+  const total = profile.segments.reduce((sum, s) => sum + (Number(s.km) || 0), 0);
+  if (!(total > 0)) return null;
+  return Math.round(total * 10) / 10;
+}
+window.sessionEstimatedKm = sessionEstimatedKm;
+
+/**
+ * Rewrite "Run ~5 · …" style labels when the structured estimate (WU+work+CD)
+ * clearly exceeds the plan-day km budget stored on the week.
+ */
+function planLabelWithEstimate(kind, label, km) {
+  const text = typeof fmtPlanLabel === "function" ? fmtPlanLabel(label) : String(label || "");
+  const est = sessionEstimatedKm(kind, label, km);
+  if (!(est > 0)) return text;
+  const planned = Number(km) || 0;
+  if (planned > 0 && est <= planned + 0.35) return text;
+  const estTxt = typeof fmtDist === "function" ? fmtDist(est, 1) : String(est);
+  if (/^Run\s*~?\s*[\d.]+/i.test(text)) {
+    return text.replace(/^Run\s*~?\s*[\d.]+/i, `Run ~${estTxt}`);
+  }
+  if (/^Quality\s+[\d.]+/i.test(text)) {
+    return text.replace(/^Quality\s+[\d.]+/i, `Quality ~${estTxt}`);
+  }
+  return text;
+}
+window.planLabelWithEstimate = planLabelWithEstimate;
 
 function finishSegments(raw, totalKm) {
   const segments = raw.map((s) => {

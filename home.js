@@ -67,7 +67,9 @@ function dayRow(week, i, acts, now) {
   const km = typeof window.dayKm === "function" ? window.dayKm(day) : (Number(day?.km ?? day?.[2]) || null);
   const hours = typeof window.dayHours === "function" ? window.dayHours(day) : (Number(day?.hours) || null);
   const legs = typeof window.dayLegs === "function" ? window.dayLegs(day) : (day?.legs || null);
-  const label = fmtPlanLabel(rawLabel);
+  const label = typeof planLabelWithEstimate === "function"
+    ? planLabelWithEstimate(kind, rawLabel, km)
+    : fmtPlanLabel(rawLabel);
   const date = addDays(weekStart(week.wk), i);
   const ds = ymd(date);
   const dayActs = acts.filter((a) => a.date === ds);
@@ -110,12 +112,17 @@ function dayRow(week, i, acts, now) {
     ? `<span class="recovery-chip lvl-${rec.band}" title="${esc(tt("day.recovery"))} · ${esc(typeof recoveryDayLabel === "function" ? recoveryDayLabel(rec.band) : rec.band)} ${rec.score}">${esc(typeof recoveryActionLabel === "function" ? recoveryActionLabel(rec.band) : rec.score)}</span>`
     : "";
   const spacingNote = dayMatch.spacing?.text || dayMatch.match?.spacing?.text;
+  // Busy days: show Busy only in the week strip (planned sport chip is confusing).
+  // Day detail still keeps the planned session for coach rework.
+  const sessionLine = busy
+    ? ""
+    : `<div class="session"><span class="chip k-${kind}">${KIND_LABEL(kind)}</span><span class="label">${label}</span>${recoveryChip}${status}</div>`;
   return `
-    <li class="day clickable ${isToday ? "today" : ""} ${isPast ? "past" : ""} ${busy ? "busy" : ""} ${done ? "is-matched" : dayActs.length && wanted.length ? "has-unmatched" : ""}" data-date="${ds}" tabindex="0" role="button" title="${esc(hint)}">
+    <li class="day clickable ${isToday ? "today" : ""} ${isPast ? "past" : ""} ${busy ? "busy" : ""} ${done ? "is-matched" : dayActs.length && wanted.length && !busy ? "has-unmatched" : ""}" data-date="${ds}" tabindex="0" role="button" title="${esc(hint)}">
       <div class="day-date"><strong>${DAY_NAMES()[i]}</strong><span>${short(date)}</span></div>
       <div class="day-body">
         ${busy ? `<div class="busy-line"><span class="chip k-busy">${tt("common.busy")}</span>${busy.reason ? esc(busy.reason) : tt("day.noTraining")}</div>` : ""}
-        <div class="session"><span class="chip k-${kind}">${KIND_LABEL(kind)}</span><span class="label">${label}</span>${recoveryChip}${status}</div>
+        ${sessionLine}
         ${eventLines(week, i, ds)}
         ${shownActs.map((a) => dayActivityMatchLine(a, dayMatch, kind, { planDate: ds, showActDay: true })).join("")}
         ${spacingNote ? `<p class="muted small-text match-spacing">${esc(spacingNote)}</p>` : ""}
@@ -148,6 +155,9 @@ function loggedDayRow(i, start, acts, now) {
 function plannedSessionBar(plan, dayMatch, ds, { open = false, includeBusy = true, includeChecklist = true } = {}) {
   if (!plan) return "";
   const evs = typeof eventsOn === "function" ? eventsOn(ds) : [];
+  const displayLabel = typeof planLabelWithEstimate === "function"
+    ? planLabelWithEstimate(plan.kind, plan.label, plan.km)
+    : plan.label;
   const guides = evs.length ? [] : guidesFor(plan.kind, plan.label, plan.km);
   const quietExtra = (a) => typeof activityIsCommute === "function"
     ? activityIsCommute(a)
@@ -168,12 +178,13 @@ function plannedSessionBar(plan, dayMatch, ds, { open = false, includeBusy = tru
   const flexNotes = typeof matchSummaryExtras === "function" && dayMatch?.done
     ? matchSummaryExtras(dayMatch)
     : [];
+  const busy = includeBusy && BUSY[ds] && !(typeof eventsOn === "function" && eventsOn(ds).length);
   return `
     <details class="plan-session-bar"${open ? " open" : ""}>
       <summary>
-        <span class="chip k-${plan.kind}">${KIND_LABEL(plan.kind)}</span>
-        <span class="plan-session-label">${esc(plan.label)}</span>
-        ${matchChip}
+        <span class="chip k-${busy ? "busy" : plan.kind}">${busy ? tt("common.busy") : KIND_LABEL(plan.kind)}</span>
+        <span class="plan-session-label">${esc(busy ? `${tt("common.busy")} · ${displayLabel}` : displayLabel)}</span>
+        ${busy ? "" : matchChip}
         <span class="plan-session-hint muted">${esc(tt("day.plannedSessionTap"))}</span>
       </summary>
       <div class="plan-session-body">
@@ -202,13 +213,21 @@ function renderDayDetail(ds) {
   const evs = eventsOn(ds);
   const fromActivities = currentRoute() === "activities";
   const primary = dayActs[0] || walks[0] || ebikes[0] || null;
+  const busyDay = !fromActivities && BUSY[ds] && !(evs || []).length;
+  const planTitle = plan
+    ? (typeof planLabelWithEstimate === "function"
+      ? planLabelWithEstimate(plan.kind, plan.label, plan.km)
+      : plan.label)
+    : "";
   const title = fromActivities
     ? (primary?.title || (primary ? activityLine(primary) : tt("day.loggedDay")))
-    : plan
-      ? plan.label
-      : hasPlan()
-        ? "Outside the plan"
-        : (primary?.title || tt("day.loggedDay"));
+    : busyDay
+      ? tt("common.busy")
+      : plan
+        ? planTitle
+        : hasPlan()
+          ? "Outside the plan"
+          : (primary?.title || tt("day.loggedDay"));
 
   const activityMeta = (a, label, matchInfo, claim) => {
     const time = a.datetime.slice(11, 16);
@@ -313,7 +332,9 @@ function renderDayDetail(ds) {
 
   const heading = fromActivities
     ? `<h2>${primary ? `<span class="chip k-${primary.cat}">${KIND_LABEL(primary.cat) || primary.cat}</span> ` : ""}${esc(title)}</h2>`
-    : `<h2>${plan ? `<span class="chip k-${plan.kind}">${KIND_LABEL(plan.kind)}</span> ` : ""}${esc(title)}</h2>`;
+    : busyDay
+      ? `<h2><span class="chip k-busy">${tt("common.busy")}</span> ${esc(planTitle || title)}</h2>`
+      : `<h2>${plan ? `<span class="chip k-${plan.kind}">${KIND_LABEL(plan.kind)}</span> ` : ""}${esc(title)}</h2>`;
 
   return `
     <header class="dialog-head">
@@ -826,10 +847,15 @@ function todaySessionCard(acts, now) {
     statusClass = "free";
   }
 
+  const planTitle = plan
+    ? (typeof planLabelWithEstimate === "function"
+      ? planLabelWithEstimate(plan.kind, plan.label, plan.km)
+      : plan.label)
+    : "";
   const title = busy
     ? tt("common.busy")
     : plan
-      ? plan.label
+      ? planTitle
       : dayActs[0]?.title || tt("home.todayFree");
   const chip = busy
     ? `<span class="chip k-busy">${tt("common.busy")}</span>`
