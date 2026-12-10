@@ -348,6 +348,8 @@ async function mapStravaToRow(
   const title = String(src.name || resolved.name);
   const id = Number(src.id);
   const workoutType = src.workout_type;
+  const commuteRaw = src.commute;
+  const trainerRaw = src.trainer;
   const distDisplay = distance == null
     ? ""
     : String(cat === "swim" ? Math.round(distance) : Number(distance.toFixed(2)));
@@ -368,6 +370,14 @@ async function mapStravaToRow(
     typeFamily: resolved.family,
   };
   if (workoutType != null && workoutType !== "") raw.stravaWorkoutType = workoutType;
+  if (typeof commuteRaw === "boolean") {
+    raw.commute = commuteRaw;
+    raw.stravaCommute = commuteRaw;
+  }
+  if (typeof trainerRaw === "boolean") {
+    raw.trainer = trainerRaw;
+    raw.stravaTrainer = trainerRaw;
+  }
   const splits = extractStravaSplits(detail || summary, cat);
   if (splits.length) raw.splits = splits;
 

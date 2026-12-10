@@ -439,14 +439,27 @@ function garminLastSyncLabel() {
   return `${day}${time}`;
 }
 
+function sanitizeGarminError(message) {
+  const raw = String(message || "").trim();
+  if (!raw) return "";
+  // Older failures stored HTML gateway pages from Garmin 502/504 responses.
+  if (/<!DOCTYPE|<html|ie6 oldie/i.test(raw)) {
+    return "Garmin was temporarily unavailable. Tap Sync again.";
+  }
+  if (raw.length > 220) return `${raw.slice(0, 200).trim()}…`;
+  return raw;
+}
+
 function garminStatusLine() {
   if (!GARMIN.loaded) return "Checking connection…";
   if (!GARMIN.connected) {
-    if (GARMIN.lastError) return GARMIN.lastError;
+    if (GARMIN.lastError) return sanitizeGarminError(GARMIN.lastError);
     return "Not connected. Create a Personal API key on Garmin Connect, then paste it below.";
   }
   const when = garminLastSyncLabel();
-  if (GARMIN.lastError) return `Last sync failed${when ? ` (${when})` : ""}: ${GARMIN.lastError}`;
+  if (GARMIN.lastError) {
+    return `Last sync failed${when ? ` (${when})` : ""}: ${sanitizeGarminError(GARMIN.lastError)}`;
+  }
   if (GARMIN.lastSyncStatus) return `${when ? `Last sync ${when} · ` : ""}${GARMIN.lastSyncStatus}`;
   return "Connected. Sync to pull sessions from Garmin Connect.";
 }
@@ -709,7 +722,7 @@ async function runPullToRefresh() {
 }
 window.runPullToRefresh = runPullToRefresh;
 
-/** Once per app open: sync connected Garmin/Strava if they haven't synced today. */
+/** Kept for compatibility; boot/refresh must not device-sync. Use Sync / Connections instead. */
 window.AUTO_SYNC_TRIED = false;
 
 function connectionNeedsTodaySync(status) {
@@ -719,52 +732,8 @@ function connectionNeedsTodaySync(status) {
 }
 
 async function maybeAutoSyncConnections() {
-  if (typeof window.isViewingAsUser === "function" && window.isViewingAsUser()) return false;
-  if (window.AUTO_SYNC_TRIED) return false;
-  const route = typeof currentRoute === "function" ? currentRoute() : "";
-  if (route === "setup" || route === "create-plan") return false;
-  window.AUTO_SYNC_TRIED = true;
-
-  if (!GARMIN.loaded || !STRAVA.loaded) {
-    await Promise.all([
-      GARMIN.loaded ? Promise.resolve() : loadGarminStatus(),
-      STRAVA.loaded ? Promise.resolve() : loadStravaStatus(),
-    ]);
-  }
-  const needGarmin = connectionNeedsTodaySync(GARMIN);
-  const needStrava = connectionNeedsTodaySync(STRAVA);
-  if (!needGarmin && !needStrava) return false;
-
-  setSyncButtonsDisabled(true);
-  if (typeof updateNavSyncButton === "function") updateNavSyncButton();
-  const messages = [];
-  try {
-    if (needGarmin) {
-      try {
-        messages.push(await performGarminSync());
-      } catch (err) {
-        GARMIN.lastError = err?.message || "Garmin sync failed.";
-      }
-    }
-    if (needStrava) {
-      try {
-        messages.push(await performStravaSync());
-      } catch (err) {
-        STRAVA.lastError = err?.message || "Strava sync failed.";
-      }
-    }
-    try {
-      if (typeof window.refreshFitnessPaces === "function") await window.refreshFitnessPaces(ACTS);
-    } catch { /* keep existing paces */ }
-    if (typeof render === "function") render(true);
-    // Quiet unless something new came in.
-    const news = messages.filter((m) => /Synced \d+ new/i.test(m));
-    if (news.length && typeof toast === "function") toast(news.join(" "));
-  } finally {
-    setSyncButtonsDisabled(false);
-    if (typeof updateNavSyncButton === "function") updateNavSyncButton();
-  }
-  return true;
+  // Intentionally a no-op: refreshing / rebooting the app must not pull Garmin or Strava.
+  return false;
 }
 window.maybeAutoSyncConnections = maybeAutoSyncConnections;
 

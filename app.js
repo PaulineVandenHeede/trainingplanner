@@ -160,14 +160,164 @@ function matchDistanceScore(planned, act) {
   return { points, relErr };
 }
 
+/** Commute / recovery bike rides stay under this — longer is real training. */
+const QUIET_BIKE_MAX_KM = 30;
+
+function activityDistKm(act) {
+  const d = Number(act?.dist);
+  return Number.isFinite(d) && d > 0.2 ? d : null;
+}
+
+/**
+ * Commute signal for quiet tagging / match rejection.
+ * Prefer Strava's commute flag or explicit commute words — not auto-titles
+ * (Apple/Strava name almost everything "Ochtendrit"). Distance caps long rides.
+ */
+function activityIsCommute(act) {
+  const dist = activityDistKm(act);
+  if (dist != null && dist > QUIET_BIKE_MAX_KM && (act?.cat === "bike" || act?.cat === "ebike")) {
+    return false;
+  }
+  const raw = act?.raw || {};
+  if (raw.commute === true || raw.stravaCommute === true) return true;
+  if (raw.commute === false || raw.stravaCommute === false) return false;
+  const title = String(act?.title || raw.Title || "").toLowerCase().trim();
+  // Explicit intent only — ignore generic auto-titles like Ochtendrit / Avondwandeling.
+  if (/\b(commute|woon-?werk|naar het werk|from work|to work)\b/i.test(title)) return true;
+  return false;
+}
+window.activityIsCommute = activityIsCommute;
+
+function activityAvgHr(act) {
+  const fromAct = Number(act?.hr);
+  if (Number.isFinite(fromAct) && fromAct >= 60) return fromAct;
+  const raw = Number(act?.raw?.["Avg HR"]);
+  if (Number.isFinite(raw) && raw >= 60) return raw;
+  return null;
+}
+
+function activitySessionMaxHr(act) {
+  const raw = Number(act?.raw?.["Max HR"]);
+  return Number.isFinite(raw) && raw >= 100 ? raw : null;
+}
+
+/** Athlete max HR for effort math — prefer profile zones, not a single-session spike. */
+function activityMaxHrHint(act) {
+  if (typeof trainingMetrics === "function") {
+    const max = Number(trainingMetrics()?.max_hr);
+    if (max >= 150) return max;
+  }
+  const sessionMax = activitySessionMaxHr(act);
+  const avg = activityAvgHr(act);
+  // Ignore spike maxes (common on intervals) — they make avg/max look falsely easy.
+  if (sessionMax && avg && sessionMax > avg + 35) return null;
+  return sessionMax;
+}
+
+/** 0–1 aerobic load guess from HR (+ zones when present). Null when HR is unusable. */
+function activityEffortFrac(act) {
+  const hr = activityAvgHr(act);
+  if (!(hr >= 90)) return null;
+  const maxHint = activityMaxHrHint(act) || hr + 40;
+  if (typeof effortFraction === "function") return effortFraction(hr, maxHint, act);
+  if (maxHint > hr) return Math.max(0.55, Math.min(0.98, hr / maxHint));
+  return null;
+}
+
+function activityLooksLikeHardWork(act) {
+  if (!act) return false;
+  const sessionMax = activitySessionMaxHr(act);
+  const avg = activityAvgHr(act);
+  if (sessionMax >= 155) return true;
+  if (sessionMax && avg && sessionMax >= avg + 25) return true;
+  const wt = Number(act?.raw?.stravaWorkoutType);
+  if (wt === 1 || wt === 2 || wt === 3) return true;
+  const title = String(act?.title || act?.raw?.Title || "").toLowerCase();
+  if (/\b(interval|tempo|threshold|quality|workout|strides|vo2|reps?)\b/.test(title)) return true;
+  return false;
+}
+
+/**
+ * Low-effort transport / recovery only.
+ * Bikes: distance matters most (≤30 km). Auto-titles are ignored.
+ * Apple often stores ~0 km — then duration is the stand-in (long rides ≠ recovery).
+ */
+function activityIsLowEffort(act) {
+  if (!act) return false;
+  const sec = durationSec(act.time);
+  const dist = activityDistKm(act);
+
+  if (act.cat === "bike" || act.cat === "ebike") {
+    if (dist != null && dist > QUIET_BIKE_MAX_KM) return false;
+    // No usable distance (common from Apple): a long ride is still training.
+    if (dist == null && sec >= 75 * 60) return false;
+    if (activityLooksLikeHardWork(act)) return false;
+  }
+
+  if (act.cat === "run" || act.cat === "swim") {
+    if (activityLooksLikeHardWork(act)) return false;
+    if (sec >= 50 * 60) return false;
+  }
+
+  const frac = activityEffortFrac(act);
+  if (frac != null) {
+    if (act.cat === "run" || act.cat === "swim") return frac <= 0.65;
+    if (act.cat === "bike" || act.cat === "ebike") {
+      // Easy short-ish bike only — distance already capped above.
+      return frac <= 0.70 && (dist == null || dist <= QUIET_BIKE_MAX_KM);
+    }
+    return frac <= 0.70;
+  }
+
+  if (!(sec > 0)) return false;
+  if (act.cat === "walk") return sec <= 55 * 60;
+  if (act.cat === "ebike" || act.cat === "bike") {
+    // No HR: short duration + under 30 km (or unknown km) counts as recovery transport.
+    if (dist != null && dist > QUIET_BIKE_MAX_KM) return false;
+    return sec <= 45 * 60;
+  }
+  return false;
+}
+window.activityIsLowEffort = activityIsLowEffort;
+
+/** Quiet extras: commute or low-effort — not intentional bonus training. */
+function activityIsQuietExtra(act) {
+  if ((act?.cat === "bike" || act?.cat === "ebike") && activityDistKm(act) > QUIET_BIKE_MAX_KM) {
+    return false;
+  }
+  return activityIsCommute(act) || activityIsLowEffort(act);
+}
+window.activityIsQuietExtra = activityIsQuietExtra;
+
 function scoreActivityAgainstPlan(act, plan) {
   if (!act || !plan) return null;
   const wanted = plannedSportCats(plan.kind);
   if (!wanted.length || !wanted.includes(act.cat)) return null;
+  // Commutes / easy transport should not satisfy a planned training session.
+  const commute = activityIsCommute(act);
+  const lowEffort = activityIsLowEffort(act);
+  if (commute && plan.kind !== "walk" && plan.kind !== "ebike") return null;
+  // Low-effort sessions shouldn't claim quality / long / race / brick.
+  if (lowEffort && MATCH_SPACING_HARD_KINDS.has(plan.kind)) return null;
+  // Short easy bike rides also shouldn't fill a planned bike training day.
+  if (lowEffort && plan.kind === "bike" && durationSec(act.time) > 0 && durationSec(act.time) < 50 * 60) {
+    return null;
+  }
   const planned = parsePlannedDistance(plan);
   const dist = matchDistanceScore(planned, act);
   const time = matchTimeBonus(plan, act);
-  const score = Math.min(100, MATCH_SPORT_SCORE + dist.points + time);
+  let score = Math.min(100, MATCH_SPORT_SCORE + dist.points + time);
+  // Walk/ebike plan days may still accept a commute, but never as a high-confidence hit.
+  if (commute) score = Math.min(score, 50);
+  else if (lowEffort) score = Math.min(score, 58);
+  // Quality / long / race / brick usually need distance. Apple Watch often stores ~0 km —
+  // then allow a same-sport, real-length session with a usable time-of-day bonus.
+  if (MATCH_SPACING_HARD_KINDS.has(plan.kind) && !(planned?.value > 0 && dist.points >= 12)) {
+    const missingDist = !(Number(act.dist) > 0.2);
+    const sec = durationSec(act.time);
+    if (!(missingDist && sec >= 25 * 60 && time >= 4 && act.cat === "run")) return null;
+    score = Math.min(score, 64);
+  }
   const confidence = score >= 78 ? "high" : score >= 55 ? "medium" : "low";
   return {
     score,
@@ -175,6 +325,7 @@ function scoreActivityAgainstPlan(act, plan) {
     sportOk: true,
     relErr: dist.relErr,
     plannedDist: planned,
+    commute,
   };
 }
 
@@ -387,6 +538,12 @@ function buildPlanMatchIndex(allActs) {
   const candidates = [];
 
   for (const { plan, ds } of planDays) {
+    // Busy days stay unmatched — do not let their planned session claim an activity
+    // on another day (e.g. Sunday bike marked busy grabbing Monday's commute ride).
+    // Agenda events own the day and clear the busy overlay in the UI.
+    const hasAgendaEvent = typeof eventsOn === "function" && eventsOn(ds).length > 0;
+    if (!hasAgendaEvent && typeof BUSY !== "undefined" && BUSY[ds]) continue;
+
     const planDate = parseDate(ds);
     // Group multi-leg sports by the actual calendar day they were done.
     for (let delta = -MATCH_FLEX_DAYS; delta <= MATCH_FLEX_DAYS; delta++) {
@@ -397,6 +554,9 @@ function buildPlanMatchIndex(allActs) {
       if (!hit) continue;
       if (plan.kind === "brick" && !hit.done && !hit.partial) continue;
       const adjusted = hit.score - Math.abs(delta) * MATCH_OFFSET_PENALTY;
+      // Off-day claims need a credible score so sport-only filler days (bike "—")
+      // cannot steal a neighbouring commute.
+      if (delta !== 0 && adjusted < 55) continue;
       // Prefer complete bricks over partial when assigning.
       const completeness = plan.kind === "brick" ? (hit.done ? 2 : 1) : 2;
       candidates.push({
@@ -483,13 +643,16 @@ function planMatchIndexKey(acts) {
   const tail = list.length ? list[list.length - 1]?.datetime || "" : "";
   const weeks = typeof WEEKS !== "undefined" && Array.isArray(WEEKS) ? WEEKS : [];
   const start = typeof START !== "undefined" && START ? ymd(START) : "";
+  const busyKey = typeof BUSY !== "undefined" && BUSY
+    ? Object.keys(BUSY).sort().join(",")
+    : "";
   const fingerprint = weeks.map((w) => (w.days || []).map((d) => {
     const kind = typeof window.dayKind === "function" ? window.dayKind(d) : (d?.kind || d?.[0] || "");
     const km = typeof window.dayKm === "function" ? window.dayKm(d) : (d?.km ?? d?.[2] ?? "");
     const hours = typeof window.dayHours === "function" ? window.dayHours(d) : (d?.hours ?? "");
     return `${kind}:${km}:${hours}`;
   }).join(",")).join("|");
-  return `${list.length}:${head}:${mid}:${tail}:${weeks.length}:${start}:${fingerprint}`;
+  return `${list.length}:${head}:${mid}:${tail}:${weeks.length}:${start}:${busyKey}:${fingerprint}`;
 }
 
 function invalidatePlanMatchIndex() {
@@ -2415,11 +2578,13 @@ function paceGraph(plan) {
     ? `<div class="pace-export">${watch.button}</div>`
     : "";
 
+  const titleKm = Math.round(totalKm * 10) / 10;
+  const titleKmTxt = typeof fmtDist === "function" ? fmtDist(titleKm, 1) : String(titleKm);
   return `
     <section class="pace-card">
       <div class="pace-head">
         <div>
-          <h3>${esc(profile.title)}</h3>
+          <h3>${esc(profile.title)} · ~${esc(titleKmTxt)} ${esc(typeof distUnit === "function" ? distUnit() : "km")}</h3>
           <p class="muted">${esc(tt("pace.overviewLead"))}</p>
           ${estimate ? `<p class="pace-estimate">${esc(tt("pace.estimate", { summary: estimate }))}</p>` : ""}
         </div>
@@ -5000,14 +5165,17 @@ function renderVolumeCard(acts, now) {
 
 function weekKmSummary(w, acts, now) {
   const s = weekStart(w.wk);
-  if (s > now) return `<span class="km"><strong>${fmtDist(w.km, 0)}</strong> ${distUnit()} planned · long ${fmtDist(w.long, 0)}</span>`;
+  const planned = typeof weekPlannedRunKm === "function" ? weekPlannedRunKm(w) : (Number(w.km) || 0);
+  if (s > now) {
+    return `<span class="km"><strong>${fmtDist(planned, planned % 1 ? 1 : 0)}</strong> ${distUnit()} planned · long ${fmtDist(w.long, 0)}</span>`;
+  }
   const logged = weekRunKm(w, acts);
-  const pct = Math.round((logged / w.km) * 100);
+  const pct = planned > 0 ? Math.round((logged / planned) * 100) : 0;
   const inProgress = w.wk === weekOf(now) && ymd(now) !== ymd(addDays(s, 6));
   const level = inProgress ? "live" : pct >= 90 ? "good" : pct >= 60 ? "ok" : "low";
   return `
-    <span class="km logged lvl-${level}" title="${fmtDist(logged, 1)} of ${fmtDist(w.km, 0)} ${distUnit()} run${inProgress ? " (week in progress)" : ""}">
-      <span class="km-nums"><strong>${fmtDist(logged, 1)}</strong> / ${fmtDist(w.km, 0)} ${distUnit()} <em>${pct}%</em></span>
+    <span class="km logged lvl-${level}" title="${fmtDist(logged, 1)} of ${fmtDist(planned, 1)} ${distUnit()} run${inProgress ? " (week in progress)" : ""}">
+      <span class="km-nums"><strong>${fmtDist(logged, 1)}</strong> / ${fmtDist(planned, planned % 1 ? 1 : 0)} ${distUnit()} <em>${pct}%</em></span>
       <span class="km-bar"><span style="width:${Math.min(100, pct)}%"></span></span>
     </span>`;
 }
@@ -6856,11 +7024,10 @@ function render(force = false) {
     );
   }
   updateNavSyncButton();
-  // Event add/remove go straight to coach chat — don't badge Full plan for those.
-  const pending = pendingChanges().filter((c) => c.type !== "event" && c.type !== "adapt").length;
+  // Pending-change nav badges temporarily hidden — revisit notification design later.
   document.querySelectorAll(".nav-badge:not(.coach-chat-badge)").forEach((badge) => {
-    badge.hidden = !pending;
-    badge.textContent = pending;
+    badge.hidden = true;
+    badge.textContent = "";
   });
   const app = document.getElementById("app");
   const prevRoute = app.dataset.route;
@@ -9509,10 +9676,7 @@ window.bootApp = function bootApp() {
     if (gen !== APP_BOOT_GEN || window.CURRENT_USER_ID !== bootUserId) return;
     render(true);
     maybeToastShoeWear();
-    // After first paint: pull Garmin/Strava if they haven't synced today.
-    if (typeof maybeAutoSyncConnections === "function") {
-      maybeAutoSyncConnections().catch(() => {});
-    }
+    // Do not auto-sync Garmin/Strava on boot/refresh — only the Sync button / Connections actions.
   })().finally(() => {
     if (gen === APP_BOOT_GEN) APP_BOOTING = null;
   });
