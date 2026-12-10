@@ -41,10 +41,10 @@ Hard-refresh before each retest. Accounts (passwords only in gitignored `secrets
 ### V5-03 — Walks not all shown as Extra / commute vs non-commute
 - **Status:** fixed — needs retest (recovery tightened 2026-12-10 night Europe/Brussels)
 - **Reported:** 2026-12-10 (Europe/Brussels)
-- **Notes:** Recovery was over-firing: session max HR spikes made interval avgs look easy, and Apple ~0 km blocked quality matches. Title heuristic also mistagged long auto-titled rides (Nov 22 **3h** `Ochtendrit`) as commute — now title-commute only for short sessions (bike ≤50′, walk ≤55′). Prefer athlete max HR; hard spikes never Recovery; quality can match Apple ~0 km via sport + duration + time-of-day. Overview volume bars still use stored **week.km** (not day cool-down bumps).
+- **Notes:** Quiet tagging is **distance/effort-first**, not auto-titles. Bike Recovery/commute only if ≤**30 km** (Apple ~0 km → duration stand-in; ≥75′ ≠ recovery). Strava commute flag / explicit “commute|woon-werk” words still count. Overview + week targets use **weekPlannedRunKm** (sum of day estimates incl. cool-down).
 - **Retest (client, no deploy):**
-  1. Hard-refresh; view-as Mario; open **22 Nov** 3h `Ochtendrit`, interval evenings, vs short weekday `Ochtendrit` / walks.
-  - **Expected:** 3h ride **not** Recovery (Extra or Matched). Short easy commute-like → Recovery. Interval runs Matched.
+  1. Hard-refresh; view-as Mario — **22 Nov** 3h ride not Recovery; short easy weekday rides can be Recovery if ≤30 km / low effort.
+  2. Full plan overview bars — weekly km includes cool-down bumps; still progressive.
 - **Retest (after Strava re-sync):**
   1. Re-sync; confirm `raw.commute` when Strava has it.
   - **Expected:** Flag wins over title heuristic when present.

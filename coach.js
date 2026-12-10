@@ -688,6 +688,29 @@ function planEffectiveKm(plan) {
 }
 window.planEffectiveKm = planEffectiveKm;
 
+const RUN_VOLUME_KINDS = new Set(["run", "quality", "long", "event", "race"]);
+
+/** Weekly planned run km including cool-down bumps from session estimates. */
+function weekPlannedRunKm(week) {
+  const days = week?.days || [];
+  let sum = 0;
+  let n = 0;
+  days.forEach((day) => {
+    const kind = typeof window.dayKind === "function" ? window.dayKind(day) : (day?.kind || day?.[0]);
+    if (!RUN_VOLUME_KINDS.has(kind)) return;
+    const label = typeof window.dayLabel === "function" ? window.dayLabel(day) : (day?.label || day?.[1] || "");
+    const km = typeof window.dayKm === "function" ? window.dayKm(day) : (Number(day?.km ?? day?.[2]) || null);
+    const eff = planEffectiveKm({ kind, label, km });
+    if (eff > 0) {
+      sum += eff;
+      n += 1;
+    }
+  });
+  if (n > 0) return Math.round(sum * 10) / 10;
+  return Number(week?.km) || 0;
+}
+window.weekPlannedRunKm = weekPlannedRunKm;
+
 /**
  * Rewrite "Run ~5 · …" style labels when the structured estimate (WU+work+CD)
  * clearly exceeds the plan-day km budget stored on the week.
@@ -1183,7 +1206,7 @@ function weekFeedback(week, acts, now) {
   const out = [];
   const s = weekStart(week.wk);
   const daysIn = Math.min(7, daysBetween(s, now) + 1);
-  const target = week.km;
+  const target = typeof weekPlannedRunKm === "function" ? weekPlannedRunKm(week) : week.km;
   const km = weekRunKm(week, acts);
   const weekActs = acts.filter((a) => a.date >= ymd(s) && a.date <= ymd(addDays(s, 6)));
 

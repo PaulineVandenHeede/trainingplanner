@@ -425,8 +425,10 @@ function weekCard(week, acts, now, title, opts = {}) {
   const s = weekStart(week.wk), e = addDays(s, 6);
   const actual = weekRunKm(week, acts);
   const showActual = s <= now;
-  const pct = Math.min(100, Math.round((actual / week.km) * 100));
+  const planned = typeof weekPlannedRunKm === "function" ? weekPlannedRunKm(week) : (Number(week.km) || 0);
+  const pct = planned > 0 ? Math.min(100, Math.round((actual / planned) * 100)) : 0;
   const hideNote = !!opts.hideNote;
+  const plannedTxt = fmtDist(planned, planned % 1 ? 1 : 0);
   return `
     <section class="card">
       <div class="card-head">
@@ -437,13 +439,13 @@ function weekCard(week, acts, now, title, opts = {}) {
         <span class="pill p-${week.phase}">${week.phase}</span>
       </div>
       <div class="targets">
-        <div><span>${tt("home.targetRun")}</span><strong>${fmtDistWithUnit(week.km, 0)}</strong></div>
+        <div><span>${tt("home.targetRun")}</span><strong>${fmtDistWithUnit(planned, planned % 1 ? 1 : 0)}</strong></div>
         <div><span>${tt("home.targetLong")}</span><strong>${fmtDistWithUnit(week.long, 0)}</strong></div>
         ${extraSportTargets(week)}
       </div>
       ${showActual ? `
         <div class="progress">
-          <div class="progress-label">${tt("home.loggedRun", { unit: distUnit() })} <strong>${fmtDist(actual, 1)}</strong> / ${fmtDist(week.km, 0)}</div>
+          <div class="progress-label">${tt("home.loggedRun", { unit: distUnit() })} <strong>${fmtDist(actual, 1)}</strong> / ${plannedTxt}</div>
           <div class="bar"><div style="width:${pct}%"></div></div>
         </div>` : ""}
       ${!hideNote && week.note ? `<p class="note">${week.note}</p>` : ""}

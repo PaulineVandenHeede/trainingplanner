@@ -160,23 +160,30 @@ function matchDistanceScore(planned, act) {
   return { points, relErr };
 }
 
-/** Strava commute flag (preferred) or light title heuristic when the flag is missing. */
+/** Commute / recovery bike rides stay under this — longer is real training. */
+const QUIET_BIKE_MAX_KM = 30;
+
+function activityDistKm(act) {
+  const d = Number(act?.dist);
+  return Number.isFinite(d) && d > 0.2 ? d : null;
+}
+
+/**
+ * Commute signal for quiet tagging / match rejection.
+ * Prefer Strava's commute flag or explicit commute words — not auto-titles
+ * (Apple/Strava name almost everything "Ochtendrit"). Distance caps long rides.
+ */
 function activityIsCommute(act) {
+  const dist = activityDistKm(act);
+  if (dist != null && dist > QUIET_BIKE_MAX_KM && (act?.cat === "bike" || act?.cat === "ebike")) {
+    return false;
+  }
   const raw = act?.raw || {};
   if (raw.commute === true || raw.stravaCommute === true) return true;
   if (raw.commute === false || raw.stravaCommute === false) return false;
   const title = String(act?.title || raw.Title || "").toLowerCase().trim();
-  // Explicit commute words — trust even on longer sessions.
+  // Explicit intent only — ignore generic auto-titles like Ochtendrit / Avondwandeling.
   if (/\b(commute|woon-?werk|naar het werk|from work|to work)\b/i.test(title)) return true;
-  // Apple/Strava auto-titles ("Ochtendrit") also hit long Sunday rides — only treat as
-  // commute when the session is short transport length.
-  if (/^(ochtend|middag|namiddag|avond)(wandeling|rit)\b/i.test(title)) {
-    const sec = durationSec(act?.time);
-    if (!(sec > 0)) return true;
-    if (act?.cat === "bike" || act?.cat === "ebike") return sec <= 50 * 60;
-    if (act?.cat === "walk") return sec <= 55 * 60;
-    return sec <= 45 * 60;
-  }
   return false;
 }
 window.activityIsCommute = activityIsCommute;
@@ -231,34 +238,53 @@ function activityLooksLikeHardWork(act) {
 }
 
 /**
- * Low-effort transport / recovery only — never tag real runs/swims with hard spikes.
- * Duration fallback is walks / e-bikes / short bikes only (not runs).
+ * Low-effort transport / recovery only.
+ * Bikes: distance matters most (≤30 km). Auto-titles are ignored.
+ * Apple often stores ~0 km — then duration is the stand-in (long rides ≠ recovery).
  */
 function activityIsLowEffort(act) {
   if (!act) return false;
   const sec = durationSec(act.time);
+  const dist = activityDistKm(act);
+
+  if (act.cat === "bike" || act.cat === "ebike") {
+    if (dist != null && dist > QUIET_BIKE_MAX_KM) return false;
+    // No usable distance (common from Apple): a long ride is still training.
+    if (dist == null && sec >= 75 * 60) return false;
+    if (activityLooksLikeHardWork(act)) return false;
+  }
+
   if (act.cat === "run" || act.cat === "swim") {
     if (activityLooksLikeHardWork(act)) return false;
-    // Long-ish runs are training (or easy long), not quiet recovery extras.
     if (sec >= 50 * 60) return false;
   }
-  // Long bike rides (e.g. 3h "Ochtendrit") are training, not recovery.
-  if ((act.cat === "bike" || act.cat === "ebike") && sec >= 75 * 60) return false;
-  if ((act.cat === "bike" || act.cat === "ebike") && activityLooksLikeHardWork(act)) return false;
+
   const frac = activityEffortFrac(act);
   if (frac != null) {
     if (act.cat === "run" || act.cat === "swim") return frac <= 0.65;
+    if (act.cat === "bike" || act.cat === "ebike") {
+      // Easy short-ish bike only — distance already capped above.
+      return frac <= 0.70 && (dist == null || dist <= QUIET_BIKE_MAX_KM);
+    }
     return frac <= 0.70;
   }
+
   if (!(sec > 0)) return false;
-  if (act.cat === "walk" || act.cat === "ebike") return sec <= 55 * 60;
-  if (act.cat === "bike") return sec <= 40 * 60;
+  if (act.cat === "walk") return sec <= 55 * 60;
+  if (act.cat === "ebike" || act.cat === "bike") {
+    // No HR: short duration + under 30 km (or unknown km) counts as recovery transport.
+    if (dist != null && dist > QUIET_BIKE_MAX_KM) return false;
+    return sec <= 45 * 60;
+  }
   return false;
 }
 window.activityIsLowEffort = activityIsLowEffort;
 
 /** Quiet extras: commute or low-effort — not intentional bonus training. */
 function activityIsQuietExtra(act) {
+  if ((act?.cat === "bike" || act?.cat === "ebike") && activityDistKm(act) > QUIET_BIKE_MAX_KM) {
+    return false;
+  }
   return activityIsCommute(act) || activityIsLowEffort(act);
 }
 window.activityIsQuietExtra = activityIsQuietExtra;
@@ -5111,14 +5137,17 @@ function renderVolumeCard(acts, now) {
 
 function weekKmSummary(w, acts, now) {
   const s = weekStart(w.wk);
-  if (s > now) return `<span class="km"><strong>${fmtDist(w.km, 0)}</strong> ${distUnit()} planned · long ${fmtDist(w.long, 0)}</span>`;
+  const planned = typeof weekPlannedRunKm === "function" ? weekPlannedRunKm(w) : (Number(w.km) || 0);
+  if (s > now) {
+    return `<span class="km"><strong>${fmtDist(planned, planned % 1 ? 1 : 0)}</strong> ${distUnit()} planned · long ${fmtDist(w.long, 0)}</span>`;
+  }
   const logged = weekRunKm(w, acts);
-  const pct = Math.round((logged / w.km) * 100);
+  const pct = planned > 0 ? Math.round((logged / planned) * 100) : 0;
   const inProgress = w.wk === weekOf(now) && ymd(now) !== ymd(addDays(s, 6));
   const level = inProgress ? "live" : pct >= 90 ? "good" : pct >= 60 ? "ok" : "low";
   return `
-    <span class="km logged lvl-${level}" title="${fmtDist(logged, 1)} of ${fmtDist(w.km, 0)} ${distUnit()} run${inProgress ? " (week in progress)" : ""}">
-      <span class="km-nums"><strong>${fmtDist(logged, 1)}</strong> / ${fmtDist(w.km, 0)} ${distUnit()} <em>${pct}%</em></span>
+    <span class="km logged lvl-${level}" title="${fmtDist(logged, 1)} of ${fmtDist(planned, 1)} ${distUnit()} run${inProgress ? " (week in progress)" : ""}">
+      <span class="km-nums"><strong>${fmtDist(logged, 1)}</strong> / ${fmtDist(planned, planned % 1 ? 1 : 0)} ${distUnit()} <em>${pct}%</em></span>
       <span class="km-bar"><span style="width:${Math.min(100, pct)}%"></span></span>
     </span>`;
 }

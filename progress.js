@@ -253,7 +253,10 @@ function planProgressStats(acts, now) {
       if (!wanted.length || BUSY[ds]) return;
       if (date > now) return;
       planned += 1;
-      if (km) plannedKm += km;
+      const effKm = typeof planEffectiveKm === "function"
+        ? planEffectiveKm({ kind, label: fmtPlanLabel(label), km })
+        : km;
+      if (effKm) plannedKm += effKm;
       const dayActs = acts.filter((a) => a.date === ds);
       const plan = {
         week,
@@ -780,7 +783,10 @@ function renderChart(acts, now) {
     return renderMultiSportLoadChart(acts, now);
   }
   const W = 900, H = 220, pad = 28, n = WEEKS.length;
-  const peakKm = Math.max(0, ...WEEKS.map((w) => Number(w.km) || 0));
+  const plannedKm = WEEKS.map((w) => (
+    typeof weekPlannedRunKm === "function" ? weekPlannedRunKm(w) : (Number(w.km) || 0)
+  ));
+  const peakKm = Math.max(0, ...plannedKm);
   const { max, step } = chartAxis(Math.max(peakKm * 1.05, peakKm + (peakKm < 8 ? 0.5 : 1), peakKm || 1));
   const bw = (W - pad * 2) / n;
   const y = (v) => H - pad - (v / max) * (H - pad * 2);
@@ -791,14 +797,15 @@ function renderChart(acts, now) {
     const x = pad + i * bw;
     const s = weekStart(w.wk), e = addDays(s, 6);
     const dates = `${short(s)} – ${short(e)}`;
-    const longKm = Math.min(w.long, w.km);
+    const weekKm = plannedKm[i] || 0;
+    const longKm = Math.min(Number(w.long) || 0, weekKm);
     const actual = s <= now ? weekRunKm(w, acts) : null;
     const progress = actual !== null ? fmtDistWithUnit(actual, 1) : "—";
-    const aria = `Week ${w.wk}, ${dates}: ${fmtDistWithUnit(w.km, 0)}, long ${fmtDistWithUnit(w.long, 0)}, progress ${actual !== null ? fmtDistWithUnit(actual, 1) : "not started"}`;
+    const aria = `Week ${w.wk}, ${dates}: ${fmtDistWithUnit(weekKm, 1)}, long ${fmtDistWithUnit(w.long, 0)}, progress ${actual !== null ? fmtDistWithUnit(actual, 1) : "not started"}`;
     const tipSide = i < 2 ? " tip-start" : i >= n - 2 ? " tip-end" : "";
     bars.push(`
       <g class="wkbar ${w.wk === curWk ? "cur" : ""}">
-        <rect class="b-total p-${w.phase}" x="${x + 3}" y="${y(w.km)}" width="${bw - 6}" height="${H - pad - y(w.km)}" rx="3"></rect>
+        <rect class="b-total p-${w.phase}" x="${x + 3}" y="${y(weekKm)}" width="${bw - 6}" height="${H - pad - y(weekKm)}" rx="3"></rect>
         <rect class="b-long" x="${x + 3}" y="${y(longKm)}" width="${bw - 6}" height="${H - pad - y(longKm)}" rx="3"></rect>
         ${actual !== null ? `<circle class="b-actual" cx="${x + bw / 2}" cy="${y(actual)}" r="4"></circle>` : ""}
         <text x="${x + bw / 2}" y="${H - 10}" text-anchor="middle">${w.wk}</text>
@@ -808,7 +815,7 @@ function renderChart(acts, now) {
         <span class="chart-tip">
           <em>${tt("plan.weekN", { week: w.wk })}</em>
           <em class="chart-tip-dates">${esc(dates)}</em>
-          <span>${tt("plan.weekly")} <strong>${fmtDistWithUnit(w.km, 0)}</strong></span>
+          <span>${tt("plan.weekly")} <strong>${fmtDistWithUnit(weekKm, 1)}</strong></span>
           <span>${tt("plan.long")} <strong>${fmtDistWithUnit(w.long, 0)}</strong></span>
           <span>${tt("plan.progress")} <strong>${esc(progress)}</strong></span>
         </span>
