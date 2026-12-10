@@ -2609,6 +2609,27 @@ window.applyAgendaEventToWeeks = function applyAgendaEventToWeeks(weeks, planSta
     if (load > 0) week.long = Math.max(Number(week.long) || 0, load);
   });
 
+  // Clear stale woven copies of this event outside the true date window
+  // (e.g. left on Sat after a weekday mismatch while the race is Sun).
+  const entryDates = new Set(entries.map((e) => String(e.date).slice(0, 10)));
+  weeks.forEach((week, weekIdx) => {
+    if (!week?.days) return;
+    const weekStart = pgAdd(planStart, weekIdx * 7);
+    week.days.forEach((d, i) => {
+      if (!dayShowsEvent(d, ev.name)) return;
+      const ds = pgYmd(pgAdd(weekStart, i));
+      if (entryDates.has(ds)) return;
+      const nextDs = pgYmd(pgAdd(weekStart, i + 1));
+      const protect = !soft && entryDates.has(nextDs);
+      week.days[i] = window.makePlanDay(
+        "rest",
+        protect ? "Rest (protect event)" : "Rest / easy walk",
+        { estimate: false },
+      );
+      changed = true;
+    });
+  });
+
   // Hard races: drop a same-week long that isn't the event day (race is the key session).
   if (!soft) {
     blockedByWeek.forEach((daySet, weekIdx) => {

@@ -65,6 +65,15 @@ Hard-refresh before each retest. Accounts (passwords only in gitignored `secrets
   1. View-as Mario → Full plan / nav.
   - **Expected:** No pending-change **1** badge.
 
+### V5-08 — Antwerp Park Miles on both 23 and 24 Jan
+- **Status:** fixed — needs retest (live plan row corrected 2026-12-10 night Europe/Brussels)
+- **Reported:** 2026-12-10 (Europe/Brussels)
+- **User:** Mario — agenda event is **only** `2027-01-24` (Sun); plan W11 had event on Sat **and** Sun (note even said “Sat 24 Jan”).
+- **Notes:** Stale weave left a duplicate day. `applyAgendaEventToWeeks` now clears woven copies of an event outside its real date window. Mario W11 Sat → Rest (protect event); Sun keeps the race.
+- **Retest:**
+  1. Hard-refresh; open week of 18 Jan 2027 for Mario.
+  - **Expected:** Park Miles only on **Sun 24**; Sat is rest/protect.
+
 ### V5-04 — Garmin sync stuck on HTML 504 error (Pauline)
 - **Status:** fixed — needs retest (`garmin-sync` deployed 2026-12-10 16:50 Europe/Brussels)
 - **Reported:** 2026-12-10 (Europe/Brussels)
