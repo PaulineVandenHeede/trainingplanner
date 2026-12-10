@@ -50,6 +50,17 @@ Hard-refresh before each retest. Accounts (passwords only in gitignored `secrets
   1. Re-sync the athlete; confirm new activities have `raw.commute` true/false.
   - **Expected:** Strava’s commute flag drives quiet vs Extra (heuristic only when flag missing).
 
+### V5-04 — Garmin sync stuck on HTML 504 error (Pauline)
+- **Status:** fixed (account recovered) — needs retest; **edge deploy asked** for retry hardening
+- **Reported:** 2026-12-10 (Europe/Brussels)
+- **User:** `d2ca7333-0d4f-4afe-92af-41d40e6158ac` (`vandenheede.pauline@gmail.com`)
+- **Notes:** `last_error` was a Garmin token **504** HTML gateway page from 2026-12-09. Key still valid (token exchange OK). Ran incremental sync successfully (cleared error; status refreshed). Hardened `garmin-sync` to retry 502/503/504 and stop storing HTML snippets; Connections UI sanitizes old HTML errors.
+- **Retest:**
+  1. Hard-refresh `http://localhost:8003`, open Connections while signed in as Pauline.
+  - **Expected:** No HTML/504 dump; last sync shows a normal success line (Europe/Brussels afternoon 10 Dec).
+  2. Tap **Sync Garmin** once.
+  - **Expected:** Completes without token/HTML error.
+
 ---
 
 <!-- Template for each bug:

@@ -439,14 +439,27 @@ function garminLastSyncLabel() {
   return `${day}${time}`;
 }
 
+function sanitizeGarminError(message) {
+  const raw = String(message || "").trim();
+  if (!raw) return "";
+  // Older failures stored HTML gateway pages from Garmin 502/504 responses.
+  if (/<!DOCTYPE|<html|ie6 oldie/i.test(raw)) {
+    return "Garmin was temporarily unavailable. Tap Sync again.";
+  }
+  if (raw.length > 220) return `${raw.slice(0, 200).trim()}…`;
+  return raw;
+}
+
 function garminStatusLine() {
   if (!GARMIN.loaded) return "Checking connection…";
   if (!GARMIN.connected) {
-    if (GARMIN.lastError) return GARMIN.lastError;
+    if (GARMIN.lastError) return sanitizeGarminError(GARMIN.lastError);
     return "Not connected. Create a Personal API key on Garmin Connect, then paste it below.";
   }
   const when = garminLastSyncLabel();
-  if (GARMIN.lastError) return `Last sync failed${when ? ` (${when})` : ""}: ${GARMIN.lastError}`;
+  if (GARMIN.lastError) {
+    return `Last sync failed${when ? ` (${when})` : ""}: ${sanitizeGarminError(GARMIN.lastError)}`;
+  }
   if (GARMIN.lastSyncStatus) return `${when ? `Last sync ${when} · ` : ""}${GARMIN.lastSyncStatus}`;
   return "Connected. Sync to pull sessions from Garmin Connect.";
 }
