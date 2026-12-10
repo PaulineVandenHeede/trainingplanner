@@ -165,10 +165,18 @@ function activityIsCommute(act) {
   const raw = act?.raw || {};
   if (raw.commute === true || raw.stravaCommute === true) return true;
   if (raw.commute === false || raw.stravaCommute === false) return false;
-  const title = String(act?.title || raw.Title || "").toLowerCase();
-  // Common Dutch/English commute-ish titles — only when Strava did not send the flag yet.
+  const title = String(act?.title || raw.Title || "").toLowerCase().trim();
+  // Explicit commute words — trust even on longer sessions.
   if (/\b(commute|woon-?werk|naar het werk|from work|to work)\b/i.test(title)) return true;
-  if (/^(ochtend|middag|namiddag|avond)(wandeling|rit)\b/i.test(title.trim())) return true;
+  // Apple/Strava auto-titles ("Ochtendrit") also hit long Sunday rides — only treat as
+  // commute when the session is short transport length.
+  if (/^(ochtend|middag|namiddag|avond)(wandeling|rit)\b/i.test(title)) {
+    const sec = durationSec(act?.time);
+    if (!(sec > 0)) return true;
+    if (act?.cat === "bike" || act?.cat === "ebike") return sec <= 50 * 60;
+    if (act?.cat === "walk") return sec <= 55 * 60;
+    return sec <= 45 * 60;
+  }
   return false;
 }
 window.activityIsCommute = activityIsCommute;
@@ -228,18 +236,20 @@ function activityLooksLikeHardWork(act) {
  */
 function activityIsLowEffort(act) {
   if (!act) return false;
+  const sec = durationSec(act.time);
   if (act.cat === "run" || act.cat === "swim") {
     if (activityLooksLikeHardWork(act)) return false;
-    const sec = durationSec(act.time);
     // Long-ish runs are training (or easy long), not quiet recovery extras.
     if (sec >= 50 * 60) return false;
   }
+  // Long bike rides (e.g. 3h "Ochtendrit") are training, not recovery.
+  if ((act.cat === "bike" || act.cat === "ebike") && sec >= 75 * 60) return false;
+  if ((act.cat === "bike" || act.cat === "ebike") && activityLooksLikeHardWork(act)) return false;
   const frac = activityEffortFrac(act);
   if (frac != null) {
     if (act.cat === "run" || act.cat === "swim") return frac <= 0.65;
     return frac <= 0.70;
   }
-  const sec = durationSec(act.time);
   if (!(sec > 0)) return false;
   if (act.cat === "walk" || act.cat === "ebike") return sec <= 55 * 60;
   if (act.cat === "bike") return sec <= 40 * 60;

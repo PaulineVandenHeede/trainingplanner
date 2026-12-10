@@ -41,10 +41,10 @@ Hard-refresh before each retest. Accounts (passwords only in gitignored `secrets
 ### V5-03 — Walks not all shown as Extra / commute vs non-commute
 - **Status:** fixed — needs retest (recovery tightened 2026-12-10 night Europe/Brussels)
 - **Reported:** 2026-12-10 (Europe/Brussels)
-- **Notes:** Recovery was over-firing: session max HR spikes made interval avgs look easy, and Apple ~0 km blocked quality matches. Now: prefer athlete max HR; runs/swims with max≥155 or max≫avg are never Recovery; no duration-only Recovery for runs; quality can match Apple ~0 km via sport + duration + time-of-day.
+- **Notes:** Recovery was over-firing: session max HR spikes made interval avgs look easy, and Apple ~0 km blocked quality matches. Title heuristic also mistagged long auto-titled rides (Nov 22 **3h** `Ochtendrit`) as commute — now title-commute only for short sessions (bike ≤50′, walk ≤55′). Prefer athlete max HR; hard spikes never Recovery; quality can match Apple ~0 km via sport + duration + time-of-day. Overview volume bars still use stored **week.km** (not day cool-down bumps).
 - **Retest (client, no deploy):**
-  1. Hard-refresh; view-as Mario; open interval evenings (`Avondloop` with high max HR) vs easy `Ochtendrit` / walks / dog jog.
-  - **Expected:** Interval/hard runs **Matched** (or Extra if truly off-plan) — **not** Recovery. Easy commute-like → Recovery.
+  1. Hard-refresh; view-as Mario; open **22 Nov** 3h `Ochtendrit`, interval evenings, vs short weekday `Ochtendrit` / walks.
+  - **Expected:** 3h ride **not** Recovery (Extra or Matched). Short easy commute-like → Recovery. Interval runs Matched.
 - **Retest (after Strava re-sync):**
   1. Re-sync; confirm `raw.commute` when Strava has it.
   - **Expected:** Flag wins over title heuristic when present.
