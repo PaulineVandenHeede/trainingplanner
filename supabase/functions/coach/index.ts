@@ -9,6 +9,7 @@ const CORS = {
 /** Same allowlist spine as the admin edge function. */
 const HARD_ADMIN_IDS = new Set([
   "d2ca7333-0d4f-4afe-92af-41d40e6158ac",
+  "3dce375f-3d44-45e7-8b18-88f05dba8ce0",
 ]);
 
 function adminIds(): Set<string> {

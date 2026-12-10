@@ -22,6 +22,7 @@ const CORS = {
 /** Hardcoded owners — env can add more, never remove these. */
 const HARD_ADMIN_IDS = new Set([
   "d2ca7333-0d4f-4afe-92af-41d40e6158ac",
+  "3dce375f-3d44-45e7-8b18-88f05dba8ce0",
 ]);
 
 const STRAVA_TOKEN = "https://www.strava.com/oauth/token";
