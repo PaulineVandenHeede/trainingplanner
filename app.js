@@ -7986,6 +7986,8 @@ document.addEventListener("click", async (e) => {
         window.CURRENT_USER_EMAIL = "";
       }
       window.IS_ADMIN = false;
+      window.ADMIN_MFA_REQUIRED = false;
+      window.ADMIN_MFA_OK = true;
       await sb.auth.signOut();
     } catch (err) {
       btn.disabled = false;
@@ -9522,6 +9524,9 @@ window.resetApp = function resetApp() {
   APP_READY = false;
   APP_BOOTING = null;
   window.VIEW_AS = null;
+  window.IS_ADMIN = false;
+  window.ADMIN_MFA_REQUIRED = false;
+  window.ADMIN_MFA_OK = true;
   if (typeof window.paintViewAsBanner === "function") window.paintViewAsBanner();
   ACTS = [];
   EVENTS = [];

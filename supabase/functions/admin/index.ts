@@ -4,8 +4,10 @@ import { createClient } from "jsr:@supabase/supabase-js@2";
  * Admin dashboard API.
  * Security:
  * - JWT required (gateway verify_jwt + getUser)
- * - Hard allowlist of admin user ids (env ADMIN_USER_IDS + hardcoded)
- * - Service role only after allowlist passes
+ * - Admin via app_metadata (role=admin / admin=true) and/or ADMIN_USER_IDS secret
+ * - No hardcoded admin UIDs in git
+ * - Optional ADMIN_REQUIRE_MFA=true for privileged actions (aal2)
+ * - Service role only after admin check passes
  * - Never returns OAuth tokens / API keys
  * - Mutating actions written to admin_audit_log
  *
@@ -18,12 +20,6 @@ const CORS = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
 };
-
-/** Hardcoded owners — env can add more, never remove these. */
-const HARD_ADMIN_IDS = new Set([
-  "d2ca7333-0d4f-4afe-92af-41d40e6158ac",
-  "3dce375f-3d44-45e7-8b18-88f05dba8ce0",
-]);
 
 const STRAVA_TOKEN = "https://www.strava.com/oauth/token";
 const STRAVA_API = "https://www.strava.com/api/v3";
@@ -41,8 +37,14 @@ function json(body: unknown, status = 200) {
   });
 }
 
-function adminIds(): Set<string> {
-  const out = new Set(HARD_ADMIN_IDS);
+/** Inlined from _shared/admin-auth.ts (deploy ships index.ts only). */
+type AdminAuthUser = {
+  id: string;
+  app_metadata?: Record<string, unknown> | null;
+} | null | undefined;
+
+function envAdminIds(): Set<string> {
+  const out = new Set<string>();
   const extra = Deno.env.get("ADMIN_USER_IDS") || "";
   for (const part of extra.split(",")) {
     const id = part.trim().toLowerCase();
@@ -51,8 +53,59 @@ function adminIds(): Set<string> {
   return out;
 }
 
-function isAdmin(userId: string) {
-  return adminIds().has(String(userId || "").toLowerCase());
+function hasAdminMetadata(user: AdminAuthUser): boolean {
+  const meta = user?.app_metadata || {};
+  if (meta.admin === true || meta.admin === "true" || meta.admin === 1) return true;
+  const role = String(meta.role || "").trim().toLowerCase();
+  return role === "admin";
+}
+
+function isAdminUser(user: AdminAuthUser): boolean {
+  if (!user?.id) return false;
+  if (hasAdminMetadata(user)) return true;
+  return envAdminIds().has(String(user.id).toLowerCase());
+}
+
+function jwtAal(authHeader: string): string {
+  try {
+    const token = String(authHeader || "").replace(/^Bearer\s+/i, "").trim();
+    const part = token.split(".")[1];
+    if (!part) return "aal1";
+    const b64 = part.replace(/-/g, "+").replace(/_/g, "/");
+    const pad = "=".repeat((4 - (b64.length % 4)) % 4);
+    const payload = JSON.parse(atob(b64 + pad)) as { aal?: string };
+    return String(payload.aal || "aal1").toLowerCase();
+  } catch {
+    return "aal1";
+  }
+}
+
+function adminMfaRequired(): boolean {
+  const raw = String(Deno.env.get("ADMIN_REQUIRE_MFA") || "").trim().toLowerCase();
+  return raw === "1" || raw === "true" || raw === "yes";
+}
+
+function assertAdminMfa(authHeader: string): { ok: true } | { ok: false; error: string } {
+  if (!adminMfaRequired()) return { ok: true };
+  if (jwtAal(authHeader) === "aal2") return { ok: true };
+  return {
+    ok: false,
+    error: "Admin MFA required. Enable multi-factor authentication, then sign in again.",
+  };
+}
+
+/** Target-user admin check (env allowlist or their app_metadata via service role). */
+async function isAdminUserId(admin: Sb, userId: string): Promise<boolean> {
+  const id = String(userId || "").trim().toLowerCase();
+  if (!/^[0-9a-f-]{36}$/.test(id)) return false;
+  if (envAdminIds().has(id)) return true;
+  try {
+    const { data, error } = await admin.auth.admin.getUserById(id);
+    if (error || !data?.user) return false;
+    return hasAdminMetadata(data.user);
+  } catch {
+    return false;
+  }
 }
 
 Deno.serve(async (req) => {
@@ -94,11 +147,19 @@ Deno.serve(async (req) => {
   const action = body.action || "overview";
 
   // Any signed-in user may ask "am I admin?" — returns a boolean only (no allowlist leak).
+  // MFA is not required here so the UI can still show Admin and prompt to enroll.
   if (action === "session") {
-    return json({ ok: true, admin: isAdmin(user.id) });
+    return json({
+      ok: true,
+      admin: isAdminUser(user),
+      mfaRequired: adminMfaRequired(),
+      mfaOk: !adminMfaRequired() || jwtAal(auth) === "aal2",
+    });
   }
 
-  if (!isAdmin(user.id)) return json({ error: "Forbidden" }, 403);
+  if (!isAdminUser(user)) return json({ error: "Forbidden" }, 403);
+  const mfa = assertAdminMfa(auth);
+  if (!mfa.ok) return json({ error: mfa.error }, 403);
 
   const admin = createClient(supabaseUrl, serviceKey);
   try {
@@ -297,7 +358,7 @@ async function handleDeleteUser(admin: Sb, actorId: string, targetUserId: string
   if (targetUserId === String(actorId || "").toLowerCase()) {
     throw new Error("You cannot delete your own admin account.");
   }
-  if (isAdmin(targetUserId)) {
+  if (await isAdminUserId(admin, targetUserId)) {
     throw new Error("Refusing to delete another admin account.");
   }
 

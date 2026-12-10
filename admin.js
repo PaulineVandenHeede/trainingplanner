@@ -5,6 +5,8 @@
 // from the edge function (service role server-side). No real impersonated login.
 
 window.IS_ADMIN = false;
+window.ADMIN_MFA_REQUIRED = false;
+window.ADMIN_MFA_OK = true;
 window.VIEW_AS = null;
 
 function isAdminUser() {
@@ -336,14 +338,20 @@ async function invokeAdmin(body) {
 async function refreshAdminAccess() {
   if (!CURRENT_USER_ID) {
     window.IS_ADMIN = false;
+    window.ADMIN_MFA_REQUIRED = false;
+    window.ADMIN_MFA_OK = true;
     setAdminOnlyVisibility(false);
     return false;
   }
   try {
     const data = await invokeAdmin({ action: "session" });
     window.IS_ADMIN = data?.admin === true;
+    window.ADMIN_MFA_REQUIRED = data?.mfaRequired === true;
+    window.ADMIN_MFA_OK = data?.mfaOk !== false;
   } catch {
     window.IS_ADMIN = false;
+    window.ADMIN_MFA_REQUIRED = false;
+    window.ADMIN_MFA_OK = true;
   }
   setAdminOnlyVisibility(window.IS_ADMIN);
   return window.IS_ADMIN;
@@ -712,6 +720,9 @@ function renderAdmin() {
 
     ${ADMIN_STATE.error ? `<p class="form-error">${adminEsc(ADMIN_STATE.error)}</p>` : ""}
     ${ADMIN_STATE.message ? `<p class="admin-banner">${adminEsc(ADMIN_STATE.message)}</p>` : ""}
+    ${window.ADMIN_MFA_REQUIRED && !window.ADMIN_MFA_OK
+      ? `<p class="admin-banner">Admin MFA is required for operator actions. Enable multi-factor auth on this account in Supabase Auth, then sign out and sign in again.</p>`
+      : ""}
 
     <section class="admin-panel">
       <h2>Public events

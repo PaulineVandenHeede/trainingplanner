@@ -25,6 +25,43 @@ If the project is not linked, add `--remote=nwdxrkowrfkzilxlnhrl`.
 
 Deploy the full source under `supabase/functions/<name>/` only — never truncated stubs.
 
+## Admin access (secure allowlist)
+
+Admin UIDs are **not** hardcoded in git. An account is admin if either:
+
+1. **Secret allowlist** — edge function secret `ADMIN_USER_IDS` = comma-separated Auth user UUIDs, and/or
+2. **`app_metadata`** — `role: "admin"` or `admin: true` on the Auth user (service role / Auth Admin API only; never `user_metadata`)
+
+Set secrets (Dashboard → Edge Functions → Secrets, or CLI):
+
+```bash
+npx supabase secrets set ADMIN_USER_IDS="<uuid1>,<uuid2>" --project-ref nwdxrkowrfkzilxlnhrl
+# optional: require MFA (aal2) for privileged admin actions
+npx supabase secrets set ADMIN_REQUIRE_MFA=true --project-ref nwdxrkowrfkzilxlnhrl
+```
+
+Grant via `app_metadata` (SQL editor / service role — replace the UUID):
+
+```sql
+-- Auth Admin API preferred; SQL example for hosted projects with access to auth schema:
+update auth.users
+set raw_app_meta_data =
+  coalesce(raw_app_meta_data, '{}'::jsonb) || '{"role":"admin"}'::jsonb
+where id = '<admin-user-uuid>';
+```
+
+Or with the Management/Auth Admin API: `updateUserById(id, { app_metadata: { role: "admin" } })`.
+
+**Before deploying** admin/coach/garmin-sync after removing hardcoded UIDs: set `ADMIN_USER_IDS` and/or `app_metadata` first, or you will lock yourself out of Admin.
+
+**MFA:** enable multi-factor for admin accounts in Supabase Auth. When `ADMIN_REQUIRE_MFA=true`, privileged admin actions need an `aal2` session (complete MFA, then sign in again). The `session` probe still returns `admin: true` without MFA so the Admin link can show the prompt.
+
+Redeploy after changing secrets:
+
+```bash
+npx supabase functions deploy admin coach garmin-sync --yes
+```
+
 ## SQL migrations
 
 Prefer applying a single file when that is all you need:

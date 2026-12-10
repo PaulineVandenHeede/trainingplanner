@@ -14,14 +14,14 @@ const DETAIL_FETCH_BUDGET = 35;
 const MAX_429_RETRIES = 4;
 const ADMIN_SPLIT_BUDGET = 12;
 const ADMIN_SPLIT_LOOKBACK_DAYS = 800;
-/** Hardcoded owners — env can add more, never remove these. */
-const HARD_ADMIN_IDS = new Set([
-  "d2ca7333-0d4f-4afe-92af-41d40e6158ac",
-  "3dce375f-3d44-45e7-8b18-88f05dba8ce0",
-]);
+/** Inlined from _shared/admin-auth.ts (deploy ships index.ts only). */
+type AdminAuthUser = {
+  id: string;
+  app_metadata?: Record<string, unknown> | null;
+} | null | undefined;
 
-function adminIds(): Set<string> {
-  const out = new Set(HARD_ADMIN_IDS);
+function envAdminIds(): Set<string> {
+  const out = new Set<string>();
   const extra = Deno.env.get("ADMIN_USER_IDS") || "";
   for (const part of extra.split(",")) {
     const id = part.trim().toLowerCase();
@@ -30,8 +30,45 @@ function adminIds(): Set<string> {
   return out;
 }
 
-function isAdmin(userId: string) {
-  return adminIds().has(String(userId || "").toLowerCase());
+function hasAdminMetadata(user: AdminAuthUser): boolean {
+  const meta = user?.app_metadata || {};
+  if (meta.admin === true || meta.admin === "true" || meta.admin === 1) return true;
+  const role = String(meta.role || "").trim().toLowerCase();
+  return role === "admin";
+}
+
+function isAdminUser(user: AdminAuthUser): boolean {
+  if (!user?.id) return false;
+  if (hasAdminMetadata(user)) return true;
+  return envAdminIds().has(String(user.id).toLowerCase());
+}
+
+function jwtAal(authHeader: string): string {
+  try {
+    const token = String(authHeader || "").replace(/^Bearer\s+/i, "").trim();
+    const part = token.split(".")[1];
+    if (!part) return "aal1";
+    const b64 = part.replace(/-/g, "+").replace(/_/g, "/");
+    const pad = "=".repeat((4 - (b64.length % 4)) % 4);
+    const payload = JSON.parse(atob(b64 + pad)) as { aal?: string };
+    return String(payload.aal || "aal1").toLowerCase();
+  } catch {
+    return "aal1";
+  }
+}
+
+function adminMfaRequired(): boolean {
+  const raw = String(Deno.env.get("ADMIN_REQUIRE_MFA") || "").trim().toLowerCase();
+  return raw === "1" || raw === "true" || raw === "yes";
+}
+
+function assertAdminMfa(authHeader: string): { ok: true } | { ok: false; error: string } {
+  if (!adminMfaRequired()) return { ok: true };
+  if (jwtAal(authHeader) === "aal2") return { ok: true };
+  return {
+    ok: false,
+    error: "Admin MFA required. Enable multi-factor authentication, then sign in again.",
+  };
 }
 
 function json(body: unknown, status = 200) {
@@ -86,7 +123,9 @@ Deno.serve(async (req) => {
       return json(await handleSync(userClient, admin, user.id, body.full === true, body.today || ""));
     }
     if (action === "admin_sync") {
-      if (!isAdmin(user.id)) return json({ error: "Forbidden" }, 403);
+      if (!isAdminUser(user)) return json({ error: "Forbidden" }, 403);
+      const mfa = assertAdminMfa(auth);
+      if (!mfa.ok) return json({ error: mfa.error }, 403);
       const targetUserId = String(body.userId || "").trim().toLowerCase();
       if (!/^[0-9a-f-]{36}$/.test(targetUserId)) {
         return json({ error: "Valid userId required." }, 400);
