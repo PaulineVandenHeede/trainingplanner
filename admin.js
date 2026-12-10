@@ -871,8 +871,18 @@ document.addEventListener("click", (e) => {
     const userId = viewAsBtn.dataset.userId;
     const label = viewAsBtn.dataset.userLabel || userId;
     if (!userId) return;
-    if (!confirm(`View as this user (read-only)?\n\n${label}\n${userId}\n\nYour login stays yours. Writes are blocked until you exit.`)) return;
-    enterViewAsUser(userId).catch((err) => {
+    const ask = typeof window.confirmApp === "function"
+      ? window.confirmApp({
+        title: "View as user",
+        message: `View as ${label} (read-only)?\n\n${userId}\n\nYour login stays yours. Writes are blocked until you exit.`,
+        confirmLabel: "View as",
+        cancelLabel: "Cancel",
+      })
+      : Promise.resolve(window.confirm(`View as this user (read-only)?\n\n${label}\n${userId}\n\nYour login stays yours. Writes are blocked until you exit.`));
+    ask.then((ok) => {
+      if (!ok) return;
+      return enterViewAsUser(userId);
+    }).catch((err) => {
       ADMIN_STATE.error = err.message || "View-as failed.";
       ADMIN_STATE.message = "";
       if (currentRoute() === "admin") render(true);
