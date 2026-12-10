@@ -19,15 +19,14 @@ Hard-refresh before each retest. Accounts (passwords only in gitignored `secrets
 ## Bugs
 
 ### V5-01 — Interval cool-down missing from graph / estimated km (watch export still has it)
-- **Status:** fixed — needs retest (label/title follow-up 2026-12-10 evening)
+- **Status:** fixed — needs retest (cool-down = max(1.5, leftover); feedback uses estimate; 2026-12-10 night Europe/Brussels)
 - **Reported:** 2026-12-10 (Europe/Brussels)
 - **User:** `8b1a6109-2f15-4771-b9fa-a766c1a5d0e7` (Tue 8 Dec quality `6×400m`, and next week `5×3'`)
-- **Notes:** Cool-down is hybrid: leftover of planned km after WU+work+recoveries if ≥0.3 km, else floor **1.5 km** (same as watch export). Not a literature study — practical “always cool down” + fit volume when possible. Timed reps use the athlete’s paces, so slower athletes outgrow the `Run ~5` budget. Overview/title now rewrite `Run ~N` from the structured estimate when it exceeds the stored day km.
+- **Notes:** Cool-down is always **at least 1.5 km**; if leftover after WU+work+recoveries is larger, use that leftover. Applies to **all weeks** via `sessionProfile` / labels (no DB rewrite). Full-plan overview graph still uses stored **week.km** (progressive order unchanged). Day feedback compares to the structured estimate when it exceeds the stored day km; Apple ~0 km no longer claims “X km short”.
 - **Retest:**
   1. Hard-refresh `http://localhost:8003`.
-  2. View-as that user’s Tue 8 Dec quality and next week’s `5×3'`.
-  3. Check week strip label, day heading, and pace-card title.
-  - **Expected:** Cool-down visible; title/label `Run ~` matches estimate (incl. cool-down), not the old short budget alone.
+  2. View-as that user — past + upcoming quality days, overview volume bars, day feedback.
+  - **Expected:** Cool-down ≥1.5 km; `Run ~` labels use estimate; week bars still rise in plan order; feedback mentions estimate / missing watch distance sensibly.
 
 ### V5-02 — Busy Sunday bike matched to Monday activity
 - **Status:** fixed — needs retest (busy chip-only follow-up)
@@ -40,14 +39,14 @@ Hard-refresh before each retest. Accounts (passwords only in gitignored `secrets
   - **Expected:** Strip = Busy only (no Bike chip). Monday rides not matched to Sunday. Day detail can still show what was planned.
 
 ### V5-03 — Walks not all shown as Extra / commute vs non-commute
-- **Status:** fixed — needs retest (recovery tagging 2026-12-10 evening Europe/Brussels)
+- **Status:** fixed — needs retest (recovery tightened 2026-12-10 night Europe/Brussels)
 - **Reported:** 2026-12-10 (Europe/Brussels)
-- **Notes:** Strava `commute` flag preferred; title heuristic when missing (`Ochtendwandeling` / `Ochtendrit`). Apple Watch has **no e-bike type** (always cycling) — distinguish sport vs e-bike via **effort (HR)** + short weekday duration, optional gear assignment, or mark commute in Strava. Unmatched **low-effort** sessions now show **Recovery** (not Extra) and do not count as bonus training; they also won’t claim quality/long/race/brick (or short bike plan days).
+- **Notes:** Recovery was over-firing: session max HR spikes made interval avgs look easy, and Apple ~0 km blocked quality matches. Now: prefer athlete max HR; runs/swims with max≥155 or max≫avg are never Recovery; no duration-only Recovery for runs; quality can match Apple ~0 km via sport + duration + time-of-day.
 - **Retest (client, no deploy):**
-  1. Hard-refresh `http://localhost:8003`; view-as Mario; open weekday mornings with `Ochtendrit` / walks vs a higher-HR intentional session.
-  - **Expected:** Low-effort / commute-like → **Recovery** tag; intentional unmatched work → **Extra**; planned matches still **Matched**.
+  1. Hard-refresh; view-as Mario; open interval evenings (`Avondloop` with high max HR) vs easy `Ochtendrit` / walks / dog jog.
+  - **Expected:** Interval/hard runs **Matched** (or Extra if truly off-plan) — **not** Recovery. Easy commute-like → Recovery.
 - **Retest (after Strava re-sync):**
-  1. Re-sync the athlete; confirm `raw.commute` true/false where Strava has it.
+  1. Re-sync; confirm `raw.commute` when Strava has it.
   - **Expected:** Flag wins over title heuristic when present.
 
 ### V5-06 — Refresh triggers device sync
@@ -59,12 +58,12 @@ Hard-refresh before each retest. Accounts (passwords only in gitignored `secrets
   - **Expected:** No automatic device sync / sync toast; Connections “last sync” time unchanged until you tap Sync.
 
 ### V5-07 — “1” badge on Full plan
-- **Status:** explained — not a plan-day bug
+- **Status:** deferred — badge hidden; revisit pending-change notifications
 - **Reported:** 2026-12-10 (Europe/Brussels)
-- **Notes:** Full plan nav badge = count of **pending coach changes** (non-event). Mario has one pending: `Busy on 2026-12-06`. Send to coach or dismiss to clear the **1**. (Coach-chat badge separately shows `1` when there is unread chat.)
+- **Notes:** Was pending coach changes count (`Busy on 2026-12-06`). Nav badge temporarily **hidden**. Topic parked for product: pending-change notifications need a rethink (not just a raw count on Full plan).
 - **Retest:**
-  1. View-as Mario → Full plan badge.
-  - **Expected:** Badge **1** while that busy change is pending; gone after coach applies/dismisses it.
+  1. View-as Mario → Full plan / nav.
+  - **Expected:** No pending-change **1** badge.
 
 ### V5-04 — Garmin sync stuck on HTML 504 error (Pauline)
 - **Status:** fixed — needs retest (`garmin-sync` deployed 2026-12-10 16:50 Europe/Brussels)

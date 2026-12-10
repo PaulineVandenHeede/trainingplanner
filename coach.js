@@ -656,17 +656,16 @@ function minutesToKm(minutes, zone) {
 /**
  * Cool-down km after the main set — keep in sync with workout-export coolDownMeters.
  *
- * Design (practical coaching convention, not a literature prescription):
- * - Prefer filling leftover planned volume after warm-up + work + recoveries.
- * - If the athlete’s paces already consume that budget (common on short quality
- *   days for slower runners), still keep a floor cool-down of 1.5 km so the
- *   graph / estimate match what we send to the watch.
+ * Always at least 1.5 km (same floor as the watch export). If the plan-day
+ * budget still has more left after warm-up + work + recoveries, use that
+ * leftover so the day can still total to the planned km.
+ *   leftover 3.0 → 3.0   |   leftover 0.2 or over-budget → 1.5
  */
 function coolDownKm(totalKm, usedKm) {
   const left = Math.round(((Number(totalKm) || 0) - (Number(usedKm) || 0)) * 100) / 100;
-  if (left >= 0.3) return left;
-  return 1.5;
+  return Math.max(1.5, left);
 }
+window.coolDownKm = coolDownKm;
 
 /** Estimated total km from sessionProfile segments (includes warm-up / cool-down). */
 function sessionEstimatedKm(kind, label, km) {
@@ -678,6 +677,16 @@ function sessionEstimatedKm(kind, label, km) {
   return Math.round(total * 10) / 10;
 }
 window.sessionEstimatedKm = sessionEstimatedKm;
+
+/** Planned day km for matching/feedback — prefer structured estimate when it exceeds the stored budget. */
+function planEffectiveKm(plan) {
+  if (!plan) return null;
+  const stored = Number(plan.km);
+  const est = sessionEstimatedKm(plan.kind, plan.label, plan.km);
+  if (est > 0 && (!(stored > 0) || est > stored + 0.35)) return est;
+  return stored > 0 ? stored : (est > 0 ? est : null);
+}
+window.planEffectiveKm = planEffectiveKm;
 
 /**
  * Rewrite "Run ~5 · …" style labels when the structured estimate (WU+work+CD)
@@ -1029,14 +1038,19 @@ function runFeedback(act, plan, acts, opts = {}) {
 
   out.push(...flexMatchFeedback(act, plan, opts));
 
+  const plannedKm = typeof planEffectiveKm === "function" ? planEffectiveKm(plan) : Number(plan?.km) || null;
   if (!plan && window.CURRENT_PLAN) out.push("This run falls outside the plan window.");
   else if (!plan) out.push(`${act.dist} km run.`);
   else if (!runKinds.includes(plan.kind)) out.push(`No run was planned today (${plan.label.toLowerCase()}). Extra runs are fine occasionally, but recovery days are part of the plan.`);
-  else if (plan.km) {
-    const diff = act.dist - plan.km;
-    if (Math.abs(diff) <= Math.max(0.5, plan.km * 0.08)) out.push(`Distance right on the planned ${plan.km} km.`);
-    else if (diff > 0) out.push(`${diff.toFixed(1)} km more than the planned ${plan.km} km. Fine now and then; don't let it become a habit while volume builds.`);
-    else out.push(`${Math.abs(diff).toFixed(1)} km short of the planned ${plan.km} km. No need to make it up.`);
+  else if (plannedKm > 0 && Number(act.dist) > 0.2) {
+    const diff = act.dist - plannedKm;
+    const plannedTxt = Number.isInteger(plannedKm) ? String(plannedKm) : plannedKm.toFixed(1);
+    if (Math.abs(diff) <= Math.max(0.5, plannedKm * 0.08)) out.push(`Distance right on the planned ${plannedTxt} km.`);
+    else if (diff > 0) out.push(`${diff.toFixed(1)} km more than the planned ${plannedTxt} km. Fine now and then; don't let it become a habit while volume builds.`);
+    else out.push(`${Math.abs(diff).toFixed(1)} km short of the planned ${plannedTxt} km. No need to make it up.`);
+  } else if (plannedKm > 0 && !(Number(act.dist) > 0.2)) {
+    const plannedTxt = Number.isInteger(plannedKm) ? String(plannedKm) : plannedKm.toFixed(1);
+    out.push(`Planned about ${plannedTxt} km (incl. warm-up / cool-down) — distance didn’t come through from the watch, so this compares on effort and timing instead.`);
   }
 
   if (pace && isEasy) {

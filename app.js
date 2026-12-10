@@ -181,14 +181,22 @@ function activityAvgHr(act) {
   return null;
 }
 
-function activityMaxHrHint(act) {
+function activitySessionMaxHr(act) {
   const raw = Number(act?.raw?.["Max HR"]);
-  if (Number.isFinite(raw) && raw >= 100) return raw;
+  return Number.isFinite(raw) && raw >= 100 ? raw : null;
+}
+
+/** Athlete max HR for effort math — prefer profile zones, not a single-session spike. */
+function activityMaxHrHint(act) {
   if (typeof trainingMetrics === "function") {
     const max = Number(trainingMetrics()?.max_hr);
     if (max >= 150) return max;
   }
-  return null;
+  const sessionMax = activitySessionMaxHr(act);
+  const avg = activityAvgHr(act);
+  // Ignore spike maxes (common on intervals) — they make avg/max look falsely easy.
+  if (sessionMax && avg && sessionMax > avg + 35) return null;
+  return sessionMax;
 }
 
 /** 0–1 aerobic load guess from HR (+ zones when present). Null when HR is unusable. */
@@ -201,19 +209,40 @@ function activityEffortFrac(act) {
   return null;
 }
 
+function activityLooksLikeHardWork(act) {
+  if (!act) return false;
+  const sessionMax = activitySessionMaxHr(act);
+  const avg = activityAvgHr(act);
+  if (sessionMax >= 155) return true;
+  if (sessionMax && avg && sessionMax >= avg + 25) return true;
+  const wt = Number(act?.raw?.stravaWorkoutType);
+  if (wt === 1 || wt === 2 || wt === 3) return true;
+  const title = String(act?.title || act?.raw?.Title || "").toLowerCase();
+  if (/\b(interval|tempo|threshold|quality|workout|strides|vo2|reps?)\b/.test(title)) return true;
+  return false;
+}
+
 /**
- * Low-effort = easy aerobic load (≈ Z1–low Z2), or short transport-like duration when HR is missing.
- * Used to tag unmatched sessions as Recovery instead of Extra.
+ * Low-effort transport / recovery only — never tag real runs/swims with hard spikes.
+ * Duration fallback is walks / e-bikes / short bikes only (not runs).
  */
 function activityIsLowEffort(act) {
   if (!act) return false;
+  if (act.cat === "run" || act.cat === "swim") {
+    if (activityLooksLikeHardWork(act)) return false;
+    const sec = durationSec(act.time);
+    // Long-ish runs are training (or easy long), not quiet recovery extras.
+    if (sec >= 50 * 60) return false;
+  }
   const frac = activityEffortFrac(act);
-  if (frac != null) return frac <= 0.74;
+  if (frac != null) {
+    if (act.cat === "run" || act.cat === "swim") return frac <= 0.65;
+    return frac <= 0.70;
+  }
   const sec = durationSec(act.time);
   if (!(sec > 0)) return false;
   if (act.cat === "walk" || act.cat === "ebike") return sec <= 55 * 60;
   if (act.cat === "bike") return sec <= 40 * 60;
-  if (act.cat === "run") return sec <= 35 * 60;
   return false;
 }
 window.activityIsLowEffort = activityIsLowEffort;
@@ -245,9 +274,13 @@ function scoreActivityAgainstPlan(act, plan) {
   // Walk/ebike plan days may still accept a commute, but never as a high-confidence hit.
   if (commute) score = Math.min(score, 50);
   else if (lowEffort) score = Math.min(score, 58);
-  // Quality / long / race / brick need a real distance signal — sport-only is too weak.
+  // Quality / long / race / brick usually need distance. Apple Watch often stores ~0 km —
+  // then allow a same-sport, real-length session with a usable time-of-day bonus.
   if (MATCH_SPACING_HARD_KINDS.has(plan.kind) && !(planned?.value > 0 && dist.points >= 12)) {
-    return null;
+    const missingDist = !(Number(act.dist) > 0.2);
+    const sec = durationSec(act.time);
+    if (!(missingDist && sec >= 25 * 60 && time >= 4 && act.cat === "run")) return null;
+    score = Math.min(score, 64);
   }
   const confidence = score >= 78 ? "high" : score >= 55 ? "medium" : "low";
   return {
@@ -6914,11 +6947,10 @@ function render(force = false) {
     );
   }
   updateNavSyncButton();
-  // Event add/remove go straight to coach chat — don't badge Full plan for those.
-  const pending = pendingChanges().filter((c) => c.type !== "event" && c.type !== "adapt").length;
+  // Pending-change nav badges temporarily hidden — revisit notification design later.
   document.querySelectorAll(".nav-badge:not(.coach-chat-badge)").forEach((badge) => {
-    badge.hidden = !pending;
-    badge.textContent = pending;
+    badge.hidden = true;
+    badge.textContent = "";
   });
   const app = document.getElementById("app");
   const prevRoute = app.dataset.route;

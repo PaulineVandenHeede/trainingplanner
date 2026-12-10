@@ -108,13 +108,12 @@
   }
 
   function coolDownMeters(totalKm, usedKm) {
-    // Mirror coach.js coolDownKm: leftover if ≥300 m, else a fixed 1.5 km cool-down.
+    // Mirror coach.js coolDownKm: at least 1.5 km, or leftover when the budget has more room.
     if (typeof coolDownKm === "function") {
       return Math.round(coolDownKm(totalKm, usedKm) * 1000);
     }
     const left = Math.round(((Number(totalKm) || 0) - usedKm) * 1000);
-    if (left >= 300) return left;
-    return 1500;
+    return Math.max(1500, left);
   }
 
   function parseLabelHoursLocal(label) {
