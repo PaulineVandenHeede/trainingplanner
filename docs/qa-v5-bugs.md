@@ -40,7 +40,7 @@ Hard-refresh before each retest. Accounts (passwords only in gitignored `secrets
   - **Expected:** Sunday’s planned bike is **not** marked done via Monday’s ride. Monday rides stay unmatched / commute, not “matched 1 day late” to Sunday.
 
 ### V5-03 — Walks not all shown as Extra / commute vs non-commute
-- **Status:** fixed (client) — needs retest; **edge deploy asked**
+- **Status:** fixed — needs retest (`strava-sync` + `strava-webhook` deployed 2026-12-10 16:50 Europe/Brussels)
 - **Reported:** 2026-12-10 (Europe/Brussels)
 - **Notes:** UI treated every walk/e-bike as a quiet non-Extra. There is still no general “effort” field on activities. Strava exposes a boolean `commute` (and `trainer`); we now store those on sync/webhook and use them (plus a light title heuristic until existing rows are re-synced) so commute stays quiet and intentional walks show as Extra. Matching also refuses commute rides for planned training.
 - **Retest (client heuristic, no deploy):**
@@ -51,7 +51,7 @@ Hard-refresh before each retest. Accounts (passwords only in gitignored `secrets
   - **Expected:** Strava’s commute flag drives quiet vs Extra (heuristic only when flag missing).
 
 ### V5-04 — Garmin sync stuck on HTML 504 error (Pauline)
-- **Status:** fixed (account recovered) — needs retest; **edge deploy asked** for retry hardening
+- **Status:** fixed — needs retest (`garmin-sync` deployed 2026-12-10 16:50 Europe/Brussels)
 - **Reported:** 2026-12-10 (Europe/Brussels)
 - **User:** `d2ca7333-0d4f-4afe-92af-41d40e6158ac` (`vandenheede.pauline@gmail.com`)
 - **Notes:** `last_error` was a Garmin token **504** HTML gateway page from 2026-12-09. Key still valid (token exchange OK). Ran incremental sync successfully (cleared error; status refreshed). Hardened `garmin-sync` to retry 502/503/504 and stop storing HTML snippets; Connections UI sanitizes old HTML errors.
