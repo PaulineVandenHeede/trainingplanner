@@ -17,6 +17,8 @@ final class TrainingStore {
     var garmin = ConnectionStatus()
     var strava = ConnectionStatus()
     var isLoading = false
+    var hasLoaded = false
+    var connectStepActive = false
     var coachBusy = false
     var errorMessage: String?
     var notice: String?
@@ -48,6 +50,38 @@ final class TrainingStore {
         notice = nil
         progressReport = nil
         userId = nil
+        hasLoaded = false
+        connectStepActive = false
+    }
+
+    var shouldShowConnectStep: Bool { hasLoaded && connectStepActive }
+
+    func markConnectStepDone() {
+        connectStepActive = false
+        if let userId {
+            UserDefaults.standard.set(true, forKey: Self.connectDoneKey(userId))
+        }
+    }
+
+    private func refreshConnectStep() {
+        guard let userId else {
+            connectStepActive = false
+            return
+        }
+        if UserDefaults.standard.bool(forKey: Self.connectDoneKey(userId)) {
+            connectStepActive = false
+            return
+        }
+        if connectStepActive { return }
+        if profile?.username?.isEmpty == false || plan != nil || !activities.isEmpty {
+            connectStepActive = false
+            return
+        }
+        connectStepActive = true
+    }
+
+    private static func connectDoneKey(_ userId: UUID) -> String {
+        "setup-connect-done:\(userId.uuidString)"
     }
 
     func load(userId: UUID) async {
@@ -81,6 +115,8 @@ final class TrainingStore {
         } catch {
             errorMessage = error.localizedDescription
         }
+        hasLoaded = true
+        refreshConnectStep()
     }
 
     func todaySession() -> PlanDay? {

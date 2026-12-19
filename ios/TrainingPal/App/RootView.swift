@@ -13,7 +13,17 @@ struct RootView: View {
                         .tint(Theme.accent)
                 }
             } else if session.isSignedIn {
-                MainTabView()
+                if !training.hasLoaded {
+                    ZStack {
+                        Theme.background.ignoresSafeArea()
+                        ProgressView("Loading…")
+                            .tint(Theme.accent)
+                    }
+                } else if training.shouldShowConnectStep {
+                    SetupConnectView()
+                } else {
+                    MainTabView()
+                }
             } else {
                 AuthView()
             }

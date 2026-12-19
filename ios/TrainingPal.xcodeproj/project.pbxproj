@@ -21,6 +21,7 @@
 		71FFB177BFBD1F16303A2EDE /* WatchScheduler.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4E34EEB6F60002E2C6841930 /* WatchScheduler.swift */; };
 		852F2710B5E09FF6C40618DF /* ActivitiesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 657EEC72BD82AC3D1BDFFF18 /* ActivitiesView.swift */; };
 		5ABC44AD72A60462CC699C50 /* AuthView.swift in Sources */ = {isa = PBXBuildFile; fileRef = DBAE31A8DD3CFA39DC3B975C /* AuthView.swift */; };
+		C4A91E70B2D64815A901F3E2 /* SetupConnectView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D7B20C61A8E54F3390C1B472 /* SetupConnectView.swift */; };
 		5544B7E6CB66E0B69F43496F /* CoachView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15C7E171F9D57D983F7600D5 /* CoachView.swift */; };
 		734679BC1E7B6D14BEC1BF2F /* ConnectionsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C18B7180C5B13272E6D8D75E /* ConnectionsView.swift */; };
 		4791A4440173C333A64C32AC /* StravaAuth.swift in Sources */ = {isa = PBXBuildFile; fileRef = A8459138001A1B242B37FE2E /* StravaAuth.swift */; };
@@ -54,6 +55,7 @@
 		4E34EEB6F60002E2C6841930 /* WatchScheduler.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchScheduler.swift; sourceTree = "<group>"; };
 		657EEC72BD82AC3D1BDFFF18 /* ActivitiesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ActivitiesView.swift; sourceTree = "<group>"; };
 		DBAE31A8DD3CFA39DC3B975C /* AuthView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AuthView.swift; sourceTree = "<group>"; };
+		D7B20C61A8E54F3390C1B472 /* SetupConnectView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SetupConnectView.swift; sourceTree = "<group>"; };
 		15C7E171F9D57D983F7600D5 /* CoachView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoachView.swift; sourceTree = "<group>"; };
 		C18B7180C5B13272E6D8D75E /* ConnectionsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectionsView.swift; sourceTree = "<group>"; };
 		A8459138001A1B242B37FE2E /* StravaAuth.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StravaAuth.swift; sourceTree = "<group>"; };
@@ -124,6 +126,7 @@
 			isa = PBXGroup;
 			children = (
 				DBAE31A8DD3CFA39DC3B975C /* AuthView.swift */,
+				D7B20C61A8E54F3390C1B472 /* SetupConnectView.swift */,
 			);
 			path = Auth;
 			sourceTree = "<group>";
@@ -359,6 +362,7 @@
 				71FFB177BFBD1F16303A2EDE /* WatchScheduler.swift in Sources */,
 				852F2710B5E09FF6C40618DF /* ActivitiesView.swift in Sources */,
 				5ABC44AD72A60462CC699C50 /* AuthView.swift in Sources */,
+				C4A91E70B2D64815A901F3E2 /* SetupConnectView.swift in Sources */,
 				5544B7E6CB66E0B69F43496F /* CoachView.swift in Sources */,
 				734679BC1E7B6D14BEC1BF2F /* ConnectionsView.swift in Sources */,
 				4791A4440173C333A64C32AC /* StravaAuth.swift in Sources */,

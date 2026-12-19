@@ -3,6 +3,7 @@ import SwiftUI
 struct ConnectionsView: View {
     @Environment(SessionStore.self) private var session
     @Environment(TrainingStore.self) private var training
+    @Environment(HealthStore.self) private var health
     @State private var garminKey = ""
     @State private var stravaPasscode = ""
     @State private var shareWithCoach = true
@@ -72,10 +73,30 @@ struct ConnectionsView: View {
                     }
                 }
             }
+            Section("Apple Health") {
+                Text(health.connected ? "Connected" : "Not connected")
+                Text(health.summary)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                if let recovery = health.recovery {
+                    Text("Recovery \(recovery.score) · \(recovery.dayLabel)")
+                        .font(.caption)
+                }
+                Button(health.connected ? "Refresh Apple Health" : "Connect Apple Health") {
+                    Task { await health.requestAccess() }
+                }
+                Button("Add recent Health workouts") {
+                    Task { await training.importHealthWorkouts(health.workouts) }
+                }
+                .disabled(!health.connected || health.workouts.isEmpty)
+            }
         }
         .tpScreen()
         .navigationTitle("Connections")
-        .task { await training.refreshConnections() }
+        .task {
+            await training.refreshConnections()
+            await health.refreshIfConnected()
+        }
     }
 
     private func connectStrava() async {

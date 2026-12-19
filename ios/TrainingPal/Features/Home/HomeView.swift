@@ -32,7 +32,6 @@ struct HomeView: View {
                         weekCard(plan)
                         planCard(plan)
                     }
-                    healthCard
                 }
                 .padding(16)
             }
@@ -40,14 +39,13 @@ struct HomeView: View {
             .navigationTitle(training.profile?.username?.isEmpty == false ? training.profile!.username! : "Home")
             .navigationBarTitleDisplayMode(.inline)
             .task {
-                await health.refreshRecovery()
+                await health.refreshIfConnected()
             }
             .refreshable {
                 if let userId = session.userId {
                     await training.load(userId: userId)
                 }
-                await health.refreshRecentWorkouts()
-                await health.refreshRecovery()
+                await health.refreshIfConnected()
             }
             .sheet(isPresented: $showCreate) {
                 NavigationStack { CreatePlanView() }
@@ -210,7 +208,7 @@ struct HomeView: View {
     }
 
     private var displayedRecovery: RecoveryScore? {
-        if let healthRecovery = health.recovery { return healthRecovery }
+        if health.connected, let healthRecovery = health.recovery { return healthRecovery }
         let today = PlanCalendar.todayYMD()
         let row = training.wellness.first { $0.day == today } ?? training.wellness.first
         return row.flatMap(RecoveryScore.fromGarmin)
@@ -275,25 +273,6 @@ struct HomeView: View {
         case "green": return Theme.run
         case "amber": return Theme.quality
         default: return Color(red: 217 / 255, green: 83 / 255, blue: 79 / 255)
-        }
-    }
-
-    private var healthCard: some View {
-        TPCard {
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Apple Health")
-                    .font(.headline)
-                Text(health.summary)
-                    .foregroundStyle(Theme.muted)
-                Button("Allow Apple Health") {
-                    Task {
-                        await health.requestAccess()
-                        await health.refreshRecovery()
-                    }
-                }
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(Theme.accent)
-            }
         }
     }
 

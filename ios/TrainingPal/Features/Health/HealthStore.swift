@@ -7,6 +7,7 @@ final class HealthStore {
     var summary = "Apple Health is not connected yet."
     var workouts: [HealthWorkout] = []
     var recovery: RecoveryScore?
+    var connected = UserDefaults.standard.bool(forKey: "apple-health-connected")
 
     private let store = HKHealthStore()
 
@@ -17,11 +18,22 @@ final class HealthStore {
         }
         do {
             try await store.requestAuthorization(toShare: [], read: readTypes)
+            connected = true
+            UserDefaults.standard.set(true, forKey: "apple-health-connected")
             await refreshRecentWorkouts()
             await refreshRecovery()
         } catch {
             summary = error.localizedDescription
         }
+    }
+
+    func refreshIfConnected() async {
+        guard connected else {
+            recovery = nil
+            return
+        }
+        await refreshRecentWorkouts()
+        await refreshRecovery()
     }
 
     func refreshRecentWorkouts() async {
