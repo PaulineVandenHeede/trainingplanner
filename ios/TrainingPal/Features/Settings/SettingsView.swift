@@ -43,6 +43,7 @@ struct SettingsView: View {
                 }
             }
         }
+        .tpScreen()
         .navigationTitle("Settings")
         .onAppear {
             username = training.profile?.username ?? ""

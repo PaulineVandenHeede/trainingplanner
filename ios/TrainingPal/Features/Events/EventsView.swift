@@ -30,6 +30,7 @@ struct EventsView: View {
                 ContentUnavailableView("No events", systemImage: "flag", description: Text("Add a race, camp, or holiday."))
             }
         }
+        .tpScreen()
         .navigationTitle("Events")
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
@@ -95,6 +96,7 @@ struct EventEditor: View {
                 }
             }
         }
+        .tpScreen()
         .navigationTitle(event == nil ? "Add event" : "Edit event")
         .onAppear {
             guard let event else { return }

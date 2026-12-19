@@ -52,6 +52,7 @@ struct CoachView: View {
             }
             .padding()
         }
+        .tpScreen()
         .navigationTitle("Coach")
         .toolbar {
             ToolbarItem(placement: .primaryAction) {

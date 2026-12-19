@@ -40,6 +40,7 @@ struct ActivitiesView: View {
                     ContentUnavailableView("No activities", systemImage: "figure.run", description: Text("Log a session, or sync Garmin, Strava, or Apple Health."))
                 }
             }
+            .tpScreen()
             .navigationTitle("Activities")
             .toolbar {
                 ToolbarItem(placement: .primaryAction) {
@@ -103,6 +104,7 @@ struct LogActivityView: View {
                 }
             }
         }
+        .tpScreen()
         .navigationTitle("Log session")
     }
 }

@@ -25,6 +25,7 @@ struct GearView: View {
                 ContentUnavailableView("No gear", systemImage: "bag", description: Text("Add shoes, a bike, or strength gear."))
             }
         }
+        .tpScreen()
         .navigationTitle("Gear")
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
@@ -72,6 +73,7 @@ struct AddGearView: View {
                 }
             }
         }
+        .tpScreen()
         .navigationTitle("Add gear")
     }
 }

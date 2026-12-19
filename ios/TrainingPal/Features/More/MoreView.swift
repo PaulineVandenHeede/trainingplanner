@@ -16,6 +16,7 @@ struct MoreView: View {
                 NavigationLink(Loc.t("health", language: training.language)) { HealthView() }
                 NavigationLink(Loc.t("settings", language: training.language)) { SettingsView() }
             }
+            .tpScreen()
             .navigationTitle(Loc.t("more", language: training.language))
             .task { await health.refreshRecentWorkouts() }
         }
@@ -52,6 +53,7 @@ struct HealthView: View {
                 Text(notice).font(.footnote).foregroundStyle(.secondary)
             }
         }
+        .tpScreen()
         .navigationTitle("Apple Health")
     }
 }

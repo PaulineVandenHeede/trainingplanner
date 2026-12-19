@@ -73,6 +73,7 @@ struct ConnectionsView: View {
                 }
             }
         }
+        .tpScreen()
         .navigationTitle("Connections")
         .task { await training.refreshConnections() }
     }

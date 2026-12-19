@@ -12,7 +12,7 @@ struct PlanView: View {
                 if let plan = training.plan {
                     List {
                         if let notes = plan.notes, !notes.isEmpty {
-                            Section("Notes") { Text(notes).font(.footnote) }
+                            Section("Notes") { Text(notes).font(.footnote).foregroundStyle(Theme.muted) }
                         }
                         ForEach(Array(plan.weeks.enumerated()), id: \.offset) { weekIndex, week in
                             Section(weekTitle(week)) {
@@ -23,13 +23,16 @@ struct PlanView: View {
                                     } label: {
                                         dayRow(day, date: date)
                                     }
+                                    .listRowBackground(Theme.surface)
                                 }
                             }
                         }
                         Section {
                             Button("Remove plan", role: .destructive) { confirmRemove = true }
                         }
+                        .listRowBackground(Theme.surface)
                     }
+                    .listStyle(.insetGrouped)
                 } else {
                     ContentUnavailableView {
                         Label("No plan", systemImage: "calendar")
@@ -40,6 +43,7 @@ struct PlanView: View {
                     }
                 }
             }
+            .tpScreen()
             .navigationTitle("Plan")
             .toolbar {
                 ToolbarItem(placement: .primaryAction) {
@@ -58,17 +62,23 @@ struct PlanView: View {
     }
 
     private func dayRow(_ day: PlanDay, date: String) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(date).font(.caption).foregroundStyle(.secondary)
-            if training.busy(on: date) != nil {
-                Text("Busy").font(.headline)
-            } else {
-                Text(day.label.isEmpty ? day.kind.capitalized : day.label)
-            }
-            if let km = day.km {
-                Text(String(format: "%.1f km", km))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+        HStack(spacing: 10) {
+            RoundedRectangle(cornerRadius: 2)
+                .fill(Theme.kindColor(day.kind))
+                .frame(width: 4, height: 36)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(date).font(.caption).foregroundStyle(Theme.muted)
+                if training.busy(on: date) != nil {
+                    Text("Busy").font(.headline).foregroundStyle(Theme.text)
+                } else {
+                    Text(day.label.isEmpty ? day.kind.capitalized : day.label)
+                        .foregroundStyle(Theme.text)
+                }
+                if let km = day.km {
+                    Text(String(format: "%.1f km", km))
+                        .font(.caption)
+                        .foregroundStyle(Theme.muted)
+                }
             }
         }
     }
@@ -156,6 +166,7 @@ struct PlanDayView: View {
                 Text(error).foregroundStyle(.red)
             }
         }
+        .tpScreen()
         .navigationTitle(PlanCalendar.weekdayNames.indices.contains(dayIndex) ? PlanCalendar.weekdayNames[dayIndex] : "Day")
         .onAppear {
             kind = day.kind

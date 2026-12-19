@@ -107,6 +107,7 @@ struct CreatePlanView: View {
             }
             .disabled(busy || runDays.isEmpty)
         }
+        .tpScreen()
         .navigationTitle("Create plan")
     }
 

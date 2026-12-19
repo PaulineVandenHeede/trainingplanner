@@ -25,7 +25,8 @@ struct TrainingPalApp: App {
                 .environment(session)
                 .environment(training)
                 .environment(health)
-                .tint(Color(red: 0.894, green: 0.341, blue: 0.180))
+                .tint(Theme.accent)
+                .background(Theme.background)
                 .task { session.start() }
         }
     }

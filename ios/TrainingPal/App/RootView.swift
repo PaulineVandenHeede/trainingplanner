@@ -7,7 +7,11 @@ struct RootView: View {
     var body: some View {
         Group {
             if session.isLoading {
-                ProgressView("Loading…")
+                ZStack {
+                    Theme.background.ignoresSafeArea()
+                    ProgressView("Loading…")
+                        .tint(Theme.accent)
+                }
             } else if session.isSignedIn {
                 MainTabView()
             } else {
@@ -40,5 +44,8 @@ struct MainTabView: View {
             MoreView()
                 .tabItem { Label(Loc.t("more", language: training.language), systemImage: "ellipsis.circle") }
         }
+        .toolbarBackground(Theme.surface, for: .tabBar)
+        .toolbarBackground(.visible, for: .tabBar)
+        .tint(Theme.text)
     }
 }

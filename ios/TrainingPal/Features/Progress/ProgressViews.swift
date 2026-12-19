@@ -42,6 +42,7 @@ struct ProgressDashboard: View {
                 Text(error).foregroundStyle(.red)
             }
         }
+        .tpScreen()
         .navigationTitle("Progress")
     }
 
@@ -85,6 +86,7 @@ struct RecapView: View {
                 Label("Share recap", systemImage: "square.and.arrow.up")
             }
         }
+        .tpScreen()
         .navigationTitle("Recap")
     }
 
