@@ -17,79 +17,83 @@ struct AuthView: View {
     var body: some View {
         ZStack(alignment: .topTrailing) {
             Theme.background.ignoresSafeArea()
-            ScrollView {
-                VStack(spacing: 0) {
-                    VStack(alignment: .leading, spacing: 16) {
-                        BrandHeader()
-                        Text(lead)
-                            .font(.subheadline)
+            GeometryReader { geo in
+                ScrollView {
+                    VStack(spacing: 0) {
+                        Spacer(minLength: 24)
+                        VStack(alignment: .leading, spacing: 16) {
+                            BrandHeader()
+                            Text(lead)
+                                .font(.subheadline)
+                                .foregroundStyle(Theme.muted)
+
+                            if mode != .reset {
+                                HStack(spacing: 6) {
+                                    authTab(dutch ? "Inloggen" : "Sign in", selected: mode == .signIn) {
+                                        mode = .signIn
+                                        localError = nil
+                                    }
+                                    authTab(dutch ? "Account aanmaken" : "Create account", selected: mode == .signUp) {
+                                        mode = .signUp
+                                        localError = nil
+                                    }
+                                }
+                            }
+
+                            TPField(title: dutch ? "E-mail" : "Email", text: $email, keyboard: .emailAddress)
+                                .textContentType(.username)
+                            if mode != .reset {
+                                TPField(title: dutch ? "Wachtwoord" : "Password", text: $password, secure: true)
+                                    .textContentType(mode == .signUp ? .newPassword : .password)
+                            }
+                            if mode == .signUp {
+                                TPField(title: dutch ? "Bevestig wachtwoord" : "Confirm password", text: $confirm, secure: true)
+                                    .textContentType(.newPassword)
+                                passwordRules
+                            }
+
+                            if let text = localError ?? session.message {
+                                Text(text)
+                                    .font(.footnote)
+                                    .foregroundStyle(textLooksOK(text) ? Theme.run : Theme.accent)
+                            }
+
+                            Button(primaryTitle) {
+                                Task { await submit() }
+                            }
+                            .buttonStyle(TPPrimaryButton(enabled: !(busy || email.isEmpty)))
+                            .disabled(busy || email.isEmpty)
+
+                            HStack(spacing: 16) {
+                                if mode == .signIn {
+                                    Button(dutch ? "Wachtwoord vergeten?" : "Forgot password?") {
+                                        mode = .reset
+                                        localError = nil
+                                    }
+                                } else {
+                                    Button(dutch ? "Terug naar inloggen" : "Back to sign in") {
+                                        mode = .signIn
+                                        localError = nil
+                                    }
+                                }
+                            }
+                            .font(.footnote.weight(.semibold))
                             .foregroundStyle(Theme.muted)
-
-                        if mode != .reset {
-                            HStack(spacing: 6) {
-                                authTab(dutch ? "Inloggen" : "Sign in", selected: mode == .signIn) {
-                                    mode = .signIn
-                                    localError = nil
-                                }
-                                authTab(dutch ? "Account aanmaken" : "Create account", selected: mode == .signUp) {
-                                    mode = .signUp
-                                    localError = nil
-                                }
-                            }
+                            .buttonStyle(.plain)
                         }
-
-                        TPField(title: dutch ? "E-mail" : "Email", text: $email, keyboard: .emailAddress)
-                            .textContentType(.username)
-                        if mode != .reset {
-                            TPField(title: dutch ? "Wachtwoord" : "Password", text: $password, secure: true)
-                                .textContentType(mode == .signUp ? .newPassword : .password)
-                        }
-                        if mode == .signUp {
-                            TPField(title: dutch ? "Bevestig wachtwoord" : "Confirm password", text: $confirm, secure: true)
-                                .textContentType(.newPassword)
-                            passwordRules
-                        }
-
-                        if let text = localError ?? session.message {
-                            Text(text)
-                                .font(.footnote)
-                                .foregroundStyle(textLooksOK(text) ? Theme.run : Theme.accent)
-                        }
-
-                        Button(primaryTitle) {
-                            Task { await submit() }
-                        }
-                        .buttonStyle(TPPrimaryButton(enabled: !(busy || email.isEmpty)))
-                        .disabled(busy || email.isEmpty)
-
-                        HStack(spacing: 16) {
-                            if mode == .signIn {
-                                Button(dutch ? "Wachtwoord vergeten?" : "Forgot password?") {
-                                    mode = .reset
-                                    localError = nil
-                                }
-                            } else {
-                                Button(dutch ? "Terug naar inloggen" : "Back to sign in") {
-                                    mode = .signIn
-                                    localError = nil
-                                }
-                            }
-                        }
-                        .font(.footnote.weight(.semibold))
-                        .foregroundStyle(Theme.muted)
-                        .buttonStyle(.plain)
+                        .padding(24)
+                        .background(Theme.surface)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 20)
+                                .stroke(Theme.line, lineWidth: 1)
+                        )
+                        .clipShape(RoundedRectangle(cornerRadius: 20))
+                        .padding(.horizontal, 16)
+                        Spacer(minLength: 24)
                     }
-                    .padding(24)
-                    .background(Theme.surface)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 20)
-                            .stroke(Theme.line, lineWidth: 1)
-                    )
-                    .clipShape(RoundedRectangle(cornerRadius: 20))
-                    .padding(.horizontal, 16)
-                    .padding(.top, 72)
-                    .padding(.bottom, 32)
+                    .frame(minHeight: geo.size.height)
                 }
+                .scrollDismissesKeyboard(.interactively)
             }
 
             HStack(spacing: 6) {
