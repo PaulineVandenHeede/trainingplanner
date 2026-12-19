@@ -2,22 +2,21 @@ import SwiftUI
 
 struct MoreView: View {
     @Environment(HealthStore.self) private var health
+    @Environment(TrainingStore.self) private var training
 
     var body: some View {
         NavigationStack {
             List {
-                NavigationLink("Events") { EventsView() }
-                NavigationLink("Gear") { GearView() }
-                NavigationLink("Connections") { ConnectionsView() }
-                NavigationLink("Apple Health") { HealthView() }
-                NavigationLink("Settings") { SettingsView() }
-                Section {
-                    Text("Plan creation, coach, progress charts, and Strava connect still live on the website while those screens are built here.")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                }
+                NavigationLink(Loc.t("coach", language: training.language)) { CoachView() }
+                NavigationLink(Loc.t("progress", language: training.language)) { ProgressDashboard() }
+                NavigationLink(Loc.t("recap", language: training.language)) { RecapView() }
+                NavigationLink(Loc.t("events", language: training.language)) { EventsView() }
+                NavigationLink(Loc.t("gear", language: training.language)) { GearView() }
+                NavigationLink(Loc.t("connections", language: training.language)) { ConnectionsView() }
+                NavigationLink(Loc.t("health", language: training.language)) { HealthView() }
+                NavigationLink(Loc.t("settings", language: training.language)) { SettingsView() }
             }
-            .navigationTitle("More")
+            .navigationTitle(Loc.t("more", language: training.language))
             .task { await health.refreshRecentWorkouts() }
         }
     }
@@ -25,6 +24,7 @@ struct MoreView: View {
 
 struct HealthView: View {
     @Environment(HealthStore.self) private var health
+    @Environment(TrainingStore.self) private var training
 
     var body: some View {
         List {
@@ -33,6 +33,10 @@ struct HealthView: View {
                 Button("Allow Apple Health") {
                     Task { await health.requestAccess() }
                 }
+                Button("Add recent Health workouts") {
+                    Task { await training.importHealthWorkouts(health.workouts) }
+                }
+                .disabled(health.workouts.isEmpty)
             }
             Section("Recent workouts") {
                 ForEach(health.workouts) { workout in
@@ -43,6 +47,9 @@ struct HealthView: View {
                             .foregroundStyle(.secondary)
                     }
                 }
+            }
+            if let notice = training.notice {
+                Text(notice).font(.footnote).foregroundStyle(.secondary)
             }
         }
         .navigationTitle("Apple Health")

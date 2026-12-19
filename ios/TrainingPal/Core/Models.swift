@@ -94,9 +94,32 @@ struct PlanRow: Codable, Hashable, Identifiable {
     var weeklyKm: Double?
     var weeks: [PlanWeek]
     var active: Bool?
+    var notes: String?
+
+    init(
+        id: UUID,
+        sport: String?,
+        eventName: String?,
+        eventDate: String?,
+        startDate: String?,
+        weeklyKm: Double?,
+        weeks: [PlanWeek],
+        active: Bool?,
+        notes: String?
+    ) {
+        self.id = id
+        self.sport = sport
+        self.eventName = eventName
+        self.eventDate = eventDate
+        self.startDate = startDate
+        self.weeklyKm = weeklyKm
+        self.weeks = weeks
+        self.active = active
+        self.notes = notes
+    }
 
     enum CodingKeys: String, CodingKey {
-        case id, sport, weeks, active
+        case id, sport, weeks, active, notes
         case eventName = "event_name"
         case eventDate = "event_date"
         case startDate = "start_date"
@@ -113,6 +136,7 @@ struct PlanRow: Codable, Hashable, Identifiable {
         weeklyKm = try box.decodeIfPresent(Double.self, forKey: .weeklyKm)
         weeks = (try? box.decode([PlanWeek].self, forKey: .weeks)) ?? []
         active = try box.decodeIfPresent(Bool.self, forKey: .active)
+        notes = try box.decodeIfPresent(String.self, forKey: .notes)
     }
 
     func encode(to encoder: Encoder) throws {
@@ -125,6 +149,7 @@ struct PlanRow: Codable, Hashable, Identifiable {
         try box.encodeIfPresent(weeklyKm, forKey: .weeklyKm)
         try box.encode(weeks, forKey: .weeks)
         try box.encodeIfPresent(active, forKey: .active)
+        try box.encodeIfPresent(notes, forKey: .notes)
     }
 }
 
@@ -137,7 +162,7 @@ struct ActivityRow: Codable, Hashable, Identifiable {
     var avgHr: Int?
     var avgPace: String?
 
-    var id: String { startedAt }
+    var id: String { "\(activityType ?? "")|\(startedAt)" }
 
     enum CodingKeys: String, CodingKey {
         case title, distance, duration
@@ -155,9 +180,12 @@ struct EventRow: Codable, Hashable, Identifiable {
     var endDate: String?
     var sport: String?
     var kind: String?
+    var km: Double?
+    var location: String?
+    var race: Bool?
 
     enum CodingKeys: String, CodingKey {
-        case id, name, date, sport, kind
+        case id, name, date, sport, kind, km, location, race
         case endDate = "end_date"
     }
 
@@ -173,6 +201,9 @@ struct EventRow: Codable, Hashable, Identifiable {
         endDate = try box.decodeIfPresent(String.self, forKey: .endDate)
         sport = try box.decodeIfPresent(String.self, forKey: .sport)
         kind = try box.decodeIfPresent(String.self, forKey: .kind)
+        km = try box.decodeIfPresent(Double.self, forKey: .km)
+        location = try box.decodeIfPresent(String.self, forKey: .location)
+        race = try box.decodeIfPresent(Bool.self, forKey: .race)
     }
 
     func encode(to encoder: Encoder) throws {
@@ -183,6 +214,9 @@ struct EventRow: Codable, Hashable, Identifiable {
         try box.encodeIfPresent(endDate, forKey: .endDate)
         try box.encodeIfPresent(sport, forKey: .sport)
         try box.encodeIfPresent(kind, forKey: .kind)
+        try box.encodeIfPresent(km, forKey: .km)
+        try box.encodeIfPresent(location, forKey: .location)
+        try box.encodeIfPresent(race, forKey: .race)
     }
 }
 
@@ -191,6 +225,9 @@ struct GearRow: Codable, Hashable, Identifiable {
     var name: String?
     var type: String?
     var brand: String?
+    var note: String?
+    var retired: Bool?
+    var maxKm: Double?
 
     init(from decoder: Decoder) throws {
         let box = try decoder.container(keyedBy: CodingKeys.self)
@@ -202,6 +239,9 @@ struct GearRow: Codable, Hashable, Identifiable {
         name = try box.decodeIfPresent(String.self, forKey: .name)
         type = try box.decodeIfPresent(String.self, forKey: .type)
         brand = try box.decodeIfPresent(String.self, forKey: .brand)
+        note = try box.decodeIfPresent(String.self, forKey: .note)
+        retired = try box.decodeIfPresent(Bool.self, forKey: .retired)
+        maxKm = try box.decodeIfPresent(Double.self, forKey: .maxKm)
     }
 
     func encode(to encoder: Encoder) throws {
@@ -210,10 +250,14 @@ struct GearRow: Codable, Hashable, Identifiable {
         try box.encodeIfPresent(name, forKey: .name)
         try box.encodeIfPresent(type, forKey: .type)
         try box.encodeIfPresent(brand, forKey: .brand)
+        try box.encodeIfPresent(note, forKey: .note)
+        try box.encodeIfPresent(retired, forKey: .retired)
+        try box.encodeIfPresent(maxKm, forKey: .maxKm)
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, name, type, brand
+        case id, name, type, brand, note, retired
+        case maxKm = "max_km"
     }
 }
 
@@ -233,6 +277,60 @@ struct WellnessDay: Codable, Hashable, Identifiable {
     }
 }
 
+struct BusyDay: Codable, Hashable, Identifiable {
+    var date: String
+    var reason: String?
+    var session: String?
+
+    var id: String { date }
+}
+
+struct CoachMessage: Codable, Hashable, Identifiable {
+    var id: UUID
+    var role: String
+    var content: String
+    var createdAt: String?
+
+    enum CodingKeys: String, CodingKey {
+        case id, role, content
+        case createdAt = "created_at"
+    }
+}
+
+struct ChangeRow: Codable, Hashable, Identifiable {
+    var id: String
+    var type: String?
+    var summary: String?
+    var status: String?
+    var details: JSONValue?
+
+    init(from decoder: Decoder) throws {
+        let box = try decoder.container(keyedBy: CodingKeys.self)
+        if let uuid = try? box.decode(UUID.self, forKey: .id) {
+            id = uuid.uuidString
+        } else {
+            id = (try? box.decode(String.self, forKey: .id)) ?? UUID().uuidString
+        }
+        type = try box.decodeIfPresent(String.self, forKey: .type)
+        summary = try box.decodeIfPresent(String.self, forKey: .summary)
+        status = try box.decodeIfPresent(String.self, forKey: .status)
+        details = try box.decodeIfPresent(JSONValue.self, forKey: .details)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var box = encoder.container(keyedBy: CodingKeys.self)
+        try box.encode(id, forKey: .id)
+        try box.encodeIfPresent(type, forKey: .type)
+        try box.encodeIfPresent(summary, forKey: .summary)
+        try box.encodeIfPresent(status, forKey: .status)
+        try box.encodeIfPresent(details, forKey: .details)
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, type, summary, status, details
+    }
+}
+
 struct ConnectionStatus: Hashable {
     var connected = false
     var lastSyncAt: String?
@@ -247,11 +345,19 @@ struct FunctionStatus: Decodable {
     var ok: Bool?
     var added: Int?
     var inserted: Int?
+    var url: String?
+    var status: String?
+    var jobId: String?
+    var summary: String?
+    var kind: String?
+    var report: String?
+    var reply: String?
 
     enum CodingKeys: String, CodingKey {
-        case connected, error, ok, added, inserted
+        case connected, error, ok, added, inserted, url, status, summary, kind, report, reply
         case lastSyncAt = "lastSyncAt"
         case lastError = "lastError"
+        case jobId = "jobId"
     }
 }
 
@@ -260,8 +366,17 @@ enum PlanCalendar {
         let formatter = DateFormatter()
         formatter.calendar = Calendar(identifier: .gregorian)
         formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = TimeZone(identifier: "Europe/Brussels")
+        formatter.timeZone = TimeZone.current
         formatter.dateFormat = "yyyy-MM-dd"
+        return formatter
+    }()
+
+    static let stampFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone.current
+        formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
         return formatter
     }()
 
@@ -269,7 +384,7 @@ enum PlanCalendar {
         dayFormatter.string(from: now)
     }
 
-    static func day(on ymd: String, plan: PlanRow) -> (week: PlanWeek, day: PlanDay, date: String)? {
+    static func day(on ymd: String, plan: PlanRow) -> (week: PlanWeek, day: PlanDay, date: String, weekIndex: Int, dayIndex: Int)? {
         guard let start = plan.startDate, let startDate = dayFormatter.date(from: String(start.prefix(10))),
               let target = dayFormatter.date(from: String(ymd.prefix(10))) else { return nil }
         let days = Calendar(identifier: .gregorian).dateComponents([.day], from: startDate, to: target).day ?? -1
@@ -279,6 +394,14 @@ enum PlanCalendar {
         guard plan.weeks.indices.contains(weekIndex) else { return nil }
         let week = plan.weeks[weekIndex]
         guard week.days.indices.contains(dayIndex) else { return nil }
-        return (week, week.days[dayIndex], ymd)
+        return (week, week.days[dayIndex], ymd, weekIndex, dayIndex)
     }
+
+    static func ymd(plan: PlanRow, weekIndex: Int, dayIndex: Int) -> String? {
+        guard let start = plan.startDate, let startDate = dayFormatter.date(from: String(start.prefix(10))) else { return nil }
+        guard let date = Calendar(identifier: .gregorian).date(byAdding: .day, value: weekIndex * 7 + dayIndex, to: startDate) else { return nil }
+        return dayFormatter.string(from: date)
+    }
+
+    static let weekdayNames = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
 }

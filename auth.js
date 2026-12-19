@@ -16,6 +16,25 @@
     // Our Strava state is "<base64url>.<sig>"; auth codes usually aren't.
     const looksLikeStrava = pendingReturn || (state.includes(".") && !q.get("type"));
     if (!looksLikeStrava) return;
+    // The iPhone app starts Strava with return target "ios". Bounce the
+    // website callback into the app so the existing Strava redirect URI stays valid.
+    try {
+      if (state.includes(".")) {
+        const body = state.split(".", 2)[0];
+        const padded = body + "=".repeat((4 - (body.length % 4)) % 4);
+        const payload = JSON.parse(atob(padded.replace(/-/g, "+").replace(/_/g, "/")));
+        if (payload?.ret === "ios") {
+          const bounce = new URLSearchParams();
+          if (code) bounce.set("code", code);
+          if (state) bounce.set("state", state);
+          if (error) bounce.set("error", error);
+          const detail = q.get("error_description") || "";
+          if (detail) bounce.set("error_description", detail);
+          location.replace(`trainingpal://connections?${bounce.toString()}`);
+          return;
+        }
+      }
+    } catch { /* website callback continues below */ }
     sessionStorage.setItem("strava-oauth-callback", JSON.stringify({
       code,
       state,

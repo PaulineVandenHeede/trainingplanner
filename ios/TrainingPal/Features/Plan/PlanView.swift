@@ -1,38 +1,75 @@
 import SwiftUI
+import UIKit
 
 struct PlanView: View {
     @Environment(TrainingStore.self) private var training
+    @State private var showCreate = false
+    @State private var confirmRemove = false
 
     var body: some View {
         NavigationStack {
             Group {
                 if let plan = training.plan {
-                    List(plan.weeks) { week in
-                        Section(weekTitle(week)) {
-                            ForEach(Array(week.days.enumerated()), id: \.offset) { index, day in
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(weekday(index))
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                    Text(day.label.isEmpty ? day.kind.capitalized : day.label)
-                                    if let km = day.km {
-                                        Text(String(format: "%.1f km", km))
-                                            .font(.caption)
-                                            .foregroundStyle(.secondary)
+                    List {
+                        if let notes = plan.notes, !notes.isEmpty {
+                            Section("Notes") { Text(notes).font(.footnote) }
+                        }
+                        ForEach(Array(plan.weeks.enumerated()), id: \.offset) { weekIndex, week in
+                            Section(weekTitle(week)) {
+                                ForEach(Array(week.days.enumerated()), id: \.offset) { dayIndex, day in
+                                    let date = PlanCalendar.ymd(plan: plan, weekIndex: weekIndex, dayIndex: dayIndex) ?? ""
+                                    NavigationLink {
+                                        PlanDayView(weekIndex: weekIndex, dayIndex: dayIndex, date: date, day: day)
+                                    } label: {
+                                        dayRow(day, date: date)
                                     }
                                 }
                             }
                         }
+                        Section {
+                            Button("Remove plan", role: .destructive) { confirmRemove = true }
+                        }
                     }
                 } else {
-                    ContentUnavailableView(
-                        "No plan",
-                        systemImage: "calendar",
-                        description: Text("Create a plan on the website. It will show up here.")
-                    )
+                    ContentUnavailableView {
+                        Label("No plan", systemImage: "calendar")
+                    } description: {
+                        Text("Create a plan here. It uses the same generator as the website.")
+                    } actions: {
+                        Button("Create a plan") { showCreate = true }
+                    }
                 }
             }
             .navigationTitle("Plan")
+            .toolbar {
+                ToolbarItem(placement: .primaryAction) {
+                    Button("New plan") { showCreate = true }
+                }
+            }
+            .sheet(isPresented: $showCreate) {
+                NavigationStack { CreatePlanView() }
+            }
+            .confirmationDialog("Remove this plan?", isPresented: $confirmRemove, titleVisibility: .visible) {
+                Button("Remove plan", role: .destructive) {
+                    Task { await training.removePlan() }
+                }
+            }
+        }
+    }
+
+    private func dayRow(_ day: PlanDay, date: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(date).font(.caption).foregroundStyle(.secondary)
+            if training.busy(on: date) != nil {
+                Text("Busy").font(.headline)
+            } else {
+                Text(day.label.isEmpty ? day.kind.capitalized : day.label)
+            }
+            if let km = day.km {
+                Text(String(format: "%.1f km", km))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
         }
     }
 
@@ -42,9 +79,129 @@ struct PlanView: View {
         if let phase = week.phase, !phase.isEmpty { return "\(number) · \(phase)" }
         return number
     }
+}
 
-    private func weekday(_ index: Int) -> String {
-        let names = ["Day 1", "Day 2", "Day 3", "Day 4", "Day 5", "Day 6", "Day 7"]
-        return names.indices.contains(index) ? names[index] : "Day"
+struct PlanDayView: View {
+    @Environment(TrainingStore.self) private var training
+    let weekIndex: Int
+    let dayIndex: Int
+    let date: String
+    let day: PlanDay
+
+    @State private var kind = "run"
+    @State private var label = ""
+    @State private var km = ""
+    @State private var busyReason = ""
+    @State private var moveTo = 0
+    @State private var shareURL: URL?
+    @State private var message: String?
+
+    var body: some View {
+        Form {
+            Section(date) {
+                Text(day.label.isEmpty ? day.kind.capitalized : day.label).font(.headline)
+                if let busy = training.busy(on: date) {
+                    Text(busy.reason?.isEmpty == false ? busy.reason! : "Busy")
+                    Button("Clear busy day") {
+                        Task { await training.clearBusy(date: date) }
+                    }
+                }
+            }
+            Section("Edit session") {
+                TextField("Kind", text: $kind)
+                TextField("Label", text: $label)
+                TextField("Km", text: $km).keyboardType(.decimalPad)
+                Button("Save session") {
+                    Task {
+                        await training.updateDay(
+                            weekIndex: weekIndex,
+                            dayIndex: dayIndex,
+                            kind: kind,
+                            label: label,
+                            km: Double(km.replacingOccurrences(of: ",", with: "."))
+                        )
+                    }
+                }
+            }
+            Section("Busy") {
+                TextField("Reason", text: $busyReason)
+                Button("Mark busy") {
+                    Task { await training.markBusy(date: date, reason: busyReason) }
+                }
+            }
+            Section("Move within this week") {
+                Picker("Move to", selection: $moveTo) {
+                    ForEach(0..<7, id: \.self) { index in
+                        Text(PlanCalendar.weekdayNames[index]).tag(index)
+                    }
+                }
+                Button("Move session") {
+                    Task { await training.moveSession(fromWeek: weekIndex, fromDay: dayIndex, toDay: moveTo) }
+                }
+            }
+            if !day.isRest {
+                Section("Watch and Garmin") {
+                    Button("Send to Apple Watch") {
+                        Task { await sendToWatch() }
+                    }
+                    Button("Share Garmin FIT file") {
+                        shareGarmin()
+                    }
+                }
+            }
+            if let message {
+                Text(message).foregroundStyle(.secondary)
+            }
+            if let error = training.errorMessage {
+                Text(error).foregroundStyle(.red)
+            }
+        }
+        .navigationTitle(PlanCalendar.weekdayNames.indices.contains(dayIndex) ? PlanCalendar.weekdayNames[dayIndex] : "Day")
+        .onAppear {
+            kind = day.kind
+            label = day.label
+            km = day.km.map { String($0) } ?? ""
+            moveTo = dayIndex
+        }
+        .sheet(item: Binding(
+            get: { shareURL.map { ShareFile(url: $0) } },
+            set: { shareURL = $0?.url }
+        )) { file in
+            ShareSheet(url: file.url)
+        }
     }
+
+    private func sendToWatch() async {
+        let when = PlanCalendar.dayFormatter.date(from: date) ?? Date()
+        do {
+            try await WatchScheduler.schedule(day: day, on: when)
+            message = "Scheduled on Apple Watch."
+        } catch {
+            message = error.localizedDescription
+        }
+    }
+
+    private func shareGarmin() {
+        do {
+            let data = try WorkoutFileExport.garminFIT(kind: day.kind, label: day.label, km: day.km, hours: day.hours)
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent("training-pal.fit")
+            try data.write(to: url)
+            shareURL = url
+        } catch {
+            message = error.localizedDescription
+        }
+    }
+}
+
+private struct ShareFile: Identifiable {
+    var url: URL
+    var id: String { url.absoluteString }
+}
+
+private struct ShareSheet: UIViewControllerRepresentable {
+    var url: URL
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: [url], applicationActivities: nil)
+    }
+    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
 }

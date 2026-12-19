@@ -22,10 +22,21 @@
 	<string>1</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>com.paulinevandenheede.trainingpal</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>trainingpal</string>
+			</array>
+		</dict>
+	</array>
 	<key>NSHealthShareUsageDescription</key>
 	<string>Training Pal reads workouts from Apple Health so recent sessions can sit next to your plan.</string>
 	<key>NSHealthUpdateUsageDescription</key>
-	<string>Training Pal does not write health data. This permission is unused unless a later version saves workouts.</string>
+	<string>Training Pal uses Health access so planned sessions can be scheduled to Apple Watch.</string>
 	<key>UILaunchScreen</key>
 	<dict/>
 	<key>UISupportedInterfaceOrientations</key>

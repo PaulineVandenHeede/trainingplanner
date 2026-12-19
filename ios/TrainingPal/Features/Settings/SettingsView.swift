@@ -31,6 +31,9 @@ struct SettingsView: View {
             if let notice = training.notice {
                 Text(notice)
             }
+            Section("Privacy") {
+                Link("Privacy policy", destination: AppConfig.privacyURL)
+            }
             Section {
                 Button("Sign out", role: .destructive) {
                     Task { await session.signOut() }

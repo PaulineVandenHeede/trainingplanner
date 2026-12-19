@@ -1209,7 +1209,9 @@ function resolveRedirectUri(requested: string) {
 }
 
 function normalizeReturnTo(returnTo: string) {
-  return returnTo === "/setup" ? "/setup" : "/connections";
+  if (returnTo === "/setup" || returnTo === "setup") return "/setup";
+  if (returnTo === "ios") return "ios";
+  return "/connections";
 }
 
 async function signState(userId: string, shareWithCoach: boolean, returnTo = "") {

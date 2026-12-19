@@ -25,16 +25,20 @@ struct RootView: View {
 }
 
 struct MainTabView: View {
+    @Environment(TrainingStore.self) private var training
+
     var body: some View {
         TabView {
             HomeView()
-                .tabItem { Label("Home", systemImage: "house") }
+                .tabItem { Label(Loc.t("home", language: training.language), systemImage: "house") }
             PlanView()
-                .tabItem { Label("Plan", systemImage: "calendar") }
+                .tabItem { Label(Loc.t("plan", language: training.language), systemImage: "calendar") }
             ActivitiesView()
-                .tabItem { Label("Activities", systemImage: "figure.run") }
+                .tabItem { Label(Loc.t("activities", language: training.language), systemImage: "figure.run") }
+            NavigationStack { CoachView() }
+                .tabItem { Label(Loc.t("coach", language: training.language), systemImage: "bubble.left.and.bubble.right") }
             MoreView()
-                .tabItem { Label("More", systemImage: "ellipsis.circle") }
+                .tabItem { Label(Loc.t("more", language: training.language), systemImage: "ellipsis.circle") }
         }
     }
 }

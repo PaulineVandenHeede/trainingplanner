@@ -4,6 +4,9 @@ struct ConnectionsView: View {
     @Environment(SessionStore.self) private var session
     @Environment(TrainingStore.self) private var training
     @State private var garminKey = ""
+    @State private var stravaPasscode = ""
+    @State private var shareWithCoach = true
+    @State private var connecting = false
 
     var body: some View {
         Form {
@@ -35,15 +38,25 @@ struct ConnectionsView: View {
                     }
                 }
                 .disabled(!training.garmin.connected)
+                if training.garmin.connected {
+                    Button("Disconnect Garmin", role: .destructive) {
+                        Task { await training.disconnectGarmin() }
+                    }
+                }
             }
             Section("Strava") {
                 Text(training.strava.connected ? "Connected" : "Not connected")
                 if let last = training.strava.lastSyncAt {
                     Text("Last sync \(last)").font(.caption).foregroundStyle(.secondary)
                 }
-                Text("Connect Strava on the website for now. The iPhone app can sync an account that is already connected.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                if !training.strava.connected {
+                    SecureField("Connect passcode", text: $stravaPasscode)
+                    Toggle("Share Strava with the coach", isOn: $shareWithCoach)
+                    Button(connecting ? "Opening Strava…" : "Connect Strava") {
+                        Task { await connectStrava() }
+                    }
+                    .disabled(stravaPasscode.isEmpty || connecting)
+                }
                 Button("Sync Strava") {
                     Task {
                         await training.syncStrava()
@@ -53,9 +66,40 @@ struct ConnectionsView: View {
                     }
                 }
                 .disabled(!training.strava.connected)
+                if training.strava.connected {
+                    Button("Disconnect Strava", role: .destructive) {
+                        Task { await training.disconnectStrava() }
+                    }
+                }
             }
         }
         .navigationTitle("Connections")
         .task { await training.refreshConnections() }
+    }
+
+    private func connectStrava() async {
+        connecting = true
+        defer { connecting = false }
+        do {
+            let url = try await training.stravaConnectURL(passcode: stravaPasscode, shareWithCoach: shareWithCoach)
+            let callback = try await StravaAuth.shared.start(url: url)
+            let items = URLComponents(url: callback, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            if let error = items.first(where: { $0.name == "error" })?.value {
+                training.errorMessage = error
+                return
+            }
+            let code = items.first(where: { $0.name == "code" })?.value ?? ""
+            let state = items.first(where: { $0.name == "state" })?.value ?? ""
+            guard !code.isEmpty, !state.isEmpty else {
+                training.errorMessage = "Strava did not return an authorization code."
+                return
+            }
+            await training.finishStravaConnect(code: code, state: state)
+            if let userId = session.userId {
+                await training.load(userId: userId)
+            }
+        } catch {
+            training.errorMessage = error.localizedDescription
+        }
     }
 }

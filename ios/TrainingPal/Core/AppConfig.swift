@@ -6,4 +6,7 @@ enum AppConfig {
     static let supabaseAnonKey = "sb_publishable_0qFp4HmFybAQeuO697WDbA_V5YQg2d7"
     static let siteURL = URL(string: "https://health.paulinevandenheede.com")!
     static let signupRedirect = URL(string: "https://health.paulinevandenheede.com/setup")!
+    static let stravaRedirect = "https://health.paulinevandenheede.com/connections"
+    static let stravaCallbackScheme = "trainingpal"
+    static let privacyURL = URL(string: "https://health.paulinevandenheede.com/privacy.html")!
 }

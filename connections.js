@@ -111,6 +111,7 @@ function decodeStravaStateReturnTo(state) {
     const payload = JSON.parse(atob(padded.replace(/-/g, "+").replace(/_/g, "/")));
     if (payload?.ret === "/setup" || payload?.ret === "setup") return "/setup";
     if (payload?.ret === "/connections" || payload?.ret === "connections") return "/connections";
+    if (payload?.ret === "ios") return "/connections";
   } catch { /* ignore */ }
   return "";
 }
