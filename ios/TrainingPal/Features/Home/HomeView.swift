@@ -23,12 +23,14 @@ struct HomeView: View {
                         Text(notice).foregroundStyle(Theme.muted)
                     }
                     todayCard
+                    if let recovery = displayedRecovery {
+                        recoveryScoreCard(recovery)
+                    } else if let latest = training.wellness.first {
+                        recoveryCard(latest)
+                    }
                     if let plan = training.plan {
                         weekCard(plan)
                         planCard(plan)
-                    }
-                    if let latest = training.wellness.first {
-                        recoveryCard(latest)
                     }
                     healthCard
                 }
@@ -37,11 +39,15 @@ struct HomeView: View {
             .tpScreen()
             .navigationTitle(training.profile?.username?.isEmpty == false ? training.profile!.username! : "Home")
             .navigationBarTitleDisplayMode(.inline)
+            .task {
+                await health.refreshRecovery()
+            }
             .refreshable {
                 if let userId = session.userId {
                     await training.load(userId: userId)
                 }
                 await health.refreshRecentWorkouts()
+                await health.refreshRecovery()
             }
             .sheet(isPresented: $showCreate) {
                 NavigationStack { CreatePlanView() }
@@ -203,6 +209,41 @@ struct HomeView: View {
         }
     }
 
+    private var displayedRecovery: RecoveryScore? {
+        if let healthRecovery = health.recovery { return healthRecovery }
+        let today = PlanCalendar.todayYMD()
+        let row = training.wellness.first { $0.day == today } ?? training.wellness.first
+        return row.flatMap(RecoveryScore.fromGarmin)
+    }
+
+    private func recoveryScoreCard(_ recovery: RecoveryScore) -> some View {
+        TPCard {
+            HStack(spacing: 12) {
+                Text("\(recovery.score)")
+                    .font(.system(size: 16, weight: .bold))
+                    .foregroundStyle(recoveryColor(recovery.band))
+                    .frame(width: 54, height: 54)
+                    .background(recoveryColor(recovery.band).opacity(0.12))
+                    .overlay(Circle().stroke(recoveryColor(recovery.band), lineWidth: 3))
+                    .clipShape(Circle())
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Recovery · \(recovery.dayLabel)")
+                        .font(.headline)
+                        .foregroundStyle(Theme.text)
+                    Text("\(recovery.actionLabel) · \(recovery.source)")
+                        .font(.caption)
+                        .foregroundStyle(Theme.muted)
+                    HStack(spacing: 12) {
+                        if let sleep = recovery.sleepText { metric("Sleep", sleep) }
+                        if let hrv = recovery.hrvText { metric("HRV", hrv) }
+                        if let resting = recovery.restingText { metric("Resting HR", resting) }
+                    }
+                }
+                Spacer(minLength: 0)
+            }
+        }
+    }
+
     private func recoveryCard(_ latest: WellnessDay) -> some View {
         TPCard {
             VStack(alignment: .leading, spacing: 8) {
@@ -218,6 +259,25 @@ struct HomeView: View {
         }
     }
 
+    private func metric(_ title: String, _ value: String) -> some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text(title.uppercased())
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(Theme.muted)
+            Text(value)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(Theme.text)
+        }
+    }
+
+    private func recoveryColor(_ band: String) -> Color {
+        switch band {
+        case "green": return Theme.run
+        case "amber": return Theme.quality
+        default: return Color(red: 217 / 255, green: 83 / 255, blue: 79 / 255)
+        }
+    }
+
     private var healthCard: some View {
         TPCard {
             VStack(alignment: .leading, spacing: 8) {
@@ -226,7 +286,10 @@ struct HomeView: View {
                 Text(health.summary)
                     .foregroundStyle(Theme.muted)
                 Button("Allow Apple Health") {
-                    Task { await health.requestAccess() }
+                    Task {
+                        await health.requestAccess()
+                        await health.refreshRecovery()
+                    }
                 }
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(Theme.accent)

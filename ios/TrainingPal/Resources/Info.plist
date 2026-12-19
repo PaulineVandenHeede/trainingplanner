@@ -34,7 +34,7 @@
 		</dict>
 	</array>
 	<key>NSHealthShareUsageDescription</key>
-	<string>Training Pal reads workouts from Apple Health so recent sessions can sit next to your plan.</string>
+	<string>Training Pal reads workouts, sleep, heart-rate variability, and resting heart rate from Apple Health so recovery and recent sessions can sit next to your plan.</string>
 	<key>NSHealthUpdateUsageDescription</key>
 	<string>Training Pal uses Health access so planned sessions can be scheduled to Apple Watch.</string>
 	<key>UILaunchScreen</key>

@@ -264,16 +264,28 @@ struct GearRow: Codable, Hashable, Identifiable {
 struct WellnessDay: Codable, Hashable, Identifiable {
     var day: String
     var sleepScore: Int?
+    var sleepSec: Int?
     var restingHr: Int?
     var batteryMorning: Int?
+    var batteryLatest: Int?
+    var stressAvg: Int?
+    var hrvNight: Double?
+    var hrvLow: Double?
+    var hrvHigh: Double?
 
     var id: String { day }
 
     enum CodingKeys: String, CodingKey {
         case day
         case sleepScore = "sleep_score"
+        case sleepSec = "sleep_sec"
         case restingHr = "resting_hr"
         case batteryMorning = "battery_morning"
+        case batteryLatest = "battery_latest"
+        case stressAvg = "stress_avg"
+        case hrvNight = "hrv_night"
+        case hrvLow = "hrv_low"
+        case hrvHigh = "hrv_high"
     }
 }
 

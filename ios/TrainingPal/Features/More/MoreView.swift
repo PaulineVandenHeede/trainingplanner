@@ -18,7 +18,10 @@ struct MoreView: View {
             }
             .tpScreen()
             .navigationTitle(Loc.t("more", language: training.language))
-            .task { await health.refreshRecentWorkouts() }
+            .task {
+                await health.refreshRecentWorkouts()
+                await health.refreshRecovery()
+            }
         }
     }
 }
@@ -29,6 +32,15 @@ struct HealthView: View {
 
     var body: some View {
         List {
+            if let recovery = health.recovery {
+                Section("Recovery") {
+                    Text("\(recovery.score) · \(recovery.dayLabel)")
+                        .font(.headline)
+                    if let sleep = recovery.sleepText { Text("Sleep \(sleep)") }
+                    if let hrv = recovery.hrvText { Text("HRV \(hrv)") }
+                    if let resting = recovery.restingText { Text("Resting HR \(resting)") }
+                }
+            }
             Section {
                 Text(health.summary)
                 Button("Allow Apple Health") {

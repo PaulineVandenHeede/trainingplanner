@@ -861,7 +861,7 @@ final class TrainingStore {
 
     private func fetchWellness(_ userId: UUID) async throws -> [WellnessDay] {
         try await client.from("wellness_days")
-            .select("day,sleep_score,resting_hr,battery_morning")
+            .select("day,sleep_score,sleep_sec,resting_hr,battery_morning,battery_latest,stress_avg,hrv_night,hrv_low,hrv_high")
             .eq("user_id", value: userId.uuidString)
             .order("day", ascending: false)
             .limit(14)
