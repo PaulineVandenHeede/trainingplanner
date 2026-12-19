@@ -4,6 +4,8 @@ AI-driven training companion for run, swim, bike, and triathlon (including 70.3)
 
 Static SPA + Supabase Auth, Postgres, and Edge Functions. Live site: [health.paulinevandenheede.com](https://health.paulinevandenheede.com).
 
+The iPhone app lives in [`ios/`](ios/README.md). It is a separate SwiftUI client on the same Supabase project. Open `ios/TrainingPal.xcodeproj` on a Mac with Xcode.
+
 ## Local
 
 ```bash
