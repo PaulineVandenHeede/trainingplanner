@@ -15,6 +15,7 @@
 		42E9506BF8F70EA2E8D49F76 /* Models.swift in Sources */ = {isa = PBXBuildFile; fileRef = ED78E3C4954F9F9CDAC6E03E /* Models.swift */; };
 		A9DCC8F7DD321F214FCEAA04 /* PasswordRules.swift in Sources */ = {isa = PBXBuildFile; fileRef = B6FF9D27570685CDF6B0685F /* PasswordRules.swift */; };
 		C0A3C3CC813638F4757DECBD /* PlanGenerator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8396EC8F0951A762F16B5D81 /* PlanGenerator.swift */; };
+		E1A70C44B8D24F16A903C551 /* PlanMatcher.swift in Sources */ = {isa = PBXBuildFile; fileRef = F2B81D55C9E35027B014D662 /* PlanMatcher.swift */; };
 		F9138AA7A8B741F425DBFC87 /* SessionStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF0DFBC92A7EAC5B5F6060D2 /* SessionStore.swift */; };
 		A11E7E01B2C34D5E6F708192 /* Theme.swift in Sources */ = {isa = PBXBuildFile; fileRef = B22F8F12C3D45E6F708192A3 /* Theme.swift */; };
 		BCF56727907CB4A4D8EBB92A /* TrainingStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = C5557AC97D72A5823D5C12D5 /* TrainingStore.swift */; };
@@ -49,6 +50,7 @@
 		ED78E3C4954F9F9CDAC6E03E /* Models.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Models.swift; sourceTree = "<group>"; };
 		B6FF9D27570685CDF6B0685F /* PasswordRules.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PasswordRules.swift; sourceTree = "<group>"; };
 		8396EC8F0951A762F16B5D81 /* PlanGenerator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlanGenerator.swift; sourceTree = "<group>"; };
+		F2B81D55C9E35027B014D662 /* PlanMatcher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlanMatcher.swift; sourceTree = "<group>"; };
 		FF0DFBC92A7EAC5B5F6060D2 /* SessionStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionStore.swift; sourceTree = "<group>"; };
 		B22F8F12C3D45E6F708192A3 /* Theme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Theme.swift; sourceTree = "<group>"; };
 		C5557AC97D72A5823D5C12D5 /* TrainingStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TrainingStore.swift; sourceTree = "<group>"; };
@@ -106,6 +108,7 @@
 				ED78E3C4954F9F9CDAC6E03E /* Models.swift */,
 				B6FF9D27570685CDF6B0685F /* PasswordRules.swift */,
 				8396EC8F0951A762F16B5D81 /* PlanGenerator.swift */,
+				F2B81D55C9E35027B014D662 /* PlanMatcher.swift */,
 				FF0DFBC92A7EAC5B5F6060D2 /* SessionStore.swift */,
 				B22F8F12C3D45E6F708192A3 /* Theme.swift */,
 				C5557AC97D72A5823D5C12D5 /* TrainingStore.swift */,
@@ -356,6 +359,7 @@
 				42E9506BF8F70EA2E8D49F76 /* Models.swift in Sources */,
 				A9DCC8F7DD321F214FCEAA04 /* PasswordRules.swift in Sources */,
 				C0A3C3CC813638F4757DECBD /* PlanGenerator.swift in Sources */,
+				E1A70C44B8D24F16A903C551 /* PlanMatcher.swift in Sources */,
 				F9138AA7A8B741F425DBFC87 /* SessionStore.swift in Sources */,
 				A11E7E01B2C34D5E6F708192 /* Theme.swift in Sources */,
 				BCF56727907CB4A4D8EBB92A /* TrainingStore.swift in Sources */,

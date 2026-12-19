@@ -79,6 +79,17 @@ struct PlanView: View {
                         .font(.caption)
                         .foregroundStyle(Theme.muted)
                 }
+                let match = training.dayMatch(on: date)
+                if match.done {
+                    Text("Matched")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(Theme.run)
+                }
+                ForEach(match.matched) { activity in
+                    Text(activity.title?.isEmpty == false ? activity.title! : (activity.activityType ?? "Activity"))
+                        .font(.caption)
+                        .foregroundStyle(Theme.muted)
+                }
             }
         }
     }
@@ -110,6 +121,25 @@ struct PlanDayView: View {
         Form {
             Section(date) {
                 Text(day.label.isEmpty ? day.kind.capitalized : day.label).font(.headline)
+                let match = training.dayMatch(on: date)
+                if match.done {
+                    Text("Matched")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Theme.run)
+                }
+                ForEach(match.matched) { activity in
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(activity.title?.isEmpty == false ? activity.title! : (activity.activityType ?? "Activity"))
+                        Text(activity.startedAt.replacingOccurrences(of: "T", with: " ").prefix(16))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                ForEach(match.unmatched) { activity in
+                    Text("\(PlanMatcher.isQuietExtra(activity) ? "Recovery" : "Extra") · \(activity.title ?? activity.activityType ?? "Activity")")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
                 if let busy = training.busy(on: date) {
                     Text(busy.reason?.isEmpty == false ? busy.reason! : "Busy")
                     Button("Clear busy day") {

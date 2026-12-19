@@ -97,19 +97,33 @@ struct HomeView: View {
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(Theme.muted)
                 if let day = training.todaySession() {
+                    let match = training.dayMatch(on: PlanCalendar.todayYMD())
                     HStack(alignment: .top, spacing: 10) {
                         Capsule()
                             .fill(Theme.kindColor(day.kind))
                             .frame(width: 4)
                         VStack(alignment: .leading, spacing: 4) {
-                            Text(day.label.isEmpty ? day.kind.capitalized : day.label)
-                                .font(.headline)
-                                .foregroundStyle(Theme.text)
+                            HStack {
+                                Text(day.label.isEmpty ? day.kind.capitalized : day.label)
+                                    .font(.headline)
+                                    .foregroundStyle(Theme.text)
+                                if match.done {
+                                    Text("Matched")
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(Theme.run)
+                                }
+                            }
                             if let km = day.km {
                                 Text(String(format: "%.1f km", km))
                                     .foregroundStyle(Theme.muted)
                             }
                         }
+                    }
+                    ForEach(match.matched) { activity in
+                        matchedActivityLine(activity, planDate: PlanCalendar.todayYMD())
+                    }
+                    ForEach(match.unmatched) { activity in
+                        unmatchedActivityLine(activity)
                     }
                     if !day.isRest {
                         Button("Send to Apple Watch") {
@@ -156,6 +170,8 @@ struct HomeView: View {
                     .padding(.bottom, 8)
                 ForEach(weekDays(plan), id: \.date) { item in
                     let today = item.date == PlanCalendar.todayYMD()
+                    let match = training.dayMatch(on: item.date)
+                    VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 10) {
                         VStack(alignment: .leading, spacing: 1) {
                             Text(weekdayLabel(item.date))
@@ -172,11 +188,24 @@ struct HomeView: View {
                         Text(training.busy(on: item.date) != nil ? "Busy" : (item.day.label.isEmpty ? item.day.kind.capitalized : item.day.label))
                             .foregroundStyle(Theme.text)
                         Spacer()
+                        if match.done {
+                            Text("✓")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(Theme.run)
+                        }
                         if let km = item.day.km {
                             Text(String(format: "%.1f", km))
                                 .font(.subheadline.monospacedDigit())
                                 .foregroundStyle(Theme.muted)
                         }
+                    }
+                    ForEach(shownActivities(match, date: item.date)) { activity in
+                        if match.matched.contains(where: { $0.id == activity.id }) || training.activityClaim(activity)?.planDate == item.date {
+                            matchedActivityLine(activity, planDate: item.date)
+                        } else {
+                            unmatchedActivityLine(activity)
+                        }
+                    }
                     }
                     .padding(.vertical, 9)
                     .padding(.horizontal, today ? 6 : 0)
@@ -274,6 +303,56 @@ struct HomeView: View {
         case "amber": return Theme.quality
         default: return Color(red: 217 / 255, green: 83 / 255, blue: 79 / 255)
         }
+    }
+
+    private func shownActivities(_ match: PlanDayMatch, date: String) -> [ActivityRow] {
+        var seen = Set<String>()
+        var rows: [ActivityRow] = []
+        for activity in training.activities where PlanMatcher.day(of: activity) == date || match.matched.contains(where: { $0.id == activity.id }) {
+            if seen.insert(activity.id).inserted { rows.append(activity) }
+        }
+        for activity in match.matched where seen.insert(activity.id).inserted {
+            rows.append(activity)
+        }
+        return rows
+    }
+
+    private func matchedActivityLine(_ activity: ActivityRow, planDate: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Text("Matched")
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(Theme.run)
+            Text(activitySummary(activity))
+                .font(.caption)
+                .foregroundStyle(Theme.text)
+            if PlanMatcher.day(of: activity) != planDate {
+                Text("Logged \(PlanMatcher.day(of: activity))")
+                    .font(.caption2)
+                    .foregroundStyle(Theme.muted)
+            }
+        }
+    }
+
+    private func unmatchedActivityLine(_ activity: ActivityRow) -> some View {
+        let quiet = PlanMatcher.isQuietExtra(activity)
+        return HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Text(quiet ? "Recovery" : "Extra")
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(quiet ? Theme.muted : Theme.accent)
+            Text(activitySummary(activity))
+                .font(.caption)
+                .foregroundStyle(Theme.text)
+        }
+    }
+
+    private func activitySummary(_ activity: ActivityRow) -> String {
+        var parts = [activity.title?.isEmpty == false ? activity.title! : (activity.activityType ?? "Activity")]
+        if let distance = activity.distance {
+            let type = PlanMatcher.category(of: activity)
+            parts.append(type == "swim" ? "\(Int(distance.rounded())) m" : String(format: "%.1f km", distance))
+        }
+        if let pace = activity.avgPace, !pace.isEmpty { parts.append(pace) }
+        return parts.joined(separator: " · ")
     }
 
     private func labeled(_ title: String, _ value: String) -> some View {

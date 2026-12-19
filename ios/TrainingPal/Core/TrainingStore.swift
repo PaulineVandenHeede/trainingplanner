@@ -128,6 +128,16 @@ final class TrainingStore {
         busyDays.first { $0.date == date }
     }
 
+    var busyDates: Set<String> { Set(busyDays.map(\.date)) }
+
+    func dayMatch(on date: String) -> PlanDayMatch {
+        PlanMatcher.dayMatch(date: date, plan: plan, activities: activities, busyDates: busyDates)
+    }
+
+    func activityClaim(_ activity: ActivityRow) -> ActivityMatch? {
+        PlanMatcher.claim(for: activity, plan: plan, activities: activities, busyDates: busyDates)
+    }
+
     func saveProfile(username: String, units: String, language: String, userId: UUID) async {
         errorMessage = nil
         struct Patch: Encodable {

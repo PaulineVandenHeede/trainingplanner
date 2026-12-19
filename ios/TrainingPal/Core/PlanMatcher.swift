@@ -1,0 +1,396 @@
+import Foundation
+
+struct ActivityMatch: Hashable {
+    var confidence: String
+    var offsetDays: Int
+    var planDate: String
+}
+
+struct PlanDayMatch: Hashable {
+    var trainable: Bool
+    var done: Bool
+    var matched: [ActivityRow]
+    var unmatched: [ActivityRow]
+    var confidence: String?
+    var offsetDays: Int
+}
+
+enum PlanMatcher {
+    private static let sportScore = 40.0
+    private static let flexDays = 2
+    private static let offsetPenalty = 10.0
+    private static let hardKinds: Set<String> = ["quality", "long", "event", "race", "brick"]
+    private static let quietBikeMaxKm = 30.0
+
+    static func dayMatch(date: String, plan: PlanRow?, activities: [ActivityRow], busyDates: Set<String>) -> PlanDayMatch {
+        let local = activities.filter { day(of: $0) == date }
+        guard let plan, let located = PlanCalendar.day(on: date, plan: plan) else {
+            return PlanDayMatch(trainable: false, done: false, matched: [], unmatched: local, confidence: nil, offsetDays: 0)
+        }
+        let wanted = sportCats(located.day.kind)
+        guard !wanted.isEmpty else {
+            return PlanDayMatch(trainable: false, done: false, matched: [], unmatched: local, confidence: nil, offsetDays: 0)
+        }
+        if busyDates.contains(date) {
+            return PlanDayMatch(trainable: true, done: false, matched: [], unmatched: local, confidence: nil, offsetDays: 0)
+        }
+        let index = buildIndex(plan: plan, activities: activities, busyDates: busyDates)
+        guard let assigned = index.byPlanDate[date] else {
+            return PlanDayMatch(trainable: true, done: false, matched: [], unmatched: local, confidence: nil, offsetDays: 0)
+        }
+        let matchedIds = Set(assigned.matched.map(\.id))
+        let unmatched = local.filter { !matchedIds.contains($0.id) }
+        return PlanDayMatch(
+            trainable: true,
+            done: assigned.done,
+            matched: assigned.matched,
+            unmatched: unmatched,
+            confidence: assigned.confidence,
+            offsetDays: assigned.offsetDays
+        )
+    }
+
+    static func claim(for activity: ActivityRow, plan: PlanRow?, activities: [ActivityRow], busyDates: Set<String>) -> ActivityMatch? {
+        guard let plan else { return nil }
+        return buildIndex(plan: plan, activities: activities, busyDates: busyDates).byActivity[activity.id]
+    }
+
+    static func isQuietExtra(_ activity: ActivityRow) -> Bool {
+        isCommute(activity) || isLowEffort(activity)
+    }
+
+    private struct Assigned {
+        var done: Bool
+        var matched: [ActivityRow]
+        var confidence: String
+        var offsetDays: Int
+    }
+
+    private struct Index {
+        var byPlanDate: [String: Assigned] = [:]
+        var byActivity: [String: ActivityMatch] = [:]
+    }
+
+    private struct Candidate {
+        var planDate: String
+        var offsetDays: Int
+        var adjusted: Double
+        var completeness: Int
+        var matched: [ActivityRow]
+        var confidence: String
+        var done: Bool
+        var score: Double
+    }
+
+    private static func buildIndex(plan: PlanRow, activities: [ActivityRow], busyDates: Set<String> = []) -> Index {
+        var byDate: [String: [ActivityRow]] = [:]
+        for activity in activities {
+            let key = day(of: activity)
+            guard !key.isEmpty else { continue }
+            byDate[key, default: []].append(activity)
+        }
+
+        var candidates: [Candidate] = []
+        for weekIndex in plan.weeks.indices {
+            let week = plan.weeks[weekIndex]
+            for dayIndex in week.days.indices {
+                let day = week.days[dayIndex]
+                guard !sportCats(day.kind).isEmpty else { continue }
+                guard let planDate = PlanCalendar.ymd(plan: plan, weekIndex: weekIndex, dayIndex: dayIndex) else { continue }
+                if busyDates.contains(planDate) { continue }
+                guard let planDay = PlanCalendar.dayFormatter.date(from: planDate) else { continue }
+
+                for delta in -flexDays...flexDays {
+                    guard let actDate = Calendar(identifier: .gregorian).date(byAdding: .day, value: delta, to: planDay) else { continue }
+                    let actDs = PlanCalendar.dayFormatter.string(from: actDate)
+                    let dayActs = byDate[actDs] ?? []
+                    guard !dayActs.isEmpty, let hit = matchOnDay(day, activities: dayActs) else { continue }
+                    if day.kind == "brick" && !hit.done && !hit.partial { continue }
+                    let adjusted = hit.score - Double(abs(delta)) * offsetPenalty
+                    if delta != 0 && adjusted < 55 { continue }
+                    let completeness = day.kind == "brick" ? (hit.done ? 2 : 1) : 2
+                    candidates.append(Candidate(
+                        planDate: planDate,
+                        offsetDays: delta,
+                        adjusted: adjusted,
+                        completeness: completeness,
+                        matched: hit.matched,
+                        confidence: offsetConfidence(hit.confidence, delta),
+                        done: day.kind == "brick" ? hit.done : true,
+                        score: hit.score
+                    ))
+                }
+            }
+        }
+
+        candidates.sort { lhs, rhs in
+            if lhs.completeness != rhs.completeness { return lhs.completeness > rhs.completeness }
+            if lhs.adjusted != rhs.adjusted { return lhs.adjusted > rhs.adjusted }
+            if abs(lhs.offsetDays) != abs(rhs.offsetDays) { return abs(lhs.offsetDays) < abs(rhs.offsetDays) }
+            return (lhs.matched.first?.startedAt ?? "") < (rhs.matched.first?.startedAt ?? "")
+        }
+
+        var usedActivities = Set<String>()
+        var usedPlans = Set<String>()
+        var index = Index()
+        for candidate in candidates {
+            if usedPlans.contains(candidate.planDate) { continue }
+            if candidate.matched.contains(where: { usedActivities.contains($0.id) }) { continue }
+            let assigned = Assigned(
+                done: candidate.done,
+                matched: candidate.matched,
+                confidence: candidate.confidence,
+                offsetDays: candidate.offsetDays
+            )
+            index.byPlanDate[candidate.planDate] = assigned
+            usedPlans.insert(candidate.planDate)
+            for activity in candidate.matched {
+                usedActivities.insert(activity.id)
+                index.byActivity[activity.id] = ActivityMatch(
+                    confidence: candidate.confidence,
+                    offsetDays: candidate.offsetDays,
+                    planDate: candidate.planDate
+                )
+            }
+        }
+        return index
+    }
+
+    private struct DayHit {
+        var score: Double
+        var confidence: String
+        var matched: [ActivityRow]
+        var done: Bool
+        var partial: Bool
+    }
+
+    private static func matchOnDay(_ plan: PlanDay, activities: [ActivityRow]) -> DayHit? {
+        if plan.kind == "brick" {
+            let cats = ["bike", "run"]
+            var parts: [(ActivityRow, Scored)] = []
+            for cat in cats {
+                let best = activities
+                    .filter { category(of: $0) == cat }
+                    .compactMap { activity -> (ActivityRow, Scored)? in
+                        guard let scored = score(activity, plan: PlanDay(kind: cat, label: plan.label, km: nil, hours: nil)) else { return nil }
+                        return (activity, scored)
+                    }
+                    .sorted { $0.1.score > $1.1.score }
+                    .first
+                if let best { parts.append(best) }
+            }
+            guard !parts.isEmpty else { return nil }
+            let done = parts.count >= 2
+            let confidence = done ? (parts.allSatisfy { $0.1.confidence == "high" } ? "high" : "medium") : "low"
+            let score = parts.reduce(0) { $0 + $1.1.score } / Double(parts.count)
+            return DayHit(score: score, confidence: confidence, matched: parts.map(\.0), done: done, partial: !done)
+        }
+
+        let scored = activities.compactMap { activity -> (ActivityRow, Scored)? in
+            guard let scored = score(activity, plan: plan) else { return nil }
+            return (activity, scored)
+        }
+        .sorted { lhs, rhs in
+            if lhs.1.score != rhs.1.score { return lhs.1.score > rhs.1.score }
+            return lhs.0.startedAt < rhs.0.startedAt
+        }
+        guard let best = scored.first else { return nil }
+        return DayHit(score: best.1.score, confidence: best.1.confidence, matched: [best.0], done: true, partial: false)
+    }
+
+    private struct Scored {
+        var score: Double
+        var confidence: String
+    }
+
+    private static func score(_ activity: ActivityRow, plan: PlanDay) -> Scored? {
+        let wanted = sportCats(plan.kind)
+        let cat = category(of: activity)
+        guard wanted.contains(cat) else { return nil }
+        let commute = isCommute(activity)
+        let low = isLowEffort(activity)
+        if commute && plan.kind != "walk" && plan.kind != "ebike" { return nil }
+        if low && hardKinds.contains(plan.kind) { return nil }
+        if low && plan.kind == "bike" && durationSeconds(activity) > 0 && durationSeconds(activity) < 50 * 60 { return nil }
+
+        let planned = plannedDistance(plan)
+        let dist = distancePoints(planned: planned, activity: activity)
+        let time = timeBonus(plan: plan, activity: activity)
+        var value = min(100, sportScore + dist + time)
+        if commute { value = min(value, 50) }
+        else if low { value = min(value, 58) }
+        if hardKinds.contains(plan.kind) && !((planned?.value ?? 0) > 0 && dist >= 12) {
+            let missing = !((activity.distance ?? 0) > 0.2)
+            let seconds = durationSeconds(activity)
+            if !(missing && seconds >= 25 * 60 && time >= 4 && cat == "run") { return nil }
+            value = min(value, 64)
+        }
+        let confidence = value >= 78 ? "high" : value >= 55 ? "medium" : "low"
+        return Scored(score: value, confidence: confidence)
+    }
+
+    private static func plannedDistance(_ plan: PlanDay) -> (value: Double, swim: Bool)? {
+        let cat = plan.kind == "swim" || plan.kind == "walkswim" ? "swim" : "km"
+        var amount = plan.km ?? 0
+        if !(amount > 0) {
+            let label = plan.label
+            if cat == "swim", let meters = firstNumber(label, pattern: #"(\d+(?:\.\d+)?)\s*m\b"#) {
+                return (meters, true)
+            }
+            if let range = rangeMid(label) {
+                amount = range
+            } else if let km = firstNumber(label, pattern: #"(\d+(?:\.\d+)?)\s*km\b"#) {
+                amount = km
+            }
+        }
+        guard amount > 0 else { return nil }
+        if cat == "swim" {
+            return (amount >= 50 ? amount : (amount * 1000).rounded(), true)
+        }
+        return (amount, false)
+    }
+
+    private static func distancePoints(planned: (value: Double, swim: Bool)?, activity: ActivityRow) -> Double {
+        guard let planned, planned.value > 0, let distance = activity.distance, distance > 0 else { return 0 }
+        let relErr = abs(1 - (distance / planned.value))
+        if relErr <= 0.12 { return 50 }
+        if relErr <= 0.25 { return 38 }
+        if relErr <= 0.4 { return 25 }
+        if relErr <= 0.6 { return 12 }
+        return 4
+    }
+
+    private static func timeBonus(plan: PlanDay, activity: ActivityRow) -> Double {
+        guard let hour = hour(of: activity) else { return 0 }
+        switch plan.kind {
+        case "long", "event", "race", "brick":
+            if (5...11).contains(hour) { return 12 }
+            if (12...15).contains(hour) { return 4 }
+            return 0
+        case "quality":
+            if (6...9).contains(hour) || (16...20).contains(hour) { return 10 }
+            return 0
+        default:
+            return 0
+        }
+    }
+
+    private static func isCommute(_ activity: ActivityRow) -> Bool {
+        let cat = category(of: activity)
+        if let km = distanceKm(activity), km > quietBikeMaxKm, cat == "bike" || cat == "ebike" { return false }
+        let title = (activity.title ?? "").lowercased()
+        return title.range(of: #"\b(commute|woon-?werk|naar het werk|from work|to work)\b"#, options: .regularExpression) != nil
+    }
+
+    private static func isLowEffort(_ activity: ActivityRow) -> Bool {
+        let cat = category(of: activity)
+        let seconds = durationSeconds(activity)
+        let km = distanceKm(activity)
+        if cat == "bike" || cat == "ebike" {
+            if let km, km > quietBikeMaxKm { return false }
+            if km == nil && seconds >= 75 * 60 { return false }
+            if looksHard(activity) { return false }
+        }
+        if cat == "run" || cat == "swim" {
+            if looksHard(activity) { return false }
+            if seconds >= 50 * 60 { return false }
+        }
+        if let hr = activity.avgHr, hr >= 90 {
+            let fraction = min(0.98, max(0.55, Double(hr) / Double(hr + 40)))
+            if cat == "run" || cat == "swim" { return fraction <= 0.65 }
+            if cat == "bike" || cat == "ebike" { return fraction <= 0.70 && (km == nil || km! <= quietBikeMaxKm) }
+            return fraction <= 0.70
+        }
+        guard seconds > 0 else { return false }
+        if cat == "walk" { return seconds <= 55 * 60 }
+        if cat == "ebike" || cat == "bike" {
+            if let km, km > quietBikeMaxKm { return false }
+            return seconds <= 45 * 60
+        }
+        return false
+    }
+
+    private static func looksHard(_ activity: ActivityRow) -> Bool {
+        let title = (activity.title ?? "").lowercased()
+        return title.range(of: #"\b(interval|tempo|threshold|quality|workout|strides|vo2|reps?)\b"#, options: .regularExpression) != nil
+    }
+
+    private static func distanceKm(_ activity: ActivityRow) -> Double? {
+        guard let distance = activity.distance, distance > 0.2 else { return nil }
+        if category(of: activity) == "swim" { return distance / 1000 }
+        return distance
+    }
+
+    static func category(of activity: ActivityRow) -> String {
+        let type = (activity.activityType ?? "").lowercased()
+        if type.contains("run") || ["trail_run", "treadmill_run", "track_run"].contains(type) { return "run" }
+        if type.contains("swim") { return "swim" }
+        if type.range(of: #"e[\s_-]*bike|electric[\s_-]*bike|ebiking"#, options: .regularExpression) != nil || type == "ebike" { return "ebike" }
+        if type.contains("cycl") || type.contains("bik") || type.contains("ride") || type.contains("gravel") { return "bike" }
+        if type.contains("ski") || type.contains("snowboard") { return "ski" }
+        if type.contains("walk") || type.contains("hik") { return "walk" }
+        if type.contains("strength") { return "strength" }
+        return "other"
+    }
+
+    static func sportCats(_ kind: String) -> [String] {
+        switch kind {
+        case "run", "quality": return ["run"]
+        case "long": return ["run", "walk"]
+        case "event", "race": return ["run", "walk", "bike", "ebike", "swim", "ski"]
+        case "walk": return ["walk"]
+        case "walkrun": return ["run", "walk"]
+        case "ski": return ["ski"]
+        case "swim", "walkswim": return ["swim"]
+        case "bike": return ["bike"]
+        case "ebike": return ["ebike"]
+        case "brick": return ["bike", "run"]
+        default: return []
+        }
+    }
+
+    static func day(of activity: ActivityRow) -> String {
+        String(activity.startedAt.prefix(10))
+    }
+
+    private static func hour(of activity: ActivityRow) -> Int? {
+        let raw = activity.startedAt.replacingOccurrences(of: "T", with: " ")
+        guard raw.count >= 13 else { return nil }
+        let start = raw.index(raw.startIndex, offsetBy: 11)
+        let end = raw.index(start, offsetBy: 2)
+        return Int(raw[start..<end])
+    }
+
+    private static func durationSeconds(_ activity: ActivityRow) -> Int {
+        let text = (activity.duration ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, text != "--" else { return 0 }
+        let parts = text.split(separator: ":").compactMap { Int($0) }
+        guard !parts.isEmpty, parts.count <= 3 else { return 0 }
+        if parts.count == 1 { return parts[0] * 60 }
+        if parts.count == 2 { return parts[0] * 60 + parts[1] }
+        return parts[0] * 3600 + parts[1] * 60 + parts[2]
+    }
+
+    private static func offsetConfidence(_ confidence: String, _ offset: Int) -> String {
+        if offset != 0 && confidence == "high" && abs(offset) >= 2 { return "medium" }
+        return confidence
+    }
+
+    private static func firstNumber(_ text: String, pattern: String) -> Double? {
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: .caseInsensitive) else { return nil }
+        let range = NSRange(text.startIndex..., in: text)
+        guard let match = regex.firstMatch(in: text, range: range), match.numberOfRanges > 1,
+              let swiftRange = Range(match.range(at: 1), in: text) else { return nil }
+        return Double(text[swiftRange])
+    }
+
+    private static func rangeMid(_ text: String) -> Double? {
+        guard let regex = try? NSRegularExpression(pattern: #"(\d+(?:\.\d+)?)\s*[–-]\s*(\d+(?:\.\d+)?)"#) else { return nil }
+        let range = NSRange(text.startIndex..., in: text)
+        guard let match = regex.firstMatch(in: text, range: range),
+              let a = Range(match.range(at: 1), in: text),
+              let b = Range(match.range(at: 2), in: text),
+              let low = Double(text[a]), let high = Double(text[b]) else { return nil }
+        return (low + high) / 2
+    }
+}

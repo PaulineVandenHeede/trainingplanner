@@ -9,8 +9,14 @@ struct ActivitiesView: View {
             List {
                 ForEach(training.activities) { activity in
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(activity.title?.isEmpty == false ? activity.title! : (activity.activityType ?? "Activity"))
-                            .font(.headline)
+                        HStack {
+                            Text(activity.title?.isEmpty == false ? activity.title! : (activity.activityType ?? "Activity"))
+                                .font(.headline)
+                            Spacer()
+                            Text(matchLabel(activity))
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(matchColor(activity))
+                        }
                         Text(activity.startedAt.replacingOccurrences(of: "T", with: " ").prefix(16))
                             .font(.caption)
                             .foregroundStyle(.secondary)
@@ -51,6 +57,19 @@ struct ActivitiesView: View {
                 NavigationStack { LogActivityView() }
             }
         }
+    }
+
+    private func matchLabel(_ activity: ActivityRow) -> String {
+        if let claim = training.activityClaim(activity) {
+            return claim.planDate == PlanMatcher.day(of: activity) ? "Matched" : "Matched · \(claim.planDate)"
+        }
+        if training.plan == nil { return "" }
+        return PlanMatcher.isQuietExtra(activity) ? "Recovery" : "Extra"
+    }
+
+    private func matchColor(_ activity: ActivityRow) -> Color {
+        if training.activityClaim(activity) != nil { return Theme.run }
+        return PlanMatcher.isQuietExtra(activity) ? Theme.muted : Theme.accent
     }
 
     private func distanceLabel(_ activity: ActivityRow, _ distance: Double) -> String {
