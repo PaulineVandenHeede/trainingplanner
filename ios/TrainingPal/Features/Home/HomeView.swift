@@ -6,6 +6,8 @@ struct HomeView: View {
     @Environment(HealthStore.self) private var health
     @State private var showCreate = false
     @State private var showLog = false
+    @AppStorage("tp-home-zone") private var homeZone = "today"
+    @State private var viewedWeek: Int?
 
     var body: some View {
         NavigationStack {
@@ -22,15 +24,18 @@ struct HomeView: View {
                     if let notice = training.notice {
                         Text(notice).foregroundStyle(Theme.muted)
                     }
-                    todayCard
-                    if let recovery = displayedRecovery {
-                        recoveryScoreCard(recovery)
-                    } else if let latest = training.wellness.first {
-                        recoveryCard(latest)
+                    if training.plan != nil {
+                        zoneToggle
                     }
-                    if let plan = training.plan {
-                        weekCard(plan)
-                        planCard(plan)
+                    if showingWeek, let plan = training.plan {
+                        weekZone(plan)
+                    } else {
+                        todayCard
+                        if let recovery = displayedRecovery {
+                            recoveryScoreCard(recovery)
+                        } else if let latest = training.wellness.first {
+                            recoveryCard(latest)
+                        }
                     }
                 }
                 .padding(16)
@@ -56,10 +61,74 @@ struct HomeView: View {
         }
     }
 
+    private var showingWeek: Bool { homeZone == "week" && training.plan != nil }
+
+    private var zoneToggle: some View {
+        HStack(spacing: 4) {
+            zoneButton("Today", zone: "today")
+            zoneButton("Week", zone: "week")
+        }
+        .padding(4)
+        .background(Theme.background)
+        .overlay(
+            RoundedRectangle(cornerRadius: 12)
+                .stroke(Theme.line, lineWidth: 1)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+    }
+
+    private func zoneButton(_ title: String, zone: String) -> some View {
+        Button {
+            homeZone = zone
+        } label: {
+            Text(title)
+                .font(.subheadline.weight(.semibold))
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 10)
+                .foregroundStyle(homeZone == zone ? Theme.text : Theme.muted)
+                .background(homeZone == zone ? Theme.surface : Color.clear)
+                .clipShape(RoundedRectangle(cornerRadius: 9))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func weekZone(_ plan: PlanRow) -> some View {
+        let current = currentWeekIndex(plan)
+        let shown = min(max(viewedWeek ?? current, 0), max(plan.weeks.count - 1, 0))
+        return VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Button("Previous") { viewedWeek = max(shown - 1, 0) }
+                    .disabled(shown <= 0)
+                Spacer()
+                if shown != current {
+                    Button("This week") { viewedWeek = nil }
+                }
+                Spacer()
+                Button("Next") { viewedWeek = min(shown + 1, plan.weeks.count - 1) }
+                    .disabled(shown >= plan.weeks.count - 1)
+            }
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(Theme.text)
+            weekCard(plan, weekIndex: shown, title: weekTitle(shown, current: current))
+            planCard(plan)
+        }
+    }
+
+    private func weekTitle(_ index: Int, current: Int) -> String {
+        if index == current { return "This week" }
+        if index == current + 1 { return "Next week" }
+        if index == current - 1 { return "Last week" }
+        return "Week \(index + 1)"
+    }
+
+    private func currentWeekIndex(_ plan: PlanRow) -> Int {
+        PlanCalendar.day(on: PlanCalendar.todayYMD(), plan: plan)?.weekIndex ?? 0
+    }
+
     private var hero: some View {
         HStack(alignment: .top) {
             VStack(alignment: .leading, spacing: 4) {
-                Text("TODAY")
+                Text(showingWeek ? "WEEK" : "TODAY")
                     .font(.caption2.weight(.semibold))
                     .tracking(1.1)
                     .foregroundStyle(Theme.muted)
@@ -161,14 +230,14 @@ struct HomeView: View {
         }
     }
 
-    private func weekCard(_ plan: PlanRow) -> some View {
+    private func weekCard(_ plan: PlanRow, weekIndex: Int, title: String) -> some View {
         TPCard {
             VStack(alignment: .leading, spacing: 0) {
-                Text("This week")
+                Text(title)
                     .font(.headline)
                     .foregroundStyle(Theme.text)
                     .padding(.bottom, 8)
-                ForEach(weekDays(plan), id: \.date) { item in
+                ForEach(weekDays(plan, weekIndex: weekIndex), id: \.date) { item in
                     let today = item.date == PlanCalendar.todayYMD()
                     let match = training.dayMatch(on: item.date)
                     VStack(alignment: .leading, spacing: 4) {
@@ -215,7 +284,7 @@ struct HomeView: View {
                             Rectangle().fill(Theme.swim).frame(width: 4)
                         }
                     }
-                    if item.date != weekDays(plan).last?.date {
+                    if item.date != weekDays(plan, weekIndex: weekIndex).last?.date {
                         Divider().overlay(Theme.line)
                     }
                 }
@@ -370,10 +439,10 @@ struct HomeView: View {
         return PlanCalendar.weekdayNames[index]
     }
 
-    private func weekDays(_ plan: PlanRow) -> [(date: String, day: PlanDay)] {
-        guard let today = PlanCalendar.day(on: PlanCalendar.todayYMD(), plan: plan) else { return [] }
-        return plan.weeks[today.weekIndex].days.enumerated().compactMap { index, day in
-            guard let date = PlanCalendar.ymd(plan: plan, weekIndex: today.weekIndex, dayIndex: index) else { return nil }
+    private func weekDays(_ plan: PlanRow, weekIndex: Int) -> [(date: String, day: PlanDay)] {
+        guard plan.weeks.indices.contains(weekIndex) else { return [] }
+        return plan.weeks[weekIndex].days.enumerated().compactMap { index, day in
+            guard let date = PlanCalendar.ymd(plan: plan, weekIndex: weekIndex, dayIndex: index) else { return nil }
             return (date, day)
         }
     }
