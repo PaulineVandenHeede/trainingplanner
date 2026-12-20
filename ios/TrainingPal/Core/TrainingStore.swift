@@ -93,17 +93,20 @@ final class TrainingStore {
             async let profileLoad: Profile? = fetchProfile(userId)
             async let planLoad = fetchPlan(userId)
             async let activityLoad: [ActivityRow] = fetchActivities(userId)
+            profile = try await profileLoad
+            let loaded = try await planLoad
+            plan = loaded.row
+            planWeeks = loaded.weeks
+            activities = try await activityLoad
+            hasLoaded = true
+            refreshConnectStep()
+
             async let eventLoad: [EventRow] = fetchEvents(userId)
             async let gearLoad: [GearRow] = fetchGear(userId)
             async let wellnessLoad: [WellnessDay] = fetchWellness(userId)
             async let busyLoad: [BusyDay] = fetchBusy(userId)
             async let coachLoad: [CoachMessage] = fetchCoachMessages(userId)
             async let changeLoad: [ChangeRow] = fetchChanges(userId)
-            profile = try await profileLoad
-            let loaded = try await planLoad
-            plan = loaded.row
-            planWeeks = loaded.weeks
-            activities = try await activityLoad
             events = try await eventLoad
             gear = try await gearLoad
             wellness = try await wellnessLoad
@@ -112,11 +115,12 @@ final class TrainingStore {
             changes = try await changeLoad
             await refreshConnections()
             await cancelPendingDeletion()
+            refreshConnectStep()
         } catch {
             errorMessage = error.localizedDescription
+            hasLoaded = true
+            refreshConnectStep()
         }
-        hasLoaded = true
-        refreshConnectStep()
     }
 
     func todaySession() -> PlanDay? {
@@ -158,8 +162,10 @@ final class TrainingStore {
     }
 
     func refreshConnections() async {
-        garmin = await connectionStatus(function: "garmin-sync")
-        strava = await connectionStatus(function: "strava-sync")
+        async let garminStatus = connectionStatus(function: "garmin-sync")
+        async let stravaStatus = connectionStatus(function: "strava-sync")
+        garmin = await garminStatus
+        strava = await stravaStatus
     }
 
     func syncGarmin() async {
