@@ -17,7 +17,12 @@ final class SessionStore {
 
     var isSignedIn: Bool { session != nil }
     var userId: UUID? { session?.user.id }
-    var email: String { session?.user.email ?? "" }
+    var email: String { session?.user.email ?? pendingConfirmEmail }
+    private var pendingConfirmEmail = ""
+    var needsEmailConfirm: Bool {
+        guard let user = session?.user else { return false }
+        return user.emailConfirmedAt == nil && user.confirmedAt == nil
+    }
 
     func start() {
         listenTask?.cancel()
@@ -47,7 +52,7 @@ final class SessionStore {
             _ = try await client.auth.signIn(email: email, password: password)
             session = try await client.auth.session
         } catch {
-            message = error.localizedDescription
+            message = friendlyAuthMessage(error)
         }
     }
 
@@ -59,16 +64,54 @@ final class SessionStore {
                 password: password,
                 redirectTo: AppConfig.signupRedirect
             )
+            pendingConfirmEmail = email
             if let session = result.session {
                 self.session = session
                 return true
             }
-            message = "Account created. Check your email to confirm, then sign in."
-            return false
+            // Confirmation can be pending while a session is still issued.
+            // Sign in immediately so the user can open the app and see the banner.
+            do {
+                _ = try await client.auth.signIn(email: email, password: password)
+                session = try await client.auth.session
+                return session != nil
+            } catch {
+                pendingConfirmEmail = email
+                message = "Account created. Confirm your email, then sign in."
+                return false
+            }
         } catch {
-            message = error.localizedDescription
+            message = friendlyAuthMessage(error)
             return false
         }
+    }
+
+    func refreshSession() async {
+        do {
+            session = try await client.auth.session
+        } catch {
+            // Keep the current session if refresh fails.
+        }
+    }
+
+    func resendConfirmation(email override: String? = nil) async {
+        let address = (override ?? email).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !address.isEmpty else { return }
+        message = nil
+        do {
+            try await client.auth.resend(email: address, type: .signup, emailRedirectTo: AppConfig.signupRedirect)
+            message = "Confirmation email sent. Check your inbox."
+        } catch {
+            message = error.localizedDescription
+        }
+    }
+
+    private func friendlyAuthMessage(_ error: Error) -> String {
+        let text = error.localizedDescription
+        if text.localizedCaseInsensitiveContains("confirm") {
+            return "Confirm your email when you can. If sign-in is blocked, tap the link in that message, then try again."
+        }
+        return text
     }
 
     func sendReset(email: String) async {

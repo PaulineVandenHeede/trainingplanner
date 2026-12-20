@@ -468,6 +468,18 @@ button.countdown:focus-visible { outline: 2px solid var(--accent); outline-offse
 .today-rec.lvl-red,
 .today-rec.lvl-low { background: color-mix(in srgb, var(--peak) 16%, transparent); color: var(--peak); }
 
+.email-confirm-banner {
+  display: flex; justify-content: space-between; align-items: center; gap: 12px;
+  margin: 0; padding: 10px 16px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 14px;
+}
+.email-confirm-banner[hidden] { display: none; }
+.email-confirm-banner p { margin: 0; }
+.email-confirm-banner .text-button { flex-shrink: 0; }
+
 .install-banner {
   display: flex; justify-content: space-between; align-items: flex-start; gap: 12px;
   margin: 0 0 18px; padding: 14px 16px;

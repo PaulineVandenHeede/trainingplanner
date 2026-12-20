@@ -219,6 +219,7 @@ window.passwordRulesHtml = passwordRulesHtml;
 function renderAuthLoading() {
   document.body.classList.add("logged-out");
   document.body.classList.remove("onboarding");
+  if (typeof paintEmailConfirmBanner === "function") paintEmailConfirmBanner(null);
   const header = document.getElementById("app-header");
   if (header) header.hidden = true;
   document.getElementById("day-dialog")?.close();
@@ -229,6 +230,7 @@ function renderAuthLoading() {
 
 function renderLogin(message = "", options = {}) {
   document.body.classList.add("logged-out");
+  paintEmailConfirmBanner(null);
   const header = document.getElementById("app-header");
   if (header) header.hidden = true;
   document.getElementById("day-dialog")?.close();
@@ -282,6 +284,7 @@ function renderLogin(message = "", options = {}) {
 
 function renderPasswordReset(email = "", message = "") {
   document.body.classList.add("logged-out");
+  paintEmailConfirmBanner(null);
   const header = document.getElementById("app-header");
   if (header) header.hidden = true;
   document.getElementById("day-dialog")?.close();
@@ -389,6 +392,34 @@ function avatarLetter(user) {
   return source.slice(0, 1).toUpperCase();
 }
 
+function emailNeedsConfirm(user) {
+  return Boolean(user) && !user.email_confirmed_at && !user.confirmed_at;
+}
+
+function paintEmailConfirmBanner(user) {
+  let banner = document.getElementById("email-confirm-banner");
+  if (!banner) {
+    banner = document.createElement("aside");
+    banner.id = "email-confirm-banner";
+    banner.className = "email-confirm-banner";
+    banner.setAttribute("role", "status");
+    banner.hidden = true;
+    const header = document.getElementById("app-header");
+    if (header?.parentNode) header.parentNode.insertBefore(banner, header.nextSibling);
+    else document.body.prepend(banner);
+  }
+  const needs = emailNeedsConfirm(user);
+  banner.hidden = !needs;
+  if (!needs) {
+    banner.innerHTML = "";
+    return;
+  }
+  banner.innerHTML = `
+    <p>${tt("auth.confirmBanner")}</p>
+    <button class="text-button" type="button" data-action="resend-confirm-banner">${tt("auth.resendConfirm")}</button>`;
+}
+window.paintEmailConfirmBanner = paintEmailConfirmBanner;
+
 function showUser(user) {
   window.CURRENT_USER_EMAIL = user?.email || "";
   const el = document.getElementById("user-email");
@@ -398,6 +429,7 @@ function showUser(user) {
   }
   const av = document.getElementById("user-avatar");
   if (av) av.textContent = avatarLetter(user);
+  paintEmailConfirmBanner(user);
   // Admin link stays hidden until the server confirms via refreshAdminAccess().
   document.querySelectorAll("[data-admin-only]").forEach((node) => { node.hidden = true; });
   if (user?.id && typeof window.refreshAdminAccess === "function") {
@@ -561,6 +593,29 @@ window.resetAuthEntry = resetAuthEntry;
 document.addEventListener("click", (e) => {
   const tab = e.target.closest("[data-auth-mode]");
   if (tab) setAuthMode(tab.dataset.authMode);
+  const resendBanner = e.target.closest("[data-action=resend-confirm-banner]");
+  if (resendBanner) {
+    e.preventDefault();
+    const email = window.CURRENT_USER_EMAIL || "";
+    if (!email) return;
+    resendBanner.disabled = true;
+    sb.auth.resend({
+      type: "signup",
+      email,
+      options: { emailRedirectTo: authRedirectTo("/setup") },
+    }).then(({ error }) => {
+      if (error) {
+        if (typeof window.toast === "function") window.toast(error.message || "Could not resend confirmation.", true);
+        resendBanner.disabled = false;
+        return;
+      }
+      if (typeof window.toast === "function") window.toast(tt("auth.confirmResent"));
+    }).catch((err) => {
+      if (typeof window.toast === "function") window.toast(err.message || "Could not resend confirmation.", true);
+      resendBanner.disabled = false;
+    });
+    return;
+  }
   const resendBtn = e.target.closest("[data-action=resend-confirm]");
   if (resendBtn) {
     e.preventDefault();
@@ -722,6 +777,11 @@ document.addEventListener("submit", async (e) => {
         if (email) localStorage.setItem(`setup-pending-connect-email:${email.toLowerCase()}`, "1");
       } catch { /* ignore */ }
       if (!data.session) {
+        const signedIn = await sb.auth.signInWithPassword({ email, password });
+        if (!signedIn.error && signedIn.data.session) {
+          renderAuthLoading();
+          return;
+        }
         renderLogin(tt("auth.accountCreated"), {
           mode: "signin",
           tone: "ok",

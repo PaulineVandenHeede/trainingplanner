@@ -84,6 +84,11 @@ struct AuthView: View {
                                         mode = .reset
                                         localError = nil
                                     }
+                                    if awaitingConfirm {
+                                        Button(dutch ? "Bevestigingsmail opnieuw sturen" : "Resend confirmation email") {
+                                            Task { await session.resendConfirmation(email: email) }
+                                        }
+                                    }
                                 } else {
                                     Button(dutch ? "Terug naar inloggen" : "Back to sign in") {
                                         mode = .signIn
@@ -114,6 +119,11 @@ struct AuthView: View {
     }
 
     private var dutch: Bool { language == "nl" }
+
+    private var awaitingConfirm: Bool {
+        let text = (localError ?? session.message ?? "").lowercased()
+        return text.contains("confirm") || text.contains("bevestig")
+    }
 
     private var lead: String {
         switch mode {
@@ -197,7 +207,10 @@ struct AuthView: View {
                 localError = problem
                 return
             }
-            _ = await session.signUp(email: trimmed, password: password)
+            let signedIn = await session.signUp(email: trimmed, password: password)
+            if !signedIn {
+                mode = .signIn
+            }
         case .reset:
             await session.sendReset(email: trimmed)
         }

@@ -4,36 +4,73 @@ struct RootView: View {
     @Environment(SessionStore.self) private var session
     @Environment(TrainingStore.self) private var training
 
+    @Environment(\.scenePhase) private var scenePhase
+    @AppStorage("authLanguage") private var language = "en"
+
     var body: some View {
-        Group {
-            if session.isLoading {
-                ZStack {
-                    Theme.background.ignoresSafeArea()
-                    ProgressView("Loading…")
-                        .tint(Theme.accent)
-                }
-            } else if session.isSignedIn {
-                if !training.hasLoaded {
+        VStack(spacing: 0) {
+            if session.isSignedIn && session.needsEmailConfirm {
+                emailConfirmBanner
+            }
+            Group {
+                if session.isLoading {
                     ZStack {
                         Theme.background.ignoresSafeArea()
                         ProgressView("Loading…")
                             .tint(Theme.accent)
                     }
-                } else if training.shouldShowConnectStep {
-                    SetupConnectView()
+                } else if session.isSignedIn {
+                    if !training.hasLoaded {
+                        ZStack {
+                            Theme.background.ignoresSafeArea()
+                            ProgressView("Loading…")
+                                .tint(Theme.accent)
+                        }
+                    } else if training.shouldShowConnectStep {
+                        SetupConnectView()
+                    } else {
+                        MainTabView()
+                    }
                 } else {
-                    MainTabView()
+                    AuthView()
                 }
-            } else {
-                AuthView()
             }
         }
         .task(id: session.userId) {
             if let userId = session.userId {
+                await session.refreshSession()
                 await training.load(userId: userId)
             } else {
                 training.reset()
             }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active {
+                Task { await session.refreshSession() }
+            }
+        }
+    }
+
+    private var emailConfirmBanner: some View {
+        HStack(alignment: .top, spacing: 12) {
+            Text((training.language ?? language) == "nl"
+                 ? "Bevestig je e-mail wanneer je kunt. Je kunt Training Pal intussen blijven gebruiken."
+                 : "Confirm your email when you can. You can keep using Training Pal in the meantime.")
+                .font(.footnote)
+                .foregroundStyle(Theme.text)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button((training.language ?? language) == "nl" ? "Opnieuw sturen" : "Resend") {
+                Task { await session.resendConfirmation() }
+            }
+            .font(.footnote.weight(.semibold))
+            .foregroundStyle(Theme.accent)
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .background(Theme.surface)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(Theme.line).frame(height: 1)
         }
     }
 }
