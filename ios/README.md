@@ -28,13 +28,13 @@ This Linux environment cannot compile the Xcode project. After opening it on a M
 - Send today’s session to Apple Watch, and share a Garmin `.fit` file
 - Profile units and language, account deletion, privacy link
 
-`ios/TrainingPal/Resources/plan-gen.js` and `workout-export.js` are copies of the website files. Recopy them after those website files change.
+`ios/TrainingPal/Resources/plan-gen.js` and `workout-export.js` are copies of `web/plan-gen.js` and `web/workout-export.js`. Recopy them after those website files change.
 
 ## Owner steps before Strava connect works in the app
 
 1. Publish the website so `auth.js` can bounce an iPhone Strava return to `trainingpal://connections`.
 2. Deploy the `strava-sync` edge function so the signed return target `ios` is kept.
-3. Publish `privacy.html`.
+3. Publish `web/privacy.html`.
 
 Until those are live, sign in and the other screens still work. Strava connect started on the website can still be synced from the app.
 

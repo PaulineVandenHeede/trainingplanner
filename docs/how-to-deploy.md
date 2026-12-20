@@ -13,7 +13,7 @@ The CLI stores the access token in the macOS Keychain (not in git). Re-run `logi
 
 ## Edge functions
 
-From the repo root (or a worktree):
+From the repo root (or a worktree). The website files are in `web/`; Supabase sources stay in `supabase/`.
 
 ```bash
 npx supabase functions deploy <name> --yes
