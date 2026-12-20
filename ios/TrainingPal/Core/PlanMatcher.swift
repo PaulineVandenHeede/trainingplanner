@@ -182,8 +182,8 @@ enum PlanMatcher {
             guard !parts.isEmpty else { return nil }
             let done = parts.count >= 2
             let confidence = done ? (parts.allSatisfy { $0.1.confidence == "high" } ? "high" : "medium") : "low"
-            let score = parts.reduce(0) { $0 + $1.1.score } / Double(parts.count)
-            return DayHit(score: score, confidence: confidence, matched: parts.map(\.0), done: done, partial: !done)
+            let brickScore = parts.reduce(0) { $0 + $1.1.score } / Double(parts.count)
+            return DayHit(score: brickScore, confidence: confidence, matched: parts.map(\.0), done: done, partial: !done)
         }
 
         let scored = activities.compactMap { activity -> (ActivityRow, Scored)? in
