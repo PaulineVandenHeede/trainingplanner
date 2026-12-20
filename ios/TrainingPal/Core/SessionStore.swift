@@ -88,9 +88,13 @@ final class SessionStore {
 
     func refreshSession() async {
         do {
-            session = try await client.auth.session
+            session = try await client.auth.refreshSession()
         } catch {
-            // Keep the current session if refresh fails.
+            do {
+                session = try await client.auth.session
+            } catch {
+                // Keep the current session if refresh fails.
+            }
         }
     }
 

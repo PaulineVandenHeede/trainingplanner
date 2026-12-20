@@ -71,7 +71,10 @@ struct SetupConnectView: View {
                     ) {
                         if !health.connected {
                             Button(dutch ? "Apple Health koppelen" : "Connect Apple Health") {
-                                Task { await health.requestAccess() }
+                                Task {
+                                    await health.requestAccess()
+                                    await training.recoverSession()
+                                }
                             }
                         } else {
                             Text(health.summary)

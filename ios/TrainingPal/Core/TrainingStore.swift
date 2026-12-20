@@ -90,6 +90,7 @@ final class TrainingStore {
         errorMessage = nil
         defer { isLoading = false }
         do {
+            try await ensureAuthenticatedSession()
             async let profileLoad: Profile? = fetchProfile(userId)
             async let planLoad = fetchPlan(userId)
             async let activityLoad: [ActivityRow] = fetchActivities(userId)
@@ -117,9 +118,16 @@ final class TrainingStore {
             await cancelPendingDeletion()
             refreshConnectStep()
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = friendlyProfileError(error)
             hasLoaded = true
             refreshConnectStep()
+        }
+    }
+
+    func recoverSession() async {
+        try? await ensureAuthenticatedSession()
+        if errorMessage != nil, let userId {
+            await load(userId: userId)
         }
     }
 
@@ -151,13 +159,15 @@ final class TrainingStore {
             let language: String
         }
         do {
-            try await client.from("profiles")
-                .upsert(Patch(user_id: userId, username: username, units: units, language: language))
-                .execute()
+            try await withAuthRetry {
+                try await self.client.from("profiles")
+                    .upsert(Patch(user_id: userId, username: username, units: units, language: language))
+                    .execute()
+            }
             profile = Profile(username: username, units: units, language: language)
             notice = "Profile saved."
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = friendlyProfileError(error)
         }
     }
 
@@ -829,13 +839,50 @@ final class TrainingStore {
     }
 
     private func fetchProfile(_ userId: UUID) async throws -> Profile? {
-        let rows: [Profile] = try await client.from("profiles")
-            .select("username,units,language")
-            .eq("user_id", value: userId.uuidString)
-            .limit(1)
-            .execute()
-            .value
-        return rows.first
+        try await withAuthRetry {
+            let rows: [Profile] = try await self.client.from("profiles")
+                .select("username,units,language")
+                .eq("user_id", value: userId.uuidString)
+                .limit(1)
+                .execute()
+                .value
+            return rows.first
+        }
+    }
+
+    private func ensureAuthenticatedSession() async throws {
+        _ = try await client.auth.session
+    }
+
+    private func withAuthRetry<T>(_ work: () async throws -> T) async throws -> T {
+        try await ensureAuthenticatedSession()
+        do {
+            return try await work()
+        } catch {
+            guard isAuthFailure(error) else { throw error }
+            _ = try await client.auth.refreshSession()
+            return try await work()
+        }
+    }
+
+    private func isAuthFailure(_ error: Error) -> Bool {
+        isAuthFailureMessage(error.localizedDescription)
+    }
+
+    private func isAuthFailureMessage(_ text: String?) -> Bool {
+        guard let text else { return false }
+        let lower = text.lowercased()
+        return lower.contains("permission denied")
+            || lower.contains("jwt")
+            || lower.contains("not authenticated")
+            || lower.contains("invalid claim")
+    }
+
+    private func friendlyProfileError(_ error: Error) -> String {
+        if isAuthFailure(error) {
+            return "Could not open your profile. Sign in again and retry."
+        }
+        return error.localizedDescription
     }
 
     private func fetchPlan(_ userId: UUID) async throws -> (row: PlanRow?, weeks: [JSONValue]) {

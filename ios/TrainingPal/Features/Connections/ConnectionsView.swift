@@ -83,7 +83,10 @@ struct ConnectionsView: View {
                         .font(.caption)
                 }
                 Button(health.connected ? "Refresh Apple Health" : "Connect Apple Health") {
-                    Task { await health.requestAccess() }
+                    Task {
+                        await health.requestAccess()
+                        await training.recoverSession()
+                    }
                 }
                 Button("Add recent Health workouts") {
                     Task { await training.importHealthWorkouts(health.workouts) }

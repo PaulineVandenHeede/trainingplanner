@@ -18,11 +18,21 @@ final class HealthStore {
         }
         do {
             try await store.requestAuthorization(toShare: [], read: readTypes)
+            if healthAccessDenied() {
+                connected = false
+                UserDefaults.standard.set(false, forKey: "apple-health-connected")
+                workouts = []
+                recovery = nil
+                summary = "Apple Health permission was not granted."
+                return
+            }
             connected = true
             UserDefaults.standard.set(true, forKey: "apple-health-connected")
             await refreshRecentWorkouts()
             await refreshRecovery()
         } catch {
+            connected = false
+            UserDefaults.standard.set(false, forKey: "apple-health-connected")
             summary = error.localizedDescription
         }
     }
@@ -89,6 +99,14 @@ final class HealthStore {
             restingHr: await resting,
             restingBaseline: await restingBaseline
         )
+    }
+
+    private func healthAccessDenied() -> Bool {
+        let statuses = readTypes.map { store.authorizationStatus(for: $0) }
+        if statuses.contains(.sharingDenied) && !statuses.contains(.sharingAuthorized) {
+            return true
+        }
+        return store.authorizationStatus(for: HKObjectType.workoutType()) == .sharingDenied
     }
 
     private var readTypes: Set<HKSampleType> {
