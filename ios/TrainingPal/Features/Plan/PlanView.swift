@@ -135,6 +135,11 @@ struct PlanDayView: View {
                             .foregroundStyle(.secondary)
                     }
                 }
+                if let split = match.splitNote {
+                    Text(split)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
                 ForEach(match.unmatched) { activity in
                     Text("\(PlanMatcher.isQuietExtra(activity) ? "Recovery" : "Extra") · \(activity.title ?? activity.activityType ?? "Activity")")
                         .font(.caption)

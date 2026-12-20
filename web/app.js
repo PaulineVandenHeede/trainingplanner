@@ -48,7 +48,7 @@ const KIND_MATCH = {
   run: ["run"], quality: ["run"], long: ["run", "walk"], event: ["run", "walk", "bike", "ebike", "swim", "ski"],
   race: ["run", "walk", "bike", "ebike", "swim", "ski"],
   walk: ["walk"], walkrun: ["run", "walk"], ski: ["ski"], swim: ["swim"], walkswim: ["swim"],
-  bike: ["bike"], ebike: ["ebike"], brick: ["bike", "run"],
+  bike: ["bike", "ebike"], ebike: ["bike", "ebike"], brick: ["bike", "run"],
 };
 const AGENDA_EVENT_SPORTS = () => (window.EVENT_SPORTS || ["run", "swim", "bike", "triathlon", "duathlon", "aquathlon", "walk", "ski"]);
 const LEG_SPORTS = () => AGENDA_EVENT_SPORTS().filter((s) => !window.isMultiDisciplineSport?.(s));
@@ -488,6 +488,27 @@ function matchActsOnSameDay(plan, dayActs) {
     });
   const best = scored[0];
   if (!best) return null;
+  const family = (cat) => (cat === "bike" || cat === "ebike" ? "bike" : cat);
+  const siblings = scored.filter((row) => family(row.a.cat) === family(best.a.cat));
+  if (siblings.length > 1) {
+    const legs = siblings.map((row) => row.a).sort((a, b) => String(a.datetime).localeCompare(String(b.datetime)));
+    const totalDist = legs.reduce((sum, a) => sum + (Number(a.dist) || 0), 0);
+    const synthetic = { ...legs[0], dist: totalDist };
+    const combined = scoreActivityAgainstPlan(synthetic, plan);
+    const planned = combined?.plannedDist?.value || 0;
+    const bestDist = Number(best.a.dist) || 0;
+    const combinedCloser = planned > 0 && Math.abs(totalDist - planned) + 0.05 < Math.abs(bestDist - planned);
+    if (combined && (combinedCloser || combined.score >= best.m.score)) {
+      return {
+        kind: "split",
+        score: combined.score,
+        matched: legs[0],
+        legs,
+        match: { ...combined, legs: legs.length, totalDist },
+        datetimes: legs.map((a) => a.datetime),
+      };
+    }
+  }
   return {
     kind: "single",
     score: best.m.score,
@@ -590,9 +611,9 @@ function buildPlanMatchIndex(allActs) {
 
     const meta = finalizeMatchMeta(cand.plan, cand.hit.match, cand.hit.matched);
     const byDt = {};
-    if (cand.hit.kind === "ebike") {
+    if (cand.hit.kind === "ebike" || cand.hit.kind === "split") {
       for (const leg of cand.hit.legs) {
-        byDt[leg.datetime] = { ...meta.match, leg: "ebike", totalDist: cand.hit.match.totalDist };
+        byDt[leg.datetime] = { ...meta.match, leg: cand.hit.kind, totalDist: cand.hit.match.totalDist };
       }
     } else if (cand.hit.kind === "brick") {
       for (const leg of cand.hit.legs) {
@@ -614,6 +635,7 @@ function buildPlanMatchIndex(allActs) {
       offsetDays: meta.offsetDays,
       spacing: meta.spacing,
       planDate: cand.planDs,
+      plan: cand.plan,
     };
 
     byPlanDate[cand.planDs] = result;
@@ -721,6 +743,16 @@ function matchSummaryExtras(dayMatch) {
   if (offset) bits.push(matchOffsetLabel(offset));
   if (dayMatch?.spacing?.text) bits.push(dayMatch.spacing.text);
   else if (dayMatch?.match?.spacing?.text) bits.push(dayMatch.match.spacing.text);
+  const legs = Number(dayMatch?.match?.legs || 0);
+  if (legs > 1) {
+    const total = Number(dayMatch.match.totalDist || 0);
+    const kind = dayMatch?.plan?.kind || "";
+    const volume = total > 0 ? `${total.toFixed(1)} km` : "";
+    const hard = MATCH_SPACING_HARD_KINDS.has(kind);
+    bits.push(hard
+      ? `Matched as ${legs} sessions${volume ? ` · ${volume} combined` : ""}. This planned session is a key one, so one continuous effort usually keeps the training effect better than splitting it.`
+      : `Matched as ${legs} sessions${volume ? ` · ${volume} combined` : ""}. Splitting is fine here if the combined work still matches the plan.`);
+  }
   return bits.filter(Boolean);
 }
 

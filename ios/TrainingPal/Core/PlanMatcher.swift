@@ -13,6 +13,7 @@ struct PlanDayMatch: Hashable {
     var unmatched: [ActivityRow]
     var confidence: String?
     var offsetDays: Int
+    var splitNote: String?
 }
 
 enum PlanMatcher {
@@ -25,18 +26,18 @@ enum PlanMatcher {
     static func dayMatch(date: String, plan: PlanRow?, activities: [ActivityRow], busyDates: Set<String>) -> PlanDayMatch {
         let local = activities.filter { day(of: $0) == date }
         guard let plan, let located = PlanCalendar.day(on: date, plan: plan) else {
-            return PlanDayMatch(trainable: false, done: false, matched: [], unmatched: local, confidence: nil, offsetDays: 0)
+            return PlanDayMatch(trainable: false, done: false, matched: [], unmatched: local, confidence: nil, offsetDays: 0, splitNote: nil)
         }
         let wanted = sportCats(located.day.kind)
         guard !wanted.isEmpty else {
-            return PlanDayMatch(trainable: false, done: false, matched: [], unmatched: local, confidence: nil, offsetDays: 0)
+            return PlanDayMatch(trainable: false, done: false, matched: [], unmatched: local, confidence: nil, offsetDays: 0, splitNote: nil)
         }
         if busyDates.contains(date) {
-            return PlanDayMatch(trainable: true, done: false, matched: [], unmatched: local, confidence: nil, offsetDays: 0)
+            return PlanDayMatch(trainable: true, done: false, matched: [], unmatched: local, confidence: nil, offsetDays: 0, splitNote: nil)
         }
-        let index = buildIndex(plan: plan, activities: activities, busyDates: busyDates)
+        let index = cachedIndex(plan: plan, activities: activities, busyDates: busyDates)
         guard let assigned = index.byPlanDate[date] else {
-            return PlanDayMatch(trainable: true, done: false, matched: [], unmatched: local, confidence: nil, offsetDays: 0)
+            return PlanDayMatch(trainable: true, done: false, matched: [], unmatched: local, confidence: nil, offsetDays: 0, splitNote: nil)
         }
         let matchedIds = Set(assigned.matched.map(\.id))
         let unmatched = local.filter { !matchedIds.contains($0.id) }
@@ -46,13 +47,14 @@ enum PlanMatcher {
             matched: assigned.matched,
             unmatched: unmatched,
             confidence: assigned.confidence,
-            offsetDays: assigned.offsetDays
+            offsetDays: assigned.offsetDays,
+            splitNote: assigned.splitNote
         )
     }
 
     static func claim(for activity: ActivityRow, plan: PlanRow?, activities: [ActivityRow], busyDates: Set<String>) -> ActivityMatch? {
         guard let plan else { return nil }
-        return buildIndex(plan: plan, activities: activities, busyDates: busyDates).byActivity[activity.id]
+        return cachedIndex(plan: plan, activities: activities, busyDates: busyDates).byActivity[activity.id]
     }
 
     static func isQuietExtra(_ activity: ActivityRow) -> Bool {
@@ -64,7 +66,11 @@ enum PlanMatcher {
         var matched: [ActivityRow]
         var confidence: String
         var offsetDays: Int
+        var splitNote: String?
     }
+
+    private static var cachedKey = ""
+    private static var cached = Index()
 
     private struct Index {
         var byPlanDate: [String: Assigned] = [:]
@@ -80,6 +86,21 @@ enum PlanMatcher {
         var confidence: String
         var done: Bool
         var score: Double
+    }
+
+    private static func cachedIndex(plan: PlanRow, activities: [ActivityRow], busyDates: Set<String>) -> Index {
+        let key = [
+            plan.id.uuidString,
+            String(activities.count),
+            activities.first?.startedAt ?? "",
+            activities.last?.startedAt ?? "",
+            String(activities.reduce(0.0) { $0 + ($1.distance ?? 0) }),
+            busyDates.sorted().joined(separator: ","),
+        ].joined(separator: "|")
+        if key == cachedKey { return cached }
+        cached = buildIndex(plan: plan, activities: activities, busyDates: busyDates)
+        cachedKey = key
+        return cached
     }
 
     private static func buildIndex(plan: PlanRow, activities: [ActivityRow], busyDates: Set<String> = []) -> Index {
@@ -140,7 +161,8 @@ enum PlanMatcher {
                 done: candidate.done,
                 matched: candidate.matched,
                 confidence: candidate.confidence,
-                offsetDays: candidate.offsetDays
+                offsetDays: candidate.offsetDays,
+                splitNote: splitNote(plan: plan, planDate: candidate.planDate, matched: candidate.matched)
             )
             index.byPlanDate[candidate.planDate] = assigned
             usedPlans.insert(candidate.planDate)
@@ -195,7 +217,45 @@ enum PlanMatcher {
             return lhs.0.startedAt < rhs.0.startedAt
         }
         guard let best = scored.first else { return nil }
+
+        let family = sportFamily(category(of: best.0))
+        let siblings = scored.filter { sportFamily(category(of: $0.0)) == family }
+        if siblings.count > 1, let combined = combinedHit(plan: plan, parts: siblings, best: best) {
+            return combined
+        }
         return DayHit(score: best.1.score, confidence: best.1.confidence, matched: [best.0], done: true, partial: false)
+    }
+
+    private static func combinedHit(plan: PlanDay, parts: [(ActivityRow, Scored)], best: (ActivityRow, Scored)) -> DayHit? {
+        let members = parts.map(\.0).sorted { $0.startedAt < $1.startedAt }
+        let total = members.reduce(0.0) { $0 + ($1.distance ?? 0) }
+        guard total > 0 else { return nil }
+        var synthetic = members[0]
+        synthetic.distance = total
+        guard let combined = score(synthetic, plan: plan) else { return nil }
+        let planned = plannedDistance(plan)?.value ?? 0
+        let bestDist = best.0.distance ?? 0
+        let combinedCloser = planned > 0 && abs(total - planned) + 0.05 < abs(bestDist - planned)
+        guard combinedCloser || combined.score >= best.1.score else { return nil }
+        return DayHit(score: combined.score, confidence: combined.confidence, matched: members, done: true, partial: false)
+    }
+
+    private static func sportFamily(_ cat: String) -> String {
+        cat == "ebike" ? "bike" : cat
+    }
+
+    private static func splitNote(plan: PlanRow, planDate: String, matched: [ActivityRow]) -> String? {
+        guard matched.count > 1 else { return nil }
+        let kind = PlanCalendar.day(on: planDate, plan: plan)?.day.kind ?? ""
+        let total = matched.reduce(0.0) { sum, activity in
+            let value = activity.distance ?? 0
+            return sum + (category(of: activity) == "swim" ? value / 1000 : value)
+        }
+        let volume = String(format: "%.1f km", total)
+        if hardKinds.contains(kind) {
+            return "Matched as \(matched.count) sessions · \(volume) combined. This planned session is a key one, so one continuous effort usually keeps the training effect better than splitting it."
+        }
+        return "Matched as \(matched.count) sessions · \(volume) combined. Splitting is fine here if the combined work still matches the plan."
     }
 
     private struct Scored {
@@ -206,7 +266,7 @@ enum PlanMatcher {
     private static func score(_ activity: ActivityRow, plan: PlanDay) -> Scored? {
         let wanted = sportCats(plan.kind)
         let cat = category(of: activity)
-        guard wanted.contains(cat) else { return nil }
+        guard sportFits(cat, wanted: wanted, planKind: plan.kind) else { return nil }
         let commute = isCommute(activity)
         let low = isLowEffort(activity)
         if commute && plan.kind != "walk" && plan.kind != "ebike" { return nil }
@@ -342,11 +402,16 @@ enum PlanMatcher {
         case "walkrun": return ["run", "walk"]
         case "ski": return ["ski"]
         case "swim", "walkswim": return ["swim"]
-        case "bike": return ["bike"]
-        case "ebike": return ["ebike"]
+        case "bike", "ebike": return ["bike", "ebike"]
         case "brick": return ["bike", "run"]
         default: return []
         }
+    }
+
+    private static func sportFits(_ cat: String, wanted: [String], planKind: String) -> Bool {
+        if wanted.contains(cat) { return true }
+        if (planKind == "bike" || planKind == "ebike") && (cat == "bike" || cat == "ebike") { return true }
+        return false
     }
 
     static func day(of activity: ActivityRow) -> String {

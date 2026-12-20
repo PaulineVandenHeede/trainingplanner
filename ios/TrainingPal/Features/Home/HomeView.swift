@@ -191,6 +191,11 @@ struct HomeView: View {
                     ForEach(match.matched) { activity in
                         matchedActivityLine(activity, planDate: PlanCalendar.todayYMD())
                     }
+                    if let split = match.splitNote {
+                        Text(split)
+                            .font(.caption)
+                            .foregroundStyle(Theme.muted)
+                    }
                     ForEach(match.unmatched) { activity in
                         unmatchedActivityLine(activity)
                     }

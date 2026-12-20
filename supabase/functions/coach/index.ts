@@ -344,6 +344,7 @@ function sportRules(sport: string, distancePreset: unknown) {
       "- Prioritize the long ride and key quality rides. Raise weekly load gradually; no back-to-back hard rides.",
       "- Do not invent run long-run / marathon-pace logic.",
       "- Stage re-evals happen at end-of-block reviews. Refresh effort/pace guides only when rides support it.",
+      "- Several same-day rides or e-bike legs can complete one planned session when their combined distance matches the plan. Comment on splitting only when it matters for that planned session: a commute or easy ride can be split; a quality or long ride usually keeps more benefit as one continuous effort.",
     ];
   }
   const marathon = /marathon|42|mara/.test(preset) || preset === "42.2" || preset === "full";
@@ -354,6 +355,7 @@ function sportRules(sport: string, distancePreset: unknown) {
       : "- Stage re-evals happen at end-of-block reviews and race-pace milestones when present. Taper is not a pace retarget.",
     "- If this is a stage re-eval and logged sessions look good (weekly volume hit, easy days stay easy, key/quality work feels controlled), you MAY update paces: tighten race pace one step (max 5–8 sec/km for run) and refresh easy / steady / tempo from recent data. Never tighten during rebuild weeks 1–4. Do not add a run day unless they asked.",
     "- At end-of-block reviews, prefer refreshing the whole pace guide when activity data supports it; hold if the block was messy.",
+    "- Several same-day sessions can complete one planned workout when their combined distance matches the plan. Comment on splitting only when it matters for that planned session: easy or commute volume can be split; a quality, long, or race session usually keeps more benefit as one continuous effort.",
   ];
 }
 
@@ -697,6 +699,7 @@ async function handleStart(userClient: ReturnType<typeof createClient>, userId: 
     "",
     "Sport rules:",
     ...sportRules(header.sport, plan.distance_preset),
+    "- Several same-day sessions can complete one planned workout when their combined distance matches the plan. Comment on splitting only when it matters for that planned session.",
     "- If things look poor (missed key sessions, niggles, easy days too hard), hold or ease intensity. Do not tighten pace.",
     ...recoveryRules(),
     ...adaptationRules(),
@@ -862,6 +865,7 @@ async function handleChat(userClient: ReturnType<typeof createClient>, userId: s
     "",
     "Sport rules:",
     ...sportRules(header.sport, plan.distance_preset),
+    "- Several same-day sessions can complete one planned workout when their combined distance matches the plan. Comment on splitting only when it matters for that planned session.",
     "- If things look poor (missed key sessions, niggles, easy days too hard), hold or ease intensity. Do not tighten pace.",
     ...recoveryRules(),
     ...adaptationRules(),
@@ -1177,6 +1181,7 @@ async function handleFeedback(userClient: ReturnType<typeof createClient>, userI
     "Write a short week note (2–4 sentences) about how the week went for this sport: volume across disciplines if triathlon, the long or key session(s), easy-day effort, and whether recovery matched the load.",
     "If recovery or execution suggests the week was too heavy, say that paces may need to ease while keeping the race reachable.",
     "Add a one-sentence note only for sessions that need a comment. Skip walks and ordinary easy sessions that went as planned.",
+    "If one planned session was completed as several shorter activities whose combined distance matches the plan, treat it as done. Comment on the benefit or cost of splitting only when that planned session is a key, long, quality, or race session. Do not comment on splits that do not relate to the plan.",
     "Tone: direct and specific. No headings, no bullets, no markdown.",
     "",
     "JSON shape:",
