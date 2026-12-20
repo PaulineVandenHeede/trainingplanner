@@ -15,8 +15,22 @@ struct AuthView: View {
     }
 
     var body: some View {
-        ZStack(alignment: .topTrailing) {
-            Theme.background.ignoresSafeArea()
+        VStack(spacing: 0) {
+            HStack {
+                Spacer()
+                HStack(spacing: 6) {
+                    languageButton("EN", code: "en")
+                    Text("|").foregroundStyle(Theme.line)
+                    languageButton("NL", code: "nl")
+                }
+                .font(.caption.weight(.semibold))
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 8)
+            .padding(.bottom, 4)
+            .background(Theme.background)
+            .zIndex(1)
+
             GeometryReader { geo in
                 ScrollView {
                     VStack(spacing: 0) {
@@ -95,16 +109,8 @@ struct AuthView: View {
                 }
                 .scrollDismissesKeyboard(.interactively)
             }
-
-            HStack(spacing: 6) {
-                languageButton("EN", code: "en")
-                Text("|").foregroundStyle(Theme.line)
-                languageButton("NL", code: "nl")
-            }
-            .font(.caption.weight(.semibold))
-            .padding(.top, 14)
-            .padding(.trailing, 16)
         }
+        .background(Theme.background.ignoresSafeArea())
     }
 
     private var dutch: Bool { language == "nl" }
@@ -161,9 +167,17 @@ struct AuthView: View {
     }
 
     private func languageButton(_ title: String, code: String) -> some View {
-        Button(title) { language = code }
-            .foregroundStyle(language == code ? Theme.text : Theme.muted)
-            .buttonStyle(.plain)
+        Button {
+            language = code
+        } label: {
+            Text(title)
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .foregroundStyle(language == code ? Theme.text : Theme.muted)
+        .buttonStyle(.plain)
+        .accessibilityLabel(code == "nl" ? "Nederlands" : "English")
+        .accessibilityAddTraits(language == code ? .isSelected : [])
     }
 
     private func textLooksOK(_ text: String) -> Bool {
