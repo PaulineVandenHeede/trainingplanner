@@ -243,11 +243,10 @@ function renderLogin(message = "", options = {}) {
           <img class="brand-mark" src="/assets/app-icon.png" width="36" height="36" alt="" />
         </picture>
         <div>
-          <div class="eyebrow">${tt("brand.eyebrow")}</div>
           <h1>${tt("brand.name")}</h1>
         </div>
       </div>
-      <p class="muted auth-lead">${tt("auth.leadSignIn")}</p>
+      <p class="muted auth-lead" hidden></p>
       <div class="auth-tabs">
         <button class="auth-tab active" type="button" data-auth-mode="signin">${tt("auth.signIn")}</button>
         <button class="auth-tab" type="button" data-auth-mode="signup">${tt("auth.signUp")}</button>
@@ -297,7 +296,6 @@ function renderPasswordReset(email = "", message = "") {
           <img class="brand-mark" src="/assets/app-icon.png" width="36" height="36" alt="" />
         </picture>
         <div>
-          <div class="eyebrow">${tt("brand.eyebrow")}</div>
           <h1>${tt("auth.newPasswordTitle")}</h1>
         </div>
       </div>
@@ -359,9 +357,13 @@ function setAuthMode(mode) {
   if (tabs) tabs.hidden = forgot;
   const lead = document.querySelector(".auth-lead");
   if (lead) {
-    lead.textContent = forgot
-      ? tt("auth.leadForgot")
-      : tt("auth.leadSignIn");
+    if (forgot) {
+      lead.hidden = false;
+      lead.textContent = tt("auth.leadForgot");
+    } else {
+      lead.hidden = true;
+      lead.textContent = "";
+    }
   }
   form.password.required = !forgot;
   form.password.autocomplete = signup ? "new-password" : "current-password";

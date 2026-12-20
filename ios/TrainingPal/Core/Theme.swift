@@ -140,16 +140,10 @@ struct BrandHeader: View {
                 .scaledToFill()
                 .frame(width: 36, height: 36)
                 .clipShape(RoundedRectangle(cornerRadius: 10))
-            VStack(alignment: .leading, spacing: 2) {
-                Text("YOUR TRAINING")
-                    .font(.caption2.weight(.semibold))
-                    .tracking(1.2)
-                    .foregroundStyle(Theme.muted)
-                Text("Training Pal")
-                    .font(.system(size: 28, weight: .bold))
-                    .tracking(-0.6)
-                    .foregroundStyle(Theme.text)
-            }
+            Text("Training Pal")
+                .font(.system(size: 28, weight: .bold))
+                .tracking(-0.6)
+                .foregroundStyle(Theme.text)
             Spacer(minLength: 0)
         }
     }

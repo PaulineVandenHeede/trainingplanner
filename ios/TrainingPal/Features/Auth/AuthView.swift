@@ -37,9 +37,11 @@ struct AuthView: View {
                         Spacer(minLength: 24)
                         VStack(alignment: .leading, spacing: 16) {
                             BrandHeader()
-                            Text(lead)
-                                .font(.subheadline)
-                                .foregroundStyle(Theme.muted)
+                            if !lead.isEmpty {
+                                Text(lead)
+                                    .font(.subheadline)
+                                    .foregroundStyle(Theme.muted)
+                            }
 
                             if mode != .reset {
                                 HStack(spacing: 6) {
@@ -127,7 +129,7 @@ struct AuthView: View {
 
     private var lead: String {
         switch mode {
-        case .signIn: return dutch ? "Log in om je plan te openen." : "Sign in to open your plan."
+        case .signIn: return ""
         case .signUp: return dutch ? "Maak een account om te beginnen." : "Create an account to get started."
         case .reset: return dutch ? "We sturen een resetlink als dit account bestaat." : "We’ll send a reset link if that account exists."
         }
