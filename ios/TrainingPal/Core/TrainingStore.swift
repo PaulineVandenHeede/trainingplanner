@@ -896,8 +896,9 @@ final class TrainingStore {
             var weeks: [JSONValue]?
             var active: Bool?
             var notes: String?
+            var paces: JSONValue?
             enum CodingKeys: String, CodingKey {
-                case id, sport, weeks, active, notes
+                case id, sport, weeks, active, notes, paces
                 case eventName = "event_name"
                 case eventDate = "event_date"
                 case startDate = "start_date"
@@ -925,7 +926,8 @@ final class TrainingStore {
             weeklyKm: raw.weeklyKm,
             weeks: decodedWeeks,
             active: raw.active,
-            notes: raw.notes
+            notes: raw.notes,
+            paces: Self.paceRows(from: raw.paces)
         )
         return (plan, weeks)
     }
@@ -1050,6 +1052,15 @@ final class TrainingStore {
         case "Walk": return "walk"
         case "Strength": return "strength"
         default: return "run"
+        }
+    }
+
+    static func paceRows(from value: JSONValue?) -> [[String]] {
+        guard let rows = value?.array else { return [] }
+        return rows.compactMap { row in
+            guard let cells = row.array else { return nil }
+            let texts = cells.compactMap(\.string)
+            return texts.isEmpty ? nil : texts
         }
     }
 

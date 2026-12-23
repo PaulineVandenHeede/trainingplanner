@@ -100,7 +100,22 @@ function captureAdminSnapshot() {
     feedback: typeof FEEDBACK !== "undefined" ? cloneJson(FEEDBACK) : { weeks: {}, activities: {} },
     profile: window.CURRENT_PROFILE ? cloneJson(window.CURRENT_PROFILE) : null,
     language,
+    wellness: cloneJson(window.WELLNESS || {}),
+    metrics: window.TRAINING_METRICS ? cloneJson(window.TRAINING_METRICS) : null,
   };
+}
+
+function wellnessMapFromRows(rows) {
+  const map = {};
+  (Array.isArray(rows) ? rows : []).forEach((row) => {
+    if (row?.day) map[row.day] = row;
+  });
+  return map;
+}
+
+function applyAthleteContext({ wellness, metrics } = {}) {
+  window.WELLNESS = wellness && typeof wellness === "object" ? wellness : {};
+  window.TRAINING_METRICS = metrics || null;
 }
 
 function normalizeViewAsUnits(raw) {
@@ -181,6 +196,11 @@ function applyViewAsSnapshot(payload) {
   if (typeof CHANGES !== "undefined") CHANGES = changes;
   if (typeof FEEDBACK !== "undefined") FEEDBACK = feedback;
   if (typeof syncYearSports === "function") syncYearSports(acts);
+  applyAthleteContext({
+    wellness: wellnessMapFromRows(payload?.wellnessDays),
+    metrics: payload?.trainingMetrics || null,
+  });
+  if (typeof invalidatePlanMatchIndex === "function") invalidatePlanMatchIndex();
 
   window.VIEW_AS = {
     userId: user.userId,
@@ -221,6 +241,11 @@ function restoreAdminSnapshot(snapshot) {
     FEEDBACK = snapshot.feedback || { weeks: {}, activities: {} };
   }
   if (typeof syncYearSports === "function") syncYearSports(ACTS || []);
+  applyAthleteContext({
+    wellness: snapshot.wellness || {},
+    metrics: snapshot.metrics || null,
+  });
+  if (typeof invalidatePlanMatchIndex === "function") invalidatePlanMatchIndex();
 }
 
 async function enterViewAsUser(userId) {
@@ -241,6 +266,9 @@ async function enterViewAsUser(userId) {
   window.VIEW_AS = { snapshot };
   applyViewAsSnapshot(data);
   paintViewAsBanner();
+  if (typeof window.refreshFitnessPaces === "function") {
+    try { await window.refreshFitnessPaces(typeof ACTS !== "undefined" ? ACTS : []); } catch { /* keep snapshot paces */ }
+  }
 
   // Prefer the plan calendar so race-week layout is visible for debugging.
   const focusDate = (data.events || []).find((e) => /baloise|antwerp|park miles/i.test(String(e?.name || "")))?.date
@@ -289,6 +317,12 @@ async function exitViewAsUser({ quiet = false } = {}) {
       if (typeof FEEDBACK !== "undefined") FEEDBACK = feedback;
       if (typeof BUSY !== "undefined") BUSY = busy;
       if (typeof CHANGES !== "undefined") CHANGES = changes;
+      if (typeof loadWellness === "function") {
+        try { await loadWellness(); } catch { /* keep restored wellness */ }
+      }
+      if (typeof window.refreshFitnessPaces === "function") {
+        try { await window.refreshFitnessPaces(ACTS || []); } catch { /* keep restored paces */ }
+      }
       if (window.CURRENT_PLAN && typeof window.applyPlanRow === "function") {
         // Keep restored plan; if missing, try active row.
       } else if (typeof window.loadActivePlanRow === "function") {

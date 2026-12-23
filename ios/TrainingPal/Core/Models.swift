@@ -95,6 +95,7 @@ struct PlanRow: Codable, Hashable, Identifiable {
     var weeks: [PlanWeek]
     var active: Bool?
     var notes: String?
+    var paces: [[String]]
 
     init(
         id: UUID,
@@ -105,7 +106,8 @@ struct PlanRow: Codable, Hashable, Identifiable {
         weeklyKm: Double?,
         weeks: [PlanWeek],
         active: Bool?,
-        notes: String?
+        notes: String?,
+        paces: [[String]] = []
     ) {
         self.id = id
         self.sport = sport
@@ -116,10 +118,11 @@ struct PlanRow: Codable, Hashable, Identifiable {
         self.weeks = weeks
         self.active = active
         self.notes = notes
+        self.paces = paces
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, sport, weeks, active, notes
+        case id, sport, weeks, active, notes, paces
         case eventName = "event_name"
         case eventDate = "event_date"
         case startDate = "start_date"
@@ -137,6 +140,7 @@ struct PlanRow: Codable, Hashable, Identifiable {
         weeks = (try? box.decode([PlanWeek].self, forKey: .weeks)) ?? []
         active = try box.decodeIfPresent(Bool.self, forKey: .active)
         notes = try box.decodeIfPresent(String.self, forKey: .notes)
+        paces = (try? box.decode([[String]].self, forKey: .paces)) ?? []
     }
 
     func encode(to encoder: Encoder) throws {
@@ -150,6 +154,7 @@ struct PlanRow: Codable, Hashable, Identifiable {
         try box.encode(weeks, forKey: .weeks)
         try box.encodeIfPresent(active, forKey: .active)
         try box.encodeIfPresent(notes, forKey: .notes)
+        try box.encode(paces, forKey: .paces)
     }
 }
 

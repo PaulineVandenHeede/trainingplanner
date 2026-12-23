@@ -71,10 +71,10 @@ struct PlanView: View {
                 if training.busy(on: date) != nil {
                     Text("Busy").font(.headline).foregroundStyle(Theme.text)
                 } else {
-                    Text(day.label.isEmpty ? day.kind.capitalized : day.label)
+                    Text(day.label.isEmpty ? day.kind.capitalized : SessionEstimate.displayLabel(for: day, paces: training.plan?.paces ?? []))
                         .foregroundStyle(Theme.text)
                 }
-                if let km = day.km {
+                if let km = SessionEstimate.effectiveKm(for: day, paces: training.plan?.paces ?? []) ?? day.km {
                     Text(String(format: "%.1f km", km))
                         .font(.caption)
                         .foregroundStyle(Theme.muted)
@@ -120,7 +120,7 @@ struct PlanDayView: View {
     var body: some View {
         Form {
             Section(date) {
-                Text(day.label.isEmpty ? day.kind.capitalized : day.label).font(.headline)
+                Text(day.label.isEmpty ? day.kind.capitalized : SessionEstimate.displayLabel(for: day, paces: training.plan?.paces ?? [])).font(.headline)
                 let match = training.dayMatch(on: date)
                 if match.done {
                     Text("Matched")

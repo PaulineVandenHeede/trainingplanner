@@ -69,6 +69,7 @@ enum PlanMatcher {
 
     private static var cachedKey = ""
     private static var cached = Index()
+    private static var activePaces: [[String]] = []
 
     private struct Index {
         var byPlanDate: [String: Assigned] = [:]
@@ -87,15 +88,27 @@ enum PlanMatcher {
     }
 
     private static func cachedIndex(plan: PlanRow, activities: [ActivityRow], busyDates: Set<String>) -> Index {
-        let key = [
+        var keyParts = [
             plan.id.uuidString,
             String(activities.count),
             activities.first?.startedAt ?? "",
             activities.last?.startedAt ?? "",
             String(activities.reduce(0.0) { $0 + ($1.distance ?? 0) }),
             busyDates.sorted().joined(separator: ","),
-        ].joined(separator: "|")
+        ]
+        keyParts.append(plan.paces.map { $0.joined(separator: ":") }.joined(separator: ","))
+        var weekBits: [String] = []
+        for week in plan.weeks {
+            var dayBits: [String] = []
+            for day in week.days {
+                dayBits.append("\(day.kind):\(day.label):\(day.km ?? 0)")
+            }
+            weekBits.append(dayBits.joined(separator: ","))
+        }
+        keyParts.append(weekBits.joined(separator: "|"))
+        let key = keyParts.joined(separator: "|")
         if key == cachedKey { return cached }
+        activePaces = plan.paces
         cached = buildIndex(plan: plan, activities: activities, busyDates: busyDates)
         cachedKey = key
         return cached
@@ -282,6 +295,9 @@ enum PlanMatcher {
     private static func plannedDistance(_ plan: PlanDay) -> (value: Double, swim: Bool)? {
         let cat = plan.kind == "swim" || plan.kind == "walkswim" ? "swim" : "km"
         var amount = plan.km ?? 0
+        if cat != "swim", let effective = SessionEstimate.effectiveKm(for: plan, paces: activePaces), effective > 0 {
+            amount = effective
+        }
         if !(amount > 0) {
             let label = plan.label
             if cat == "swim", let meters = firstNumber(label, pattern: #"(\d+(?:\.\d+)?)\s*m\b"#) {

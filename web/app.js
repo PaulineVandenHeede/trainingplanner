@@ -100,6 +100,13 @@ function parsePlannedDistance(plan) {
   let n = Number(plan.km);
   const label = String(plan.label || "");
 
+  // Quality / interval labels store a km budget; matching should use the
+  // structured estimate (warm-up + reps + cool-down) when that is longer.
+  if (cat !== "swim" && typeof planEffectiveKm === "function") {
+    const effective = Number(planEffectiveKm(plan));
+    if (effective > 0) n = effective;
+  }
+
   if (!(n > 0)) {
     const swimM = label.match(/(\d+(?:\.\d+)?)\s*m\b/i);
     if (cat === "swim" && swimM) {
@@ -2268,6 +2275,7 @@ function readStoredContext() {
 
 function applyGarminContext(data) {
   if (!data) return;
+  if (typeof window.isViewingAsUser === "function" && window.isViewingAsUser()) return;
   if (data.metrics) {
     window.TRAINING_METRICS = data.metrics;
     try { localStorage.setItem(metricsKey(), JSON.stringify(data.metrics)); } catch { /* ignore */ }
@@ -2281,6 +2289,9 @@ function applyGarminContext(data) {
 }
 
 async function loadWellness() {
+  // View-as overlays another athlete. CURRENT_USER_ID stays the admin, so a
+  // reload here would put the signed-in Garmin recovery back on their calendar.
+  if (typeof window.isViewingAsUser === "function" && window.isViewingAsUser()) return;
   readStoredContext();
   if (!CURRENT_USER_ID) return;
   const from = ymd(addDays(today(), -21));
@@ -2380,7 +2391,10 @@ window.recoveryActionLabel = recoveryActionLabel;
 
 function recoveryAdvice(rec, plan) {
   const kind = plan?.kind || "";
-  const name = plan?.label || tt("rec.todaysSession");
+  const rawName = plan?.label || "";
+  const name = plan && typeof planLabelWithEstimate === "function"
+    ? planLabelWithEstimate(plan.kind, rawName, plan.km)
+    : (rawName || tt("rec.todaysSession"));
   const band = typeof rec === "object" ? rec.band : recoveryBand(rec);
   if (band === "green") {
     if (kind === "quality") return tt("rec.adviceGreenQuality", { name });
@@ -2452,6 +2466,7 @@ function recoveryMetricCells(rec) {
 function recoveryBlock(ds, plan) {
   const rec = recoveryFor(ds);
   if (!rec) {
+    if (typeof window.isViewingAsUser === "function" && window.isViewingAsUser()) return "";
     if (!GARMIN.connected || ds !== ymd(today())) return "";
     return `
       <section class="recovery is-empty">

@@ -1457,7 +1457,11 @@ function observedMaxHr(acts) {
   if (profile >= 150 && profile <= 230) return profile;
   let max = 0;
   (acts || []).forEach((a) => {
-    const hr = num(a?.raw?.["Max HR"]) || num(a?.hr);
+    const sessionMax = num(a?.raw?.["Max HR"]);
+    const avg = num(a?.hr) || num(a?.raw?.["Avg HR"]);
+    // Spike maxes (common on intervals) must not redefine athlete max HR.
+    if (sessionMax && avg && sessionMax > avg + 35) return;
+    const hr = sessionMax || num(a?.hr);
     if (hr > max) max = hr;
   });
   return max >= 150 ? max : 190;

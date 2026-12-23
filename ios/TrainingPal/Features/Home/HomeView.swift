@@ -173,7 +173,7 @@ struct HomeView: View {
                             .frame(width: 4)
                         VStack(alignment: .leading, spacing: 4) {
                             HStack {
-                                Text(day.label.isEmpty ? day.kind.capitalized : day.label)
+                                Text(day.label.isEmpty ? day.kind.capitalized : SessionEstimate.displayLabel(for: day, paces: training.plan?.paces ?? []))
                                     .font(.headline)
                                     .foregroundStyle(Theme.text)
                                 if match.done {
@@ -182,7 +182,7 @@ struct HomeView: View {
                                         .foregroundStyle(Theme.run)
                                 }
                             }
-                            if let km = day.km {
+                            if let km = SessionEstimate.effectiveKm(for: day, paces: training.plan?.paces ?? []) ?? day.km {
                                 Text(String(format: "%.1f km", km))
                                     .foregroundStyle(Theme.muted)
                             }
@@ -259,7 +259,7 @@ struct HomeView: View {
                         Circle()
                             .fill(Theme.kindColor(item.day.kind))
                             .frame(width: 8, height: 8)
-                        Text(training.busy(on: item.date) != nil ? "Busy" : (item.day.label.isEmpty ? item.day.kind.capitalized : item.day.label))
+                        Text(training.busy(on: item.date) != nil ? "Busy" : (item.day.label.isEmpty ? item.day.kind.capitalized : SessionEstimate.displayLabel(for: item.day, paces: training.plan?.paces ?? [])))
                             .foregroundStyle(Theme.text)
                         Spacer()
                         if match.done {
@@ -267,7 +267,7 @@ struct HomeView: View {
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(Theme.run)
                         }
-                        if let km = item.day.km {
+                        if let km = SessionEstimate.effectiveKm(for: item.day, paces: training.plan?.paces ?? []) ?? item.day.km {
                             Text(String(format: "%.1f", km))
                                 .font(.subheadline.monospacedDigit())
                                 .foregroundStyle(Theme.muted)

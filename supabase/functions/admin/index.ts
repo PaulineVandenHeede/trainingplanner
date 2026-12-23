@@ -725,6 +725,8 @@ async function handleViewAsUser(admin: Sb, targetUserId: string) {
     { data: activities, error: actsErr },
     { data: weekFeedback, error: wfErr },
     { data: activityFeedback, error: afErr },
+    { data: wellnessDays, error: wellnessErr },
+    { data: trainingMetrics, error: metricsErr },
   ] = await Promise.all([
     admin.from("profiles")
       .select("user_id,username,units,language,updated_at")
@@ -759,6 +761,14 @@ async function handleViewAsUser(admin: Sb, targetUserId: string) {
     admin.from("activity_feedback")
       .select("started_at,text")
       .eq("user_id", targetUserId),
+    admin.from("wellness_days")
+      .select("*")
+      .eq("user_id", targetUserId)
+      .order("day", { ascending: false }),
+    admin.from("training_metrics")
+      .select("*")
+      .eq("user_id", targetUserId)
+      .maybeSingle(),
   ]);
 
   if (profileErr) throw new Error(profileErr.message);
@@ -769,6 +779,8 @@ async function handleViewAsUser(admin: Sb, targetUserId: string) {
   if (actsErr) throw new Error(actsErr.message);
   if (wfErr) throw new Error(wfErr.message);
   if (afErr) throw new Error(afErr.message);
+  if (wellnessErr) throw new Error(wellnessErr.message);
+  if (metricsErr) throw new Error(metricsErr.message);
 
   const plan = Array.isArray(plans) && plans.length ? plans[0] : null;
 
@@ -790,6 +802,8 @@ async function handleViewAsUser(admin: Sb, targetUserId: string) {
     activities: activities || [],
     weekFeedback: weekFeedback || [],
     activityFeedback: activityFeedback || [],
+    wellnessDays: wellnessDays || [],
+    trainingMetrics: trainingMetrics || null,
   };
 }
 
