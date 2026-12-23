@@ -148,6 +148,24 @@ function paintPasswordRules(form, checked) {
   });
 }
 
+function authSubmitReady(form) {
+  if (!form) return false;
+  const mode = form.dataset.mode;
+  const email = form.email ? form.email.value.trim() : "";
+  const password = form.password ? form.password.value : "";
+  if (mode === "forgot") return Boolean(email);
+  if (mode === "signin") return Boolean(email && password);
+  if (mode === "signup") return Boolean(email && password && form.confirm && form.confirm.value);
+  if (mode === "recovery") return Boolean(password && form.confirm && form.confirm.value);
+  return true;
+}
+
+function syncAuthSubmit(form) {
+  const submit = form?.querySelector("button[type=submit]");
+  if (!submit || submit.dataset.busy === "1") return;
+  submit.disabled = !authSubmitReady(form);
+}
+
 function syncSignupFields(form) {
   if (!form || !form.password) return;
   const mode = form.dataset.mode;
@@ -289,7 +307,7 @@ function renderLogin(message = "", options = {}) {
         <label class="confirm-row" hidden>${tt("auth.confirmPassword")}<input type="password" name="confirm" autocomplete="new-password" tabindex="-1" disabled /></label>
         <p class="form-error" role="alert"></p>
         <p class="form-note" role="status"></p>
-        <button class="button" type="submit">${tt("auth.signIn")}</button>
+        <button class="button" type="submit" disabled>${tt("auth.signIn")}</button>
         <p class="auth-links">
           <button class="text-button forgot-row" type="button" data-auth-mode="forgot">${tt("auth.forgot")}</button>
           <button class="text-button back-row" type="button" data-auth-mode="signin" hidden>${tt("auth.backSignIn")}</button>
@@ -304,6 +322,7 @@ function renderLogin(message = "", options = {}) {
   if (form) {
     syncSignupFields(form);
     if (form.dataset.mode === "signup") paintPasswordRules(form);
+    syncAuthSubmit(form);
   }
   if (form && message) {
     const slot = options.tone === "ok" ? ".form-note" : ".form-error";
@@ -342,7 +361,7 @@ function renderPasswordReset(email = "", message = "") {
         <label class="confirm-row">${tt("auth.confirmPassword")}<input type="password" name="confirm" autocomplete="new-password" /></label>
         <p class="form-error" role="alert"></p>
         <p class="form-note" role="status"></p>
-        <button class="button" type="submit">${tt("auth.savePassword")}</button>
+        <button class="button" type="submit" disabled>${tt("auth.savePassword")}</button>
         <p class="auth-links">
           <button class="text-button" type="button" data-action="cancel-recovery">${tt("common.cancel")}</button>
         </p>
@@ -360,6 +379,7 @@ function renderPasswordReset(email = "", message = "") {
     if (message) form.querySelector(".form-error").textContent = message;
     syncSignupFields(form);
     paintPasswordRules(form);
+    syncAuthSubmit(form);
   }
   if (typeof syncCoachChatUi === "function") syncCoachChatUi();
 }
@@ -405,6 +425,7 @@ function setAuthMode(mode) {
   form.querySelector(".form-note").textContent = "";
   syncSignupFields(form);
   if (signup) paintPasswordRules(form);
+  syncAuthSubmit(form);
 }
 window.renderLogin = renderLogin;
 window.renderPasswordReset = renderPasswordReset;
@@ -720,6 +741,7 @@ document.addEventListener("input", (e) => {
     syncSignupFields(form);
     paintPasswordRules(form);
   }
+  syncAuthSubmit(form);
   form.querySelector(".form-error").textContent = "";
 });
 
@@ -732,6 +754,7 @@ document.addEventListener("keydown", (e) => {
   if (!form || form.dataset.mode === "recovery" && input.name === "confirm") return;
   if (!["email", "password", "confirm"].includes(input.name)) return;
   e.preventDefault();
+  if (!authSubmitReady(form)) return;
   if (typeof form.requestSubmit === "function") form.requestSubmit();
   else form.dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
 });
@@ -746,6 +769,7 @@ document.addEventListener("submit", async (e) => {
   let email = form.email ? form.email.value.trim() : "";
   errorEl.textContent = "";
   noteEl.textContent = "";
+  if (!authSubmitReady(form) && mode !== "recovery") return;
   if (mode === "recovery" && !email) {
     const { data: { session } } = await sb.auth.getSession();
     email = session?.user?.email || "";
@@ -755,6 +779,7 @@ document.addEventListener("submit", async (e) => {
     if (message) {
       errorEl.textContent = message;
       paintPasswordRules(form, true);
+      syncAuthSubmit(form);
       return;
     }
   }
@@ -766,6 +791,7 @@ document.addEventListener("submit", async (e) => {
   }
   const password = form.password ? form.password.value : "";
   const submit = form.querySelector("button[type=submit]");
+  submit.dataset.busy = "1";
   submit.disabled = true;
   try {
     if (mode === "forgot") {
@@ -839,7 +865,8 @@ document.addEventListener("submit", async (e) => {
     errorEl.textContent = err.message || "Could not sign in.";
   } finally {
     suppressAuthNavigation = false;
-    submit.disabled = false;
+    delete submit.dataset.busy;
+    syncAuthSubmit(form);
   }
 });
 

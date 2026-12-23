@@ -77,8 +77,8 @@ struct AuthView: View {
                             Button(primaryTitle) {
                                 Task { await submit() }
                             }
-                            .buttonStyle(TPPrimaryButton(enabled: !(busy || email.isEmpty)))
-                            .disabled(busy || email.isEmpty)
+                            .buttonStyle(TPPrimaryButton(enabled: !primaryDisabled))
+                            .disabled(primaryDisabled)
 
                             HStack(spacing: 16) {
                                 if mode == .signIn {
@@ -143,6 +143,16 @@ struct AuthView: View {
         case .signIn: return dutch ? "Inloggen" : "Sign in"
         case .signUp: return dutch ? "Account aanmaken" : "Create account"
         case .reset: return dutch ? "Resetlink sturen" : "Send reset link"
+        }
+    }
+
+    private var primaryDisabled: Bool {
+        if busy { return true }
+        if email.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return true }
+        switch mode {
+        case .signIn: return password.isEmpty
+        case .signUp: return password.isEmpty || confirm.isEmpty
+        case .reset: return false
         }
     }
 

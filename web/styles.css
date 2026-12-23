@@ -3354,7 +3354,8 @@ body.onboarding main:has(.setup-creating) {
 }
 .auth-form input:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
 .auth-form .button { width: 100%; text-align: center; margin-top: 4px; }
-.auth-form .button:disabled { opacity: 0.6; cursor: wait; }
+.auth-form .button:disabled { opacity: 0.45; cursor: not-allowed; }
+.auth-form .button[data-busy="1"]:disabled { cursor: wait; }
 .auth-form .form-error,
 .auth-form .form-note { min-height: 1.2em; margin: 0; font-size: 13px; }
 .auth-form .form-note { color: var(--base); }
