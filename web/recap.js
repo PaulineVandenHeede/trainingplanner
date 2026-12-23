@@ -221,7 +221,7 @@
           legs: typeof window.dayLegs === "function" ? window.dayLegs(day) : null,
           day,
         };
-        // planDayDone already counts ±MATCH_FLEX_DAYS early/late matches as done.
+        // planDayDone counts a match only when the activity is on the planned day.
         if (typeof planDayDone === "function" && planDayDone(plan, dayActs, acts)) done += 1;
       });
     });

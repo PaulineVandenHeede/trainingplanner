@@ -18,8 +18,6 @@ struct PlanDayMatch: Hashable {
 
 enum PlanMatcher {
     private static let sportScore = 40.0
-    private static let flexDays = 2
-    private static let offsetPenalty = 10.0
     private static let hardKinds: Set<String> = ["quality", "long", "event", "race", "brick"]
     private static let quietBikeMaxKm = 30.0
 
@@ -119,28 +117,20 @@ enum PlanMatcher {
                 guard !sportCats(day.kind).isEmpty else { continue }
                 guard let planDate = PlanCalendar.ymd(plan: plan, weekIndex: weekIndex, dayIndex: dayIndex) else { continue }
                 if busyDates.contains(planDate) { continue }
-                guard let planDay = PlanCalendar.dayFormatter.date(from: planDate) else { continue }
-
-                for delta in -flexDays...flexDays {
-                    guard let actDate = Calendar(identifier: .gregorian).date(byAdding: .day, value: delta, to: planDay) else { continue }
-                    let actDs = PlanCalendar.dayFormatter.string(from: actDate)
-                    let dayActs = byDate[actDs] ?? []
-                    guard !dayActs.isEmpty, let hit = matchOnDay(day, activities: dayActs) else { continue }
-                    if day.kind == "brick" && !hit.done && !hit.partial { continue }
-                    let adjusted = hit.score - Double(abs(delta)) * offsetPenalty
-                    if delta != 0 && adjusted < 55 { continue }
-                    let completeness = day.kind == "brick" ? (hit.done ? 2 : 1) : 2
-                    candidates.append(Candidate(
-                        planDate: planDate,
-                        offsetDays: delta,
-                        adjusted: adjusted,
-                        completeness: completeness,
-                        matched: hit.matched,
-                        confidence: offsetConfidence(hit.confidence, delta),
-                        done: day.kind == "brick" ? hit.done : true,
-                        score: hit.score
-                    ))
-                }
+                let dayActs = byDate[planDate] ?? []
+                guard !dayActs.isEmpty, let hit = matchOnDay(day, activities: dayActs) else { continue }
+                if day.kind == "brick" && !hit.done && !hit.partial { continue }
+                let completeness = day.kind == "brick" ? (hit.done ? 2 : 1) : 2
+                candidates.append(Candidate(
+                    planDate: planDate,
+                    offsetDays: 0,
+                    adjusted: hit.score,
+                    completeness: completeness,
+                    matched: hit.matched,
+                    confidence: hit.confidence,
+                    done: day.kind == "brick" ? hit.done : true,
+                    score: hit.score
+                ))
             }
         }
 
@@ -434,11 +424,6 @@ enum PlanMatcher {
         if parts.count == 1 { return parts[0] * 60 }
         if parts.count == 2 { return parts[0] * 60 + parts[1] }
         return parts[0] * 3600 + parts[1] * 60 + parts[2]
-    }
-
-    private static func offsetConfidence(_ confidence: String, _ offset: Int) -> String {
-        if offset != 0 && confidence == "high" && abs(offset) >= 2 { return "medium" }
-        return confidence
     }
 
     private static func firstNumber(_ text: String, pattern: String) -> Double? {

@@ -54,12 +54,10 @@ const AGENDA_EVENT_SPORTS = () => (window.EVENT_SPORTS || ["run", "swim", "bike"
 const LEG_SPORTS = () => AGENDA_EVENT_SPORTS().filter((s) => !window.isMultiDisciplineSport?.(s));
 
 // Activity ↔ planned session matching (sport + distance + soft time-of-day).
-// Completions within ±MATCH_FLEX_DAYS still count; one activity claims at most one plan day.
+// Completions count only on the planned day; one activity claims at most one plan day.
 const MATCH_SPORT_SCORE = 40;
 const MATCH_DIST_MAX = 50;
 const MATCH_TIME_MAX = 12;
-const MATCH_FLEX_DAYS = 2;
-const MATCH_OFFSET_PENALTY = 10;
 const MATCH_SPACING_HARD_KINDS = new Set(["quality", "long", "event", "race", "brick"]);
 
 function plannedSportCats(kind) {
@@ -565,30 +563,22 @@ function buildPlanMatchIndex(allActs) {
     const hasAgendaEvent = typeof eventsOn === "function" && eventsOn(ds).length > 0;
     if (!hasAgendaEvent && typeof BUSY !== "undefined" && BUSY[ds]) continue;
 
-    const planDate = parseDate(ds);
-    // Group multi-leg sports by the actual calendar day they were done.
-    for (let delta = -MATCH_FLEX_DAYS; delta <= MATCH_FLEX_DAYS; delta++) {
-      const actDs = ymd(addDays(planDate, delta));
-      const dayActs = byDate.get(actDs) || [];
-      if (!dayActs.length) continue;
-      const hit = matchActsOnSameDay(plan, dayActs);
-      if (!hit) continue;
-      if (plan.kind === "brick" && !hit.done && !hit.partial) continue;
-      const adjusted = hit.score - Math.abs(delta) * MATCH_OFFSET_PENALTY;
-      // Off-day claims need a credible score so sport-only filler days (bike "—")
-      // cannot steal a neighbouring commute.
-      if (delta !== 0 && adjusted < 55) continue;
-      // Prefer complete bricks over partial when assigning.
-      const completeness = plan.kind === "brick" ? (hit.done ? 2 : 1) : 2;
-      candidates.push({
-        plan,
-        planDs: ds,
-        offsetDays: delta,
-        adjusted,
-        completeness,
-        hit,
-      });
-    }
+    // Only activities on the planned calendar day can complete that session.
+    const dayActs = byDate.get(ds) || [];
+    if (!dayActs.length) continue;
+    const hit = matchActsOnSameDay(plan, dayActs);
+    if (!hit) continue;
+    if (plan.kind === "brick" && !hit.done && !hit.partial) continue;
+    // Prefer complete bricks over partial when assigning.
+    const completeness = plan.kind === "brick" ? (hit.done ? 2 : 1) : 2;
+    candidates.push({
+      plan,
+      planDs: ds,
+      offsetDays: 0,
+      adjusted: hit.score,
+      completeness,
+      hit,
+    });
   }
 
   candidates.sort((a, b) => {
