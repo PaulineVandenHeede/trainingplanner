@@ -38,8 +38,9 @@ struct RootView: View {
         }
         .task(id: session.userId) {
             if let userId = session.userId {
-                await session.refreshSession()
+                async let refreshed: Void = session.refreshSession()
                 await training.load(userId: userId)
+                await refreshed
             } else {
                 training.reset()
             }
