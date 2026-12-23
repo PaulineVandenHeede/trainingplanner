@@ -4478,16 +4478,51 @@ function catalogFilterButtonsHtml() {
     ${active ? `<button type="button" class="button ghost small" data-action="catalog-filters-clear">${esc(tt("events.filtersClear"))}</button>` : ""}`;
 }
 
-function catalogFiltersPanelHtml(sport, q) {
+function catalogSearchBarHtml(q) {
+  return `
+    <label class="catalog-search catalog-search-bar">
+      <span class="catalog-range-title">${esc(tt("events.calendarSearch"))}</span>
+      <input type="search" name="catalog_q" value="${esc(q)}" placeholder="${esc(tt("events.calendarSearchPh"))}" autocomplete="off" />
+    </label>`;
+}
+
+function catalogFiltersPanelHtml(sport) {
   const open = !!catalogFiltersOpen;
   return `
     <div class="catalog-filters-panel" id="catalog-filters-panel" ${open ? "" : "hidden"}>
-      <label class="catalog-search">
-        <span class="catalog-range-title">${esc(tt("events.calendarSearch"))}</span>
-        <input type="search" name="catalog_q" value="${esc(q)}" placeholder="${esc(tt("events.calendarSearchPh"))}" autocomplete="off" />
-      </label>
       ${catalogRangeSliderHtml(sport)}
     </div>`;
+}
+
+function catalogSearchResultsHtml(groups) {
+  if (!groups.length) {
+    return `<p class="muted" style="margin:10px 0 0">${esc(tt("events.calendarSearchEmpty"))}</p>`;
+  }
+  const months = [];
+  const byMonth = new Map();
+  for (const g of groups) {
+    const key = String(g.date || "").slice(0, 7);
+    if (!key) continue;
+    if (!byMonth.has(key)) {
+      byMonth.set(key, []);
+      months.push(key);
+    }
+    byMonth.get(key).push(g);
+  }
+  return months.map((monthKey) => {
+    const monthGroups = byMonth.get(monthKey);
+    const label = fmt(parseDate(`${monthKey}-01`), { month: "long", year: "numeric" });
+    return `
+      <section class="catalog-search-month">
+        <div class="act-month-head catalog-list-head">
+          <h2>${esc(label)}</h2>
+          <span class="muted">${monthGroups.length}</span>
+        </div>
+        <ul class="events catalog-list">
+          ${monthGroups.map(catalogListItem).join("")}
+        </ul>
+      </section>`;
+  }).join("");
 }
 
 function applyCatalogRangeFromInput(input) {
@@ -4832,31 +4867,43 @@ function eventsCalendarCard() {
   const listTitle = selected
     ? tt("events.listDay", { date: fmt(parseDate(selected), { weekday: "short", day: "numeric", month: "short" }) })
     : tt("events.listMonth", { month: fmt(parseDate(`${activeMonth}-01`), { month: "long", year: "numeric" }) });
+  const searching = !!String(q).trim();
   return `
-    <section class="card catalog-card" id="event-calendar">
+    <section class="card catalog-card${searching ? " is-searching" : ""}" id="event-calendar">
       <div class="card-head">
         <div>
           <div class="eyebrow">${tt("events.calendarEyebrow")}</div>
           <h2>${tt("events.calendarTitle")}</h2>
         </div>
       </div>
-      ${catalogMonthGridHtml(activeMonth, marks)}
-      ${catalogFiltersPanelHtml(sport, q)}
-      <div class="catalog-month-list">
-        <div class="act-month-head catalog-list-head">
-          <h2>${esc(listTitle)}</h2>
-          <div class="catalog-list-meta">
-            <span class="muted">${listGroups.length}</span>
-            ${selected ? `<button type="button" class="button ghost small" data-action="catalog-day-clear">${esc(tt("events.showMonth"))}</button>` : ""}
+      ${catalogSearchBarHtml(q)}
+      ${searching ? `
+        ${catalogSportLegendHtml(sport)}
+        ${catalogFiltersPanelHtml(sport)}
+        <div class="catalog-search-results" aria-live="polite">
+          <div class="act-month-head catalog-list-head">
+            <h2>${esc(tt("events.calendarSearchResults"))}</h2>
+            <span class="muted">${groups.length}</span>
           </div>
-        </div>
-        ${listGroups.length ? `
-          <ul class="events catalog-list">
-            ${listGroups.map(catalogListItem).join("")}
-          </ul>` : `
-          <p class="muted" style="margin:10px 0 0">${selected ? tt("events.calendarDayEmpty") : tt("events.calendarEmpty")}</p>`}
-      </div>
-      <p class="muted small-text catalog-foot">${tt("events.calendarFoot")}</p>
+          ${catalogSearchResultsHtml(groups)}
+        </div>` : `
+        ${catalogMonthGridHtml(activeMonth, marks)}
+        ${catalogFiltersPanelHtml(sport)}
+        <div class="catalog-month-list">
+          <div class="act-month-head catalog-list-head">
+            <h2>${esc(listTitle)}</h2>
+            <div class="catalog-list-meta">
+              <span class="muted">${listGroups.length}</span>
+              ${selected ? `<button type="button" class="button ghost small" data-action="catalog-day-clear">${esc(tt("events.showMonth"))}</button>` : ""}
+            </div>
+          </div>
+          ${listGroups.length ? `
+            <ul class="events catalog-list">
+              ${listGroups.map(catalogListItem).join("")}
+            </ul>` : `
+            <p class="muted" style="margin:10px 0 0">${selected ? tt("events.calendarDayEmpty") : tt("events.calendarEmpty")}</p>`}
+        </div>`}
+      <p class="muted small-text catalog-foot">${tt(searching ? "events.calendarSearchFoot" : "events.calendarFoot")}</p>
     </section>`;
 }
 
