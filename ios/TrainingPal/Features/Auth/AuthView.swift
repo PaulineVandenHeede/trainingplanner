@@ -3,6 +3,7 @@ import SwiftUI
 struct AuthView: View {
     @Environment(SessionStore.self) private var session
     @AppStorage("authLanguage") private var language = "en"
+    @Namespace private var tabThumb
     @State private var mode: Mode = .signIn
     @State private var email = ""
     @State private var password = ""
@@ -44,16 +45,21 @@ struct AuthView: View {
                             }
 
                             if mode != .reset {
-                                HStack(spacing: 6) {
+                                HStack(spacing: 4) {
                                     authTab(dutch ? "Inloggen" : "Sign in", selected: mode == .signIn) {
-                                        mode = .signIn
-                                        localError = nil
+                                        switchMode(.signIn)
                                     }
                                     authTab(dutch ? "Account aanmaken" : "Create account", selected: mode == .signUp) {
-                                        mode = .signUp
-                                        localError = nil
+                                        switchMode(.signUp)
                                     }
                                 }
+                                .padding(4)
+                                .background(Theme.background)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 12)
+                                        .stroke(Theme.line, lineWidth: 1)
+                                )
+                                .clipShape(RoundedRectangle(cornerRadius: 12))
                             }
 
                             TPField(title: dutch ? "E-mail" : "Email", text: $email, keyboard: .emailAddress)
@@ -83,8 +89,7 @@ struct AuthView: View {
                             HStack(spacing: 16) {
                                 if mode == .signIn {
                                     Button(dutch ? "Wachtwoord vergeten?" : "Forgot password?") {
-                                        mode = .reset
-                                        localError = nil
+                                        switchMode(.reset)
                                     }
                                     if awaitingConfirm {
                                         Button(dutch ? "Bevestigingsmail opnieuw sturen" : "Resend confirmation email") {
@@ -93,8 +98,7 @@ struct AuthView: View {
                                     }
                                 } else {
                                     Button(dutch ? "Terug naar inloggen" : "Back to sign in") {
-                                        mode = .signIn
-                                        localError = nil
+                                        switchMode(.signIn)
                                     }
                                 }
                             }
@@ -102,7 +106,9 @@ struct AuthView: View {
                             .foregroundStyle(Theme.muted)
                             .buttonStyle(.plain)
                         }
-                        .padding(24)
+                        .padding(.horizontal, 24)
+                        .padding(.top, 24)
+                        .padding(.bottom, 16)
                         .background(Theme.surface)
                         .overlay(
                             RoundedRectangle(cornerRadius: 20)
@@ -182,11 +188,15 @@ struct AuthView: View {
             Text(title)
                 .font(.subheadline.weight(.semibold))
                 .frame(maxWidth: .infinity)
-                .padding(.vertical, 8)
-                .foregroundStyle(selected ? Theme.background : Theme.muted)
-                .background(selected ? Theme.text : Color.clear)
-                .overlay(Capsule().stroke(selected ? Theme.text : Theme.line, lineWidth: 1))
-                .clipShape(Capsule())
+                .padding(.vertical, 10)
+                .foregroundStyle(selected ? Theme.text : Theme.muted)
+                .background {
+                    if selected {
+                        RoundedRectangle(cornerRadius: 9)
+                            .fill(Theme.surface)
+                            .matchedGeometryEffect(id: "auth-tab", in: tabThumb)
+                    }
+                }
         }
         .buttonStyle(.plain)
     }
@@ -203,6 +213,14 @@ struct AuthView: View {
         .buttonStyle(.plain)
         .accessibilityLabel(code == "nl" ? "Nederlands" : "English")
         .accessibilityAddTraits(language == code ? .isSelected : [])
+    }
+
+    private func switchMode(_ next: Mode) {
+        withAnimation(.easeInOut(duration: 0.22)) {
+            mode = next
+            localError = nil
+            if next != .signUp { confirm = "" }
+        }
     }
 
     private func textLooksOK(_ text: String) -> Bool {

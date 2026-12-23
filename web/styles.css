@@ -3294,10 +3294,21 @@ details.act-month > summary.act-month-head .muted { margin-left: auto; }
 .streak-legend .streak-cell { width: 12px; height: 12px; }
 .auth-loading { text-align: center; margin: 0; }
 body.logged-out .topbar { display: none; }
+body.logged-out {
+  height: var(--auth-vv-height, 100dvh);
+  overflow: hidden;
+}
 body.logged-out main,
 main:has(> .auth-loading) {
-  min-height: 100dvh; display: grid; place-items: center;
-  padding: 24px 16px calc(24px + env(safe-area-inset-bottom));
+  min-height: var(--auth-vv-height, 100dvh);
+  height: var(--auth-vv-height, 100dvh);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-start;
+  overflow: auto;
+  -webkit-overflow-scrolling: touch;
+  padding: 0 16px calc(16px + env(safe-area-inset-bottom));
 }
 body:not(.logged-out) main:has(> .auth-loading) {
   min-height: calc(100dvh - 64px);
@@ -3331,20 +3342,46 @@ body.onboarding main:has(.setup-creating) {
 .hero .button { flex-shrink: 0; align-self: center; }
 .auth-card {
   width: min(420px, 100%); background: var(--surface); border: 1px solid var(--line);
-  border-radius: 20px; padding: 28px 24px;
+  border-radius: 20px; padding: 24px 24px 16px;
+  margin-top: auto; margin-bottom: auto;
 }
 .auth-brand { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; }
 .auth-brand .eyebrow { margin-bottom: 2px; }
 .auth-card h1 { font-size: 28px; }
 .auth-card > .muted { margin: 0 0 18px; }
 .auth-lead[hidden] { display: none; }
-.auth-tabs { display: flex; gap: 6px; margin-bottom: 16px; }
-.auth-tabs[hidden] { display: none; }
-.auth-tab {
-  flex: 1; border: 1px solid var(--line); background: transparent; color: var(--muted);
-  font: inherit; font-weight: 600; padding: 8px 12px; border-radius: 999px; cursor: pointer;
+.auth-tabs {
+  position: relative;
+  margin-bottom: 16px;
 }
-.auth-tab.active { background: var(--text); color: var(--bg); border-color: var(--text); }
+.auth-tabs[hidden] { display: none; }
+.auth-tab-thumb {
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  left: 4px;
+  width: calc(50% - 6px);
+  border-radius: 9px;
+  background: var(--surface);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--text) 12%, transparent);
+  transition: transform 0.22s ease;
+  pointer-events: none;
+}
+.auth-tabs[data-mode="signup"] .auth-tab-thumb {
+  transform: translateX(calc(100% + 4px));
+}
+.auth-tabs .home-zone-btn {
+  position: relative;
+  z-index: 1;
+  font-size: 14px;
+  padding: 8px 6px;
+  white-space: nowrap;
+  transition: color 0.22s ease;
+}
+.auth-tabs .home-zone-btn.active {
+  background: transparent;
+  box-shadow: none;
+}
 .auth-form { display: grid; gap: 12px; }
 .auth-form label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
 .auth-form label[hidden] { display: none; }
@@ -3361,7 +3398,7 @@ body.onboarding main:has(.setup-creating) {
 .auth-form .form-note { color: var(--base); }
 .auth-form .form-error:empty,
 .auth-form .form-note:empty { display: none; min-height: 0; }
-.auth-links { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; }
+.auth-links { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; margin: 0; }
 .auth-form .text-button {
   border: none; background: none; padding: 0; cursor: pointer;
   color: var(--muted); font: inherit; font-size: 13px; font-weight: 600; text-align: left;
@@ -3932,13 +3969,16 @@ body.onboarding .nav-sep { display: none; }
 .choice-btn.is-on { background: var(--text); color: var(--bg); border-color: var(--text); }
 .settings-form .language-choice { margin-bottom: 12px; }
 .auth-lang-switch {
-  position: fixed;
-  top: max(14px, env(safe-area-inset-top));
-  right: max(16px, env(safe-area-inset-right));
+  position: sticky;
+  top: 0;
   z-index: 5;
-  display: inline-flex;
+  align-self: stretch;
+  display: flex;
   align-items: center;
+  justify-content: flex-end;
   gap: 6px;
+  padding: max(8px, env(safe-area-inset-top)) 0 4px;
+  background: var(--bg);
   font-size: 12px;
   letter-spacing: 0.04em;
   line-height: 1;
@@ -3967,6 +4007,10 @@ body.onboarding .nav-sep { display: none; }
 
 @media (max-width: 700px) {
   main { padding: 16px 12px calc(24px + env(safe-area-inset-bottom)); }
+  body.logged-out main,
+  main:has(> .auth-loading) {
+    padding: 0 12px calc(16px + env(safe-area-inset-bottom));
+  }
   h1 { font-size: 24px; }
 
   .topbar {

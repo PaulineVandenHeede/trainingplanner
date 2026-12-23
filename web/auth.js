@@ -166,6 +166,15 @@ function syncAuthSubmit(form) {
   submit.disabled = !authSubmitReady(form);
 }
 
+function syncAuthViewport() {
+  const vv = window.visualViewport;
+  if (!document.body.classList.contains("logged-out") || !vv) {
+    document.documentElement.style.removeProperty("--auth-vv-height");
+    return;
+  }
+  document.documentElement.style.setProperty("--auth-vv-height", `${Math.round(vv.height)}px`);
+}
+
 function syncSignupFields(form) {
   if (!form || !form.password) return;
   const mode = form.dataset.mode;
@@ -274,6 +283,7 @@ function renderAuthLoading() {
   document.getElementById("day-dialog")?.close();
   const app = document.getElementById("app");
   if (app) app.innerHTML = `<p class="muted auth-loading">${tt("common.loading")}</p>`;
+  syncAuthViewport();
   if (typeof syncCoachChatUi === "function") syncCoachChatUi();
 }
 
@@ -296,9 +306,10 @@ function renderLogin(message = "", options = {}) {
         </div>
       </div>
       <p class="muted auth-lead" hidden></p>
-      <div class="auth-tabs">
-        <button class="auth-tab active" type="button" data-auth-mode="signin">${tt("auth.signIn")}</button>
-        <button class="auth-tab" type="button" data-auth-mode="signup">${tt("auth.signUp")}</button>
+      <div class="home-zone-toggle auth-tabs" role="tablist" data-mode="signin">
+        <span class="auth-tab-thumb" aria-hidden="true"></span>
+        <button class="home-zone-btn auth-tab active" type="button" role="tab" aria-selected="true" data-auth-mode="signin">${tt("auth.signIn")}</button>
+        <button class="home-zone-btn auth-tab" type="button" role="tab" aria-selected="false" data-auth-mode="signup">${tt("auth.signUp")}</button>
       </div>
       <form class="auth-form" data-mode="signin" novalidate>
         <label class="email-row">${tt("auth.email")}<input type="email" name="email" required autocomplete="email" tabindex="1" /></label>
@@ -332,6 +343,7 @@ function renderLogin(message = "", options = {}) {
     form.dataset.awaitConfirm = "1";
     startConfirmResendCooldown(form);
   }
+  syncAuthViewport();
   if (typeof syncCoachChatUi === "function") syncCoachChatUi();
 }
 
@@ -381,6 +393,7 @@ function renderPasswordReset(email = "", message = "") {
     paintPasswordRules(form);
     syncAuthSubmit(form);
   }
+  syncAuthViewport();
   if (typeof syncCoachChatUi === "function") syncCoachChatUi();
 }
 
@@ -402,7 +415,10 @@ function setAuthMode(mode) {
   }
   delete form.dataset.awaitConfirm;
   const tabs = document.querySelector(".auth-tabs");
-  if (tabs) tabs.hidden = forgot;
+  if (tabs) {
+    tabs.hidden = forgot;
+    tabs.dataset.mode = signup ? "signup" : "signin";
+  }
   const lead = document.querySelector(".auth-lead");
   if (lead) {
     if (forgot) {
@@ -420,7 +436,11 @@ function setAuthMode(mode) {
     : forgot
       ? tt("auth.sendReset")
       : tt("auth.signIn");
-  document.querySelectorAll(".auth-tab").forEach((tab) => tab.classList.toggle("active", tab.dataset.authMode === mode));
+  document.querySelectorAll(".auth-tab").forEach((tab) => {
+    const on = tab.dataset.authMode === mode;
+    tab.classList.toggle("active", on);
+    tab.setAttribute("aria-selected", on ? "true" : "false");
+  });
   form.querySelector(".form-error").textContent = "";
   form.querySelector(".form-note").textContent = "";
   syncSignupFields(form);
@@ -528,6 +548,7 @@ window.loadProfile = loadProfile;
 
 function revealAppChrome() {
   document.body.classList.remove("logged-out");
+  syncAuthViewport();
   const header = document.getElementById("app-header");
   if (header) header.hidden = false;
   if (typeof window.applyDomI18n === "function") window.applyDomI18n();
@@ -732,6 +753,15 @@ document.addEventListener("click", (e) => {
     sb.auth.signOut();
   }
 });
+
+if (window.visualViewport) {
+  window.visualViewport.addEventListener("resize", syncAuthViewport);
+  window.visualViewport.addEventListener("scroll", () => {
+    syncAuthViewport();
+    if (document.body.classList.contains("logged-out")) window.scrollTo(0, 0);
+  });
+}
+window.addEventListener("resize", syncAuthViewport);
 
 document.addEventListener("input", (e) => {
   const form = e.target.closest?.(".auth-form");
