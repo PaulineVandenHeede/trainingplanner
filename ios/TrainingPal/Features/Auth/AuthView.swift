@@ -62,10 +62,10 @@ struct AuthView: View {
                                 TPField(title: dutch ? "Wachtwoord" : "Password", text: $password, secure: true)
                                     .textContentType(mode == .signUp ? .newPassword : .password)
                             }
-                            if mode == .signUp {
+                            if mode == .signUp && !password.isEmpty {
+                                passwordRules
                                 TPField(title: dutch ? "Bevestig wachtwoord" : "Confirm password", text: $confirm, secure: true)
                                     .textContentType(.newPassword)
-                                passwordRules
                             }
 
                             if let text = localError ?? session.message {
@@ -118,6 +118,9 @@ struct AuthView: View {
             }
         }
         .background(Theme.background.ignoresSafeArea())
+        .onChange(of: password) { _, newValue in
+            if newValue.isEmpty { confirm = "" }
+        }
     }
 
     private var dutch: Bool { language == "nl" }
@@ -130,7 +133,7 @@ struct AuthView: View {
     private var lead: String {
         switch mode {
         case .signIn: return ""
-        case .signUp: return dutch ? "Maak een account om te beginnen." : "Create an account to get started."
+        case .signUp: return ""
         case .reset: return dutch ? "We sturen een resetlink als dit account bestaat." : "We’ll send a reset link if that account exists."
         }
     }
@@ -145,11 +148,11 @@ struct AuthView: View {
 
     private var passwordRules: some View {
         VStack(alignment: .leading, spacing: 4) {
-            rule("12 to 72 characters", ok: password.count >= 12 && password.count <= 72)
-            rule("Lowercase letter", ok: password.rangeOfCharacter(from: .lowercaseLetters) != nil)
-            rule("Uppercase letter", ok: password.rangeOfCharacter(from: .uppercaseLetters) != nil)
-            rule("Number", ok: password.rangeOfCharacter(from: .decimalDigits) != nil)
-            rule("Symbol", ok: password.rangeOfCharacter(from: CharacterSet.alphanumerics.union(.whitespaces).inverted) != nil)
+            rule(dutch ? "Minimaal 12 tekens" : "Minimum 12 characters", ok: password.count >= 12)
+            rule(dutch ? "Kleine letter" : "Lowercase letter", ok: password.rangeOfCharacter(from: .lowercaseLetters) != nil)
+            rule(dutch ? "Hoofdletter" : "Uppercase letter", ok: password.rangeOfCharacter(from: .uppercaseLetters) != nil)
+            rule(dutch ? "Cijfer" : "Number", ok: password.rangeOfCharacter(from: .decimalDigits) != nil)
+            rule(dutch ? "Symbool" : "Symbol", ok: password.rangeOfCharacter(from: CharacterSet.alphanumerics.union(.whitespaces).inverted) != nil)
         }
         .font(.caption)
     }
@@ -205,6 +208,10 @@ struct AuthView: View {
         case .signIn:
             await session.signIn(email: trimmed, password: password)
         case .signUp:
+            if password.count > 72 {
+                localError = dutch ? "Wachtwoord is te lang." : "Password too long."
+                return
+            }
             if let problem = PasswordRules.problems(password: password, confirm: confirm, email: trimmed) {
                 localError = problem
                 return

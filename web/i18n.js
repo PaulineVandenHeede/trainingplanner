@@ -70,7 +70,8 @@
     "auth.resetLeadFor": "Choose a new password for {email}.",
     "auth.language": "Language",
 
-    "pw.length": "12 to 72 characters",
+    "pw.length": "Minimum 12 characters",
+    "pw.tooLong": "Password too long",
     "pw.lower": "One lowercase letter",
     "pw.upper": "One uppercase letter",
     "pw.digit": "One number",
@@ -791,7 +792,8 @@
     "auth.resetLeadFor": "Kies een nieuw wachtwoord voor {email}.",
     "auth.language": "Taal",
 
-    "pw.length": "12 tot 72 tekens",
+    "pw.length": "Minimaal 12 tekens",
+    "pw.tooLong": "Wachtwoord is te lang",
     "pw.lower": "Eén kleine letter",
     "pw.upper": "Eén hoofdletter",
     "pw.digit": "Eén cijfer",

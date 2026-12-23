@@ -64,7 +64,7 @@ const sb = window.supabase.createClient(window.SUPABASE_URL, window.SUPABASE_ANO
 window.sb = sb;
 
 const PASSWORD_RULES = [
-  { id: "length", test: (password) => password.length >= 12 && password.length <= 72 },
+  { id: "length", test: (password) => password.length >= 12 },
   { id: "lower", test: (password) => /[a-z]/.test(password) },
   { id: "upper", test: (password) => /[A-Z]/.test(password) },
   { id: "digit", test: (password) => /[0-9]/.test(password) },
@@ -112,6 +112,7 @@ function clearAuthParams() {
 function passwordProblems(password, email) {
   const unmet = PASSWORD_RULES.filter((rule) => !rule.test(password)).map((rule) => passwordRuleLabel(rule.id));
   const extras = [];
+  if (password.length > 72) extras.push(tt("pw.tooLong"));
   if (password !== password.trim()) extras.push(tt("pw.noEdgeSpace"));
   const normalizedEmail = String(email || "").trim().toLowerCase();
   const local = normalizedEmail.split("@")[0];
@@ -125,12 +126,15 @@ function passwordProblems(password, email) {
 
 function passwordError(password, confirm, email) {
   if (!password) return tt("pw.enter");
-  if (password !== confirm) return tt("pw.mismatch");
+  if (password.length > 72) return `${tt("pw.tooLong")}.`;
   const { unmet, extras } = passwordProblems(password, email);
-  if (!unmet.length && !extras.length) return "";
-  if (!unmet.length) return `${extras[0]}.`;
-  if (extras.length) return `${extras[0]}. ${tt("pw.alsoMeet")}`;
-  return tt("pw.meetAll");
+  if (unmet.length || extras.length) {
+    if (!unmet.length) return `${extras[0]}.`;
+    if (extras.length) return `${extras[0]}. ${tt("pw.alsoMeet")}`;
+    return tt("pw.meetAll");
+  }
+  if (password !== confirm) return tt("pw.mismatch");
+  return "";
 }
 
 function paintPasswordRules(form, checked) {
@@ -142,6 +146,33 @@ function paintPasswordRules(form, checked) {
     const rule = PASSWORD_RULES.find((entry) => entry.id === item.dataset.rule);
     item.classList.toggle("met", Boolean(rule && rule.test(password)));
   });
+}
+
+function syncSignupFields(form) {
+  if (!form || !form.password) return;
+  const mode = form.dataset.mode;
+  const signup = mode === "signup";
+  const recovery = mode === "recovery";
+  const filled = form.password.value.length > 0;
+  const rules = form.querySelector(".password-rules");
+  const confirmRow = form.querySelector(".confirm-row");
+  if (recovery) {
+    if (rules) rules.hidden = !filled;
+    if (confirmRow) confirmRow.hidden = false;
+    if (form.confirm) {
+      form.confirm.disabled = false;
+      form.confirm.tabIndex = 3;
+    }
+    return;
+  }
+  if (rules) rules.hidden = !signup || !filled;
+  const showConfirm = signup && filled;
+  if (confirmRow) confirmRow.hidden = !showConfirm;
+  if (form.confirm) {
+    form.confirm.disabled = !showConfirm;
+    form.confirm.tabIndex = showConfirm ? 3 : -1;
+    if (!showConfirm) form.confirm.value = "";
+  }
 }
 
 const authLink = readAuthLink();
@@ -254,8 +285,8 @@ function renderLogin(message = "", options = {}) {
       <form class="auth-form" data-mode="signin" novalidate>
         <label class="email-row">${tt("auth.email")}<input type="email" name="email" required autocomplete="email" tabindex="1" /></label>
         <label class="password-row">${tt("auth.password")}<input type="password" name="password" required autocomplete="current-password" aria-describedby="password-rules" tabindex="2" /></label>
-        <label class="confirm-row" hidden>${tt("auth.confirmPassword")}<input type="password" name="confirm" autocomplete="new-password" tabindex="-1" disabled /></label>
         ${passwordRulesHtml()}
+        <label class="confirm-row" hidden>${tt("auth.confirmPassword")}<input type="password" name="confirm" autocomplete="new-password" tabindex="-1" disabled /></label>
         <p class="form-error" role="alert"></p>
         <p class="form-note" role="status"></p>
         <button class="button" type="submit">${tt("auth.signIn")}</button>
@@ -270,6 +301,10 @@ function renderLogin(message = "", options = {}) {
   setAuthMode(options.mode || "signin");
   const form = document.querySelector(".auth-form");
   if (form && options.email) form.email.value = options.email;
+  if (form) {
+    syncSignupFields(form);
+    if (form.dataset.mode === "signup") paintPasswordRules(form);
+  }
   if (form && message) {
     const slot = options.tone === "ok" ? ".form-note" : ".form-error";
     form.querySelector(slot).textContent = message;
@@ -303,8 +338,8 @@ function renderPasswordReset(email = "", message = "") {
       <form class="auth-form" data-mode="recovery" novalidate>
         <input type="hidden" name="email" value="" />
         <label class="password-row">${tt("auth.newPassword")}<input type="password" name="password" required autocomplete="new-password" aria-describedby="password-rules" /></label>
+        ${passwordRulesHtml()}
         <label class="confirm-row">${tt("auth.confirmPassword")}<input type="password" name="confirm" autocomplete="new-password" /></label>
-        ${passwordRulesHtml().replace(" hidden", "")}
         <p class="form-error" role="alert"></p>
         <p class="form-note" role="status"></p>
         <button class="button" type="submit">${tt("auth.savePassword")}</button>
@@ -323,6 +358,7 @@ function renderPasswordReset(email = "", message = "") {
   if (form) {
     form.email.value = email || "";
     if (message) form.querySelector(".form-error").textContent = message;
+    syncSignupFields(form);
     paintPasswordRules(form);
   }
   if (typeof syncCoachChatUi === "function") syncCoachChatUi();
@@ -334,17 +370,9 @@ function setAuthMode(mode) {
   form.dataset.mode = mode;
   const signup = mode === "signup";
   const forgot = mode === "forgot";
-  form.querySelector(".confirm-row").hidden = !signup;
-  const confirmInput = form.confirm;
-  if (confirmInput) {
-    confirmInput.disabled = !signup;
-    confirmInput.tabIndex = signup ? 3 : -1;
-    if (!signup) confirmInput.value = "";
-  }
   form.querySelector(".password-row").hidden = forgot;
   if (form.password) form.password.tabIndex = forgot ? -1 : 2;
   if (form.email) form.email.tabIndex = 1;
-  form.querySelector(".password-rules").hidden = !signup;
   form.querySelector(".forgot-row").hidden = mode !== "signin";
   form.querySelector(".back-row").hidden = !forgot;
   const resendRow = form.querySelector(".resend-confirm-row");
@@ -375,6 +403,7 @@ function setAuthMode(mode) {
   document.querySelectorAll(".auth-tab").forEach((tab) => tab.classList.toggle("active", tab.dataset.authMode === mode));
   form.querySelector(".form-error").textContent = "";
   form.querySelector(".form-note").textContent = "";
+  syncSignupFields(form);
   if (signup) paintPasswordRules(form);
 }
 window.renderLogin = renderLogin;
@@ -685,9 +714,12 @@ document.addEventListener("click", (e) => {
 
 document.addEventListener("input", (e) => {
   const form = e.target.closest?.(".auth-form");
-  if (!form || form.dataset.mode === "signin" || form.dataset.mode === "forgot") return;
+  if (!form) return;
   if (!["password", "confirm", "email"].includes(e.target.name)) return;
-  paintPasswordRules(form);
+  if (form.dataset.mode === "signup" || form.dataset.mode === "recovery") {
+    syncSignupFields(form);
+    paintPasswordRules(form);
+  }
   form.querySelector(".form-error").textContent = "";
 });
 
