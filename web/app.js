@@ -6974,6 +6974,17 @@ function activityListRow(a) {
         <div class="session"><span class="chip k-${a.cat}">${YEAR_SPORT_LABEL(a.cat) || a.cat}</span><span class="label">${esc(a.title || activityLine(a))}</span>${matchChip}</div>
         <div class="actual k-${a.cat}${match ? " is-event-matched" : ""}">${activityLine(a)}</div>
       </div>
+      <button class="button ghost small act-share-btn" type="button"
+        data-action="share-activity"
+        data-datetime="${esc(a.datetime)}"
+        data-date="${esc(a.date || "")}"
+        data-cat="${esc(a.cat || "")}"
+        data-title="${esc(a.title || "")}"
+        data-dist="${a.dist != null && Number.isFinite(Number(a.dist)) ? esc(String(a.dist)) : ""}"
+        data-time="${esc(a.time || "")}"
+        data-pace="${esc(a.pace || "")}"
+        title="${esc(tt("share.share"))}"
+        aria-label="${esc(tt("share.share"))}">${esc(tt("share.share"))}</button>
       <span class="day-open" aria-hidden="true">›</span>
     </li>`;
 }
@@ -7715,7 +7726,21 @@ async function cloudRequest(method, url, body) {
       const duration = parseDurationInput(body.duration);
       if (durationOnly && !(duration.sec > 0)) throw new Error("Enter a session time");
       const pace = computeAvgPace(cat, dist, duration.sec);
-      const started = uniqueStartedAt(ds);
+      const sourceRaw = String(body.source || "manual").toLowerCase();
+      const source = sourceRaw === "phone-gps" || sourceRaw === "phone-session" ? sourceRaw : "manual";
+      let started = uniqueStartedAt(ds);
+      const wantStarted = String(body.startedAt || "").trim();
+      if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(wantStarted) && wantStarted.startsWith(ds)) {
+        const taken = new Set(ACTS.map((a) => a.datetime));
+        started = wantStarted;
+        while (taken.has(started)) {
+          const [date, time] = started.split(" ");
+          const [h, m, s] = time.split(":").map(Number);
+          const next = parseDate(date);
+          next.setHours(h, m, s + 1);
+          started = `${ymd(next)} ${pad(next.getHours())}:${pad(next.getMinutes())}:${pad(next.getSeconds())}`;
+        }
+      }
       const plan = planFor(ds);
       const provisional = {
         datetime: started,
@@ -7724,12 +7749,20 @@ async function cloudRequest(method, url, body) {
         dist,
         title: spec.title,
       };
-      const title = plan && scoreActivityAgainstPlan(provisional, plan)
-        ? plan.label
-        : spec.title;
+      const bodyTitle = String(body.title || "").trim();
+      const title = bodyTitle
+        || (plan && scoreActivityAgainstPlan(provisional, plan) ? plan.label : spec.title);
       const distText = dist == null
         ? ""
         : (cat === "swim" ? String(Math.round(dist)) : String(Math.round(dist * 100) / 100));
+      const track = Array.isArray(body.track)
+        ? body.track.slice(0, 600).map((p) => ({
+          lat: Number(p.lat),
+          lng: Number(p.lng),
+          t: Number(p.t) || undefined,
+          acc: p.acc != null ? Number(p.acc) : undefined,
+        })).filter((p) => Number.isFinite(p.lat) && Number.isFinite(p.lng))
+        : null;
       const row = {
         user_id: uid,
         activity_type: spec.slug,
@@ -7749,9 +7782,10 @@ async function cloudRequest(method, url, body) {
           "Avg HR": hr != null ? String(hr) : "",
           "Max HR": "",
           "Avg Pace": pace || "",
-          Source: "manual",
+          Source: source,
           typeSlug: spec.slug,
           typeFamily: cat,
+          ...(track && track.length ? { track } : {}),
         },
       };
       const { error } = await sb.from("activities").insert(row);
@@ -8546,6 +8580,32 @@ document.addEventListener("click", async (e) => {
   }
   if (btn.dataset.action === "open-coach-chat") {
     await openCoachChat();
+    return;
+  }
+  if (btn.dataset.action === "share-activity") {
+    e.preventDefault();
+    e.stopPropagation();
+    if (typeof window.openShareCardFromActivity === "function") {
+      const act = ACTS.find((x) => String(x.datetime) === String(btn.dataset.datetime));
+      if (act) window.openShareCardFromActivity(act);
+      else if (typeof window.openShareCard === "function") {
+        window.openShareCard({
+          title: btn.dataset.title || "",
+          sport: btn.dataset.cat || "run",
+          dist: btn.dataset.dist !== "" ? Number(btn.dataset.dist) : undefined,
+          duration: btn.dataset.time || "",
+          pace: btn.dataset.pace || "",
+          date: btn.dataset.date || "",
+        });
+      }
+    }
+    return;
+  }
+  if (btn.dataset.action === "start-session") {
+    e.preventDefault();
+    const ds = btn.dataset.date || ymd(today());
+    if (typeof window.openLiveSession === "function") window.openLiveSession(ds);
+    else toast(tt("live.unavailable"), true);
     return;
   }
   if (btn.dataset.action === "toggle-activity-log" || btn.dataset.action === "open-log-session") {

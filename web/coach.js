@@ -952,6 +952,196 @@ function sessionProfile(kind, label, km) {
   return null;
 }
 
+/** Seconds for a km segment at a pace-zone mid, or bike ~25 km/h. */
+function kmToSeconds(km, zone, sport) {
+  const n = Number(km) || 0;
+  if (!(n > 0)) return 60;
+  if (sport === "bike" || sport === "ebike") return Math.round((n / 25) * 3600);
+  const z = (typeof paceZones === "function" ? paceZones() : null)?.[zone || "easy"];
+  const secPerKm = z?.sec || 360;
+  return Math.max(15, Math.round(n * secPerKm));
+}
+
+function cueRoleFromName(name, zone, index, total) {
+  const n = String(name || "").toLowerCase();
+  if (/warm/.test(n)) return "warmup";
+  if (/cool/.test(n)) return "cooldown";
+  if (zone === "interval" || zone === "mp" || zone === "steady" || zone === "cruise" || zone === "stride") {
+    return "work";
+  }
+  if (/walk/.test(n) && !/jog|run/.test(n)) return index === 0 || index === total - 1 ? (index === 0 ? "warmup" : "cooldown") : "recover";
+  if (/jog|recover|easy jog/.test(n) && /recover|jog between|rest/i.test(n)) return "recover";
+  if (zone === "easy" && index > 0 && index < total - 1 && /jog|recover/.test(n)) return "recover";
+  if (/stride/.test(n)) return "work";
+  if (/interval|steady|cruise|marathon|mp|off-bike|quality|work/.test(n)) return "work";
+  if (/bike/.test(n)) return "easy";
+  return index === 0 ? "warmup" : (index === total - 1 ? "cooldown" : "easy");
+}
+
+function cueSpeak(label, role) {
+  const n = String(label || "").toLowerCase();
+  if (role === "warmup") {
+    if (/walk/.test(n)) return "Warm up. Start walking";
+    if (/bike|ride/.test(n)) return "Warm up. Start riding";
+    return "Warm up";
+  }
+  if (role === "cooldown") {
+    if (/walk/.test(n)) return "Cool down. Walk";
+    return "Cool down";
+  }
+  if (role === "recover" || (/walk/.test(n) && !/jog|run/.test(n))) return "Walk";
+  if (/jog/.test(n)) return "Start jogging";
+  if (role === "work") {
+    if (/stride/.test(n)) return "Stride";
+    if (/interval|vo\s*?2|vo₂/.test(n)) return "Interval";
+    if (/cruise|steady/.test(n)) return "Steady effort";
+    if (/marathon|mp/.test(n)) return "Marathon pace";
+    return "Work interval";
+  }
+  if (/bike|ride/.test(n)) return "Keep riding";
+  if (/run|easy/.test(n)) return "Easy run";
+  return String(label || "Next").replace(/\s+/g, " ").trim().slice(0, 48) || "Next";
+}
+
+/**
+ * Timed cue list for the live session player.
+ * Prefers explicit minutes (walk–jog / timed intervals); estimates from pace for km segments.
+ * @returns {{ title: string, cues: Array<{ id: string, label: string, speak: string, role: string, durationSec: number }> } | null}
+ */
+function sessionCues(kind, label, km) {
+  const l = String(label || "").toLowerCase();
+  const total = Number(km) || 0;
+  const sport = kind === "bike" || kind === "ebike" ? "bike"
+    : kind === "walk" ? "walk"
+    : kind === "ski" ? "ski"
+    : "run";
+
+  /** @type {Array<{ name: string, minutes?: number, km?: number, zone: string, role?: string }>} */
+  let raw = null;
+  let title = "";
+
+  if (kind === "walkrun" || /warm-up walk|jog\s+[\d.]+'\s*\/\s*walk|continuous jog/i.test(l)) {
+    title = "Walk–jog";
+    const warm = Number((l.match(/warm-up walk\s+([\d.]+)/) || [])[1] || 5);
+    const cool = Number((l.match(/cool-down walk\s+([\d.]+)/) || [])[1] || 5);
+    const cont = l.match(/continuous jog\s+([\d.]+)/);
+    raw = [{ name: "Warm-up walk", minutes: warm, zone: "easy", role: "warmup" }];
+    if (cont) {
+      raw.push({ name: "Easy jog", minutes: Number(cont[1]) || 20, zone: "easy", role: "work" });
+    } else {
+      const bout = l.match(/jog\s+([\d.]+)'\s*\/\s*walk\s+([\d.]+)'\s*[×x]\s*(\d+)/i);
+      const jogMin = Number(bout?.[1] || 1);
+      const walkMin = Number(bout?.[2] || 2);
+      const reps = Number(bout?.[3] || 6);
+      for (let i = 0; i < reps; i++) {
+        raw.push({
+          name: `Jog ${jogMin}'`,
+          minutes: jogMin,
+          zone: "easy",
+          role: "work",
+        });
+        if (walkMin > 0) {
+          raw.push({
+            name: `Walk ${walkMin}'`,
+            minutes: walkMin,
+            zone: "easy",
+            role: "recover",
+          });
+        }
+      }
+    }
+    raw.push({ name: "Cool-down walk", minutes: cool, zone: "easy", role: "cooldown" });
+  } else {
+    const profile = sessionProfile(kind, label, km);
+    if (profile?.segments?.length) {
+      title = profile.title || KIND_LABEL?.(kind) || "Session";
+      if (kind === "quality" || /(\d+)\s*[×x]\s*10/.test(l) || /cruise/.test(l) || /interval|vo\s*?2|400m|800m|1000m/i.test(l)) {
+        if (/(\d+)\s*[×x]\s*10/.test(l) || (kind === "quality" && /steady/.test(l))) {
+          const n = Number((l.match(/(\d+)\s*[×x]\s*10/) || [])[1] || 2);
+          raw = [{ name: "Warm-up", km: 2.2, zone: "easy", role: "warmup" }];
+          for (let i = 0; i < n; i++) {
+            if (i) raw.push({ name: "Easy jog", minutes: 3, zone: "easy", role: "recover" });
+            raw.push({ name: `${n} × 10 min steady`, minutes: 10, zone: "steady", role: "work" });
+          }
+          if (total > 0) raw.push({ name: "Cool-down", km: Math.max(0.5, total - 2.2 - minutesToKm(n * 10 + (n - 1) * 3, "easy")), zone: "easy", role: "cooldown" });
+        } else if (/cruise/.test(l)) {
+          const n = Number((l.match(/(\d+)\s*[×x]\s*6/) || [])[1] || 5);
+          raw = [{ name: "Warm-up", km: 2.2, zone: "easy", role: "warmup" }];
+          for (let i = 0; i < n; i++) {
+            if (i) raw.push({ name: "Jog", minutes: 1.5, zone: "easy", role: "recover" });
+            raw.push({ name: `${n} × 6 min cruise`, minutes: 6, zone: "cruise", role: "work" });
+          }
+        } else {
+          const timeRep = l.match(/(\d+)\s*[×x]\s*(\d+)\s*'/);
+          const distRep = l.match(/(\d+)\s*[×x]\s*(\d+)\s*m/);
+          if (timeRep) {
+            const n = Number(timeRep[1]) || 5;
+            const mins = Number(timeRep[2]) || 3;
+            raw = [{ name: "Warm-up", km: 2.2, zone: "easy", role: "warmup" }];
+            for (let i = 0; i < n; i++) {
+              if (i) raw.push({ name: "Jog", minutes: Math.max(1.5, mins * 0.5), zone: "easy", role: "recover" });
+              raw.push({ name: `${n} × ${mins}' @ interval`, minutes: mins, zone: "interval", role: "work" });
+            }
+          } else if (distRep) {
+            const n = Number(distRep[1]) || 5;
+            const meters = Number(distRep[2]) || 400;
+            const repKm = meters / 1000;
+            const jogMin = meters <= 400 ? 1.5 : meters <= 800 ? 2 : 2.5;
+            raw = [{ name: "Warm-up", km: 2.2, zone: "easy", role: "warmup" }];
+            for (let i = 0; i < n; i++) {
+              if (i) raw.push({ name: "Jog", minutes: jogMin, zone: "easy", role: "recover" });
+              raw.push({ name: `${n} × ${meters}m @ interval`, km: repKm, zone: "interval", role: "work" });
+            }
+          }
+        }
+      }
+      if (!raw) {
+        raw = profile.segments.map((s) => ({
+          name: s.name || s.zone || "Segment",
+          km: s.km,
+          zone: s.zone || "easy",
+        }));
+      }
+    } else if (["run", "walk", "long", "quality", "bike", "ski", "brick"].includes(kind)) {
+      title = (typeof KIND_LABEL === "function" ? KIND_LABEL(kind) : kind) || "Session";
+      if (kind === "bike") {
+        const mins = total > 0 ? (total / 25) * 60 : 45;
+        raw = [{ name: label || "Ride", minutes: mins, zone: "easy", role: "easy" }];
+      } else if (kind === "walk") {
+        const mins = total > 0 ? (total / 5.5) * 60 : 30;
+        raw = [{ name: label || "Walk", minutes: mins, zone: "easy", role: "easy" }];
+      } else {
+        const mins = total > 0 ? (kmToSeconds(total, "easy", sport) / 60) : 30;
+        raw = [{ name: label || "Session", minutes: mins, zone: "easy", role: "easy" }];
+      }
+    }
+  }
+
+  if (!raw?.length) return null;
+
+  const cues = raw.map((s, i) => {
+    const role = s.role || cueRoleFromName(s.name, s.zone, i, raw.length);
+    let durationSec = 0;
+    if (s.minutes != null && Number(s.minutes) > 0) durationSec = Math.round(Number(s.minutes) * 60);
+    else if (s.km != null && Number(s.km) > 0) durationSec = kmToSeconds(s.km, s.zone, sport);
+    else durationSec = 60;
+    durationSec = Math.max(10, durationSec);
+    const cueLabel = String(s.name || "").trim() || (role === "work" ? "Work" : role === "recover" ? "Recover" : "Segment");
+    return {
+      id: `c${i}`,
+      label: cueLabel,
+      speak: cueSpeak(cueLabel, role),
+      role,
+      durationSec,
+    };
+  }).filter((c) => c.durationSec > 0);
+
+  if (!cues.length) return null;
+  return { title: title || "Session", cues };
+}
+
+window.sessionCues = sessionCues;
+
 // ---------- Busy days ----------
 
 const FREE_KINDS = ["rest", "walk", "walkswim", "bike"];

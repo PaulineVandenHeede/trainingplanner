@@ -387,6 +387,12 @@ function renderDayDetail(ds) {
     ${walkBlocks}
     ${ebikeBlocks}
     ${fromActivities ? "" : logSessionForm(ds, plan, allDayActs)}
+    ${!fromActivities && typeof window.canOfferLiveSession === "function" && window.canOfferLiveSession(ds)
+      ? `<section class="live-start-block">
+          <button class="button" type="button" data-action="start-session" data-date="${esc(ds)}">${esc(tt("live.startSession"))}</button>
+          <p class="muted small-text">${esc(tt("live.startHint"))}</p>
+        </section>`
+      : ""}
     ${!fromActivities && guides.length ? `
       <details class="guides" ${showGuidesOpen ? "open" : ""}>
         <summary>${dayActs.length ? "About the planned session" : "How to do this session"}</summary>
@@ -812,11 +818,29 @@ function closeWatchWorkoutDialog() {
   dialog.innerHTML = "";
 }
 
-function todayActionsHtml(plan, ds, statusClass) {
+function todayShareButton(a) {
+  if (!a || typeof window.openShareCard !== "function") return "";
+  return `<button class="button ghost small" type="button"
+      data-action="share-activity"
+      data-datetime="${esc(a.datetime)}"
+      data-date="${esc(a.date || "")}"
+      data-cat="${esc(a.cat || "")}"
+      data-title="${esc(a.title || "")}"
+      data-dist="${a.dist != null && Number.isFinite(Number(a.dist)) ? esc(String(a.dist)) : ""}"
+      data-time="${esc(a.time || "")}"
+      data-pace="${esc(a.pace || "")}"
+      title="${esc(tt("share.share"))}"
+      aria-label="${esc(tt("share.share"))}">${esc(tt("share.share"))}</button>`;
+}
+
+function todayActionsHtml(plan, ds, statusClass, dayActs = []) {
+  const shareAct = dayActs[0] || null;
+  const canShare = !!shareAct;
   if (statusClass === "busy") {
     return `
       <div class="today-actions">
         <button class="button ghost small" type="button" data-action="unbusy" data-date="${esc(ds)}">${esc(tt("home.todayUnbusy"))}</button>
+        ${canShare ? todayShareButton(shareAct) : ""}
       </div>`;
   }
 
@@ -826,8 +850,12 @@ function todayActionsHtml(plan, ds, statusClass) {
   const canIcs = !!(plan && plan.kind !== "rest");
   const watch = todayWatchPanelHtml(plan, ds);
   const canMarkDone = !!(plan && plannedSportCats(plan.kind).length && statusClass !== "done" && statusClass !== "busy" && parseDate(ds) <= today());
+  const isToday = String(ds).slice(0, 10) === ymd(today());
+  const canStart = statusClass !== "busy" && isToday
+    && typeof window.canOfferLiveSession === "function"
+    && window.canOfferLiveSession(ds);
 
-  if (!canBusy && !canMove && !canIcs && !watch.canWatch && !canMarkDone && statusClass === "free") return "";
+  if (!canBusy && !canMove && !canIcs && !watch.canWatch && !canMarkDone && !canStart && !canShare && statusClass === "free") return "";
 
   const movePanel = canMove
     ? `<div class="today-panel" data-today-panel="move" hidden>
@@ -843,6 +871,8 @@ function todayActionsHtml(plan, ds, statusClass) {
 
   return `
     <div class="today-actions">
+      ${canStart ? `<button class="button small" type="button" data-action="start-session" data-date="${esc(ds)}">${esc(tt("live.startSession"))}</button>` : ""}
+      ${canShare ? todayShareButton(shareAct) : ""}
       ${canMarkDone ? `<button class="button small" type="button" data-action="open-log-session" data-date="${esc(ds)}">${esc(tt("act.markDone"))}</button>` : ""}
       ${watch.button}
       ${canBusy ? `<button class="button ghost small" type="button" data-action="today-busy" data-date="${esc(ds)}">${esc(tt("common.busy"))}</button>` : ""}
@@ -930,7 +960,7 @@ function todaySessionCard(acts, now) {
       </button>
       ${metaHtml}
       ${logged ? `<div class="today-logged">${logged}</div>` : ""}
-      ${todayActionsHtml(plan, ds, statusClass)}
+      ${todayActionsHtml(plan, ds, statusClass, dayActs)}
     </section>`;
 }
 
