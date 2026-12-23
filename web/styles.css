@@ -594,6 +594,7 @@ button.countdown:focus-visible { outline: 2px solid var(--accent); outline-offse
   color: color-mix(in srgb, var(--walk, #6b8f71) 85%, var(--text));
   border: 1px solid color-mix(in srgb, var(--walk, #6b8f71) 35%, transparent);
 }
+.match-reason { display: inline; }
 .match-summary {
   margin: 8px 0 0; font-size: 13px; color: var(--muted);
   display: flex; flex-wrap: wrap; align-items: center; gap: 8px;

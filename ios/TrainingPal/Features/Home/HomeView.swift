@@ -173,7 +173,7 @@ struct HomeView: View {
                             .frame(width: 4)
                         VStack(alignment: .leading, spacing: 4) {
                             HStack {
-                                Text(day.label.isEmpty ? day.kind.capitalized : SessionEstimate.displayLabel(for: day, paces: training.plan?.paces ?? []))
+                                Text(day.label.isEmpty ? day.kind.capitalized : SessionEstimate.displayLabel(for: day, paces: training.plan?.paces ?? [], language: training.language))
                                     .font(.headline)
                                     .foregroundStyle(Theme.text)
                                 if match.done {
@@ -197,7 +197,7 @@ struct HomeView: View {
                             .foregroundStyle(Theme.muted)
                     }
                     ForEach(match.unmatched) { activity in
-                        unmatchedActivityLine(activity)
+                        unmatchedActivityLine(activity, date: PlanCalendar.todayYMD())
                     }
                     if !day.isRest {
                         Button("Send to Apple Watch") {
@@ -259,7 +259,7 @@ struct HomeView: View {
                         Circle()
                             .fill(Theme.kindColor(item.day.kind))
                             .frame(width: 8, height: 8)
-                        Text(training.busy(on: item.date) != nil ? "Busy" : (item.day.label.isEmpty ? item.day.kind.capitalized : SessionEstimate.displayLabel(for: item.day, paces: training.plan?.paces ?? [])))
+                        Text(training.busy(on: item.date) != nil ? "Busy" : (item.day.label.isEmpty ? item.day.kind.capitalized : SessionEstimate.displayLabel(for: item.day, paces: training.plan?.paces ?? [], language: training.language)))
                             .foregroundStyle(Theme.text)
                         Spacer()
                         if match.done {
@@ -277,7 +277,7 @@ struct HomeView: View {
                         if match.matched.contains(where: { $0.id == activity.id }) || training.activityClaim(activity)?.planDate == item.date {
                             matchedActivityLine(activity, planDate: item.date)
                         } else {
-                            unmatchedActivityLine(activity)
+                            unmatchedActivityLine(activity, date: item.date)
                         }
                     }
                     }
@@ -407,15 +407,29 @@ struct HomeView: View {
         }
     }
 
-    private func unmatchedActivityLine(_ activity: ActivityRow) -> some View {
+    private func unmatchedActivityLine(_ activity: ActivityRow, date: String) -> some View {
         let quiet = PlanMatcher.isQuietExtra(activity)
-        return HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Text(quiet ? "Recovery" : "Extra")
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(quiet ? Theme.muted : Theme.accent)
-            Text(activitySummary(activity))
-                .font(.caption)
-                .foregroundStyle(Theme.text)
+        let reason = PlanMatcher.unmatchedReason(
+            for: activity,
+            date: date,
+            plan: training.plan,
+            activities: training.activities,
+            busyDates: training.busyDates
+        )
+        return VStack(alignment: .leading, spacing: 1) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(quiet ? "Recovery" : "Extra")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(quiet ? Theme.muted : Theme.accent)
+                Text(activitySummary(activity))
+                    .font(.caption)
+                    .foregroundStyle(Theme.text)
+            }
+            if !reason.isEmpty {
+                Text(reason)
+                    .font(.caption2)
+                    .foregroundStyle(Theme.muted)
+            }
         }
     }
 

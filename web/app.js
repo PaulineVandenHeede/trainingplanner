@@ -396,7 +396,7 @@ function matchSpacingNote(plan, actDate, offsetDays) {
   // Only speak up when the shift made spacing tighter than the plan intended.
   if (!(near.gap < plannedGap)) return null;
 
-  const nearLabel = near.plan.label || KIND_LABEL(near.plan.kind);
+  const nearLabel = (typeof displayPlanLabel === "function" ? displayPlanLabel(near.plan.label) : near.plan.label) || KIND_LABEL(near.plan.kind);
   const nearDay = fmt(parseDate(near.ds), { weekday: "short", day: "numeric", month: "short" });
   if (near.gap <= 1) {
     return {
@@ -753,6 +753,46 @@ function matchSummaryExtras(dayMatch) {
   return bits.filter(Boolean);
 }
 
+function formatMatchDistance(value, planned) {
+  if (!(Number(value) > 0)) return "";
+  if (planned?.unit === "m" || planned?.cat === "swim") return `${Math.round(Number(value))} m`;
+  return typeof fmtDistWithUnit === "function" ? fmtDistWithUnit(value, 1) : `${Number(value).toFixed(1)} km`;
+}
+
+/** Why a logged session is Extra instead of the planned workout. Recovery needs no reason. */
+function unmatchedActivityReason(act, plan, dayMatch) {
+  if (!act) return "";
+  const quiet = typeof activityIsQuietExtra === "function" && activityIsQuietExtra(act);
+  if (quiet) return "";
+  if (!plan || !plannedSportCats(plan.kind).length) {
+    return tt("day.extraRest");
+  }
+  if (dayMatch?.done) return tt("day.extraAlreadyMatched");
+  if (typeof activityIsCommute === "function" && activityIsCommute(act) && plan.kind !== "walk" && plan.kind !== "ebike") {
+    return tt("day.extraCommute");
+  }
+  const wanted = plannedSportCats(plan.kind);
+  const sportOk = wanted.includes(act.cat) || ((plan.kind === "bike" || plan.kind === "ebike") && (act.cat === "bike" || act.cat === "ebike"));
+  if (!sportOk) {
+    const plannedSport = plannedLogSport(plan);
+    const sportName = (cat) => tt(`day.sport.${cat}`) || KIND_LABEL(cat) || cat;
+    return tt("day.extraSport", {
+      sport: sportName(act.cat),
+      planned: sportName(plannedSport),
+    });
+  }
+  const planned = parsePlannedDistance(plan);
+  const dist = matchDistanceScore(planned, act);
+  if (planned?.value > 0 && dist.relErr != null && dist.relErr > 0.6) {
+    return tt("day.extraDistance", {
+      actual: formatMatchDistance(act.dist, planned),
+      planned: formatMatchDistance(planned.value, planned),
+    });
+  }
+  return tt("day.unmatchedHint");
+}
+window.unmatchedActivityReason = unmatchedActivityReason;
+
 const pad = (n) => String(n).padStart(2, "0");
 const parseDate = (s) => { const [y, m, d] = s.split("-").map(Number); return new Date(y, m - 1, d); };
 const ymd = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
@@ -886,10 +926,15 @@ function logDistUnit(sport) {
 }
 
 const fmtPlanLabel = (label) => String(label ?? "").replace(/-?\d+\.\d+/g, (m) => fmtDist(m));
+function displayPlanLabel(label) {
+  const formatted = fmtPlanLabel(label);
+  return typeof translatePlanLabel === "function" ? translatePlanLabel(formatted) : formatted;
+}
 window.fmtKm = fmtKm;
 window.fmtDist = fmtDist;
 window.fmtDistWithUnit = fmtDistWithUnit;
 window.fmtPlanLabel = fmtPlanLabel;
+window.displayPlanLabel = displayPlanLabel;
 window.fmtWeight = fmtWeight;
 window.fmtWeightWithUnit = fmtWeightWithUnit;
 window.parseDistInput = parseDistInput;

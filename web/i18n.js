@@ -260,7 +260,17 @@
     "day.unmatched": "Extra",
     "day.unmatchedHint": "Logged, but not the best match for the planned session",
     "day.recoveryTag": "Recovery",
-    "day.recoveryHint": "Low-effort session — not counted as planned training",
+    "day.extraRest": "Rest day — this session was not planned",
+    "day.extraCommute": "Commute — not counted as the planned session",
+    "day.extraSport": "{sport} does not match the planned {planned}",
+    "day.extraDistance": "{actual} is too far from the planned {planned}",
+    "day.extraAlreadyMatched": "The planned session is already matched",
+    "day.sport.run": "run",
+    "day.sport.walk": "walk",
+    "day.sport.swim": "swim",
+    "day.sport.bike": "bike",
+    "day.sport.ebike": "e-bike",
+    "day.sport.ski": "ski",
     "day.matchHigh": "Strong match (sport and distance)",
     "day.matchMedium": "Likely match",
     "day.matchLow": "Same sport — weak distance/time fit",
@@ -963,7 +973,17 @@
     "day.unmatched": "Extra",
     "day.unmatchedHint": "Gelogd, maar niet de beste match voor de geplande sessie",
     "day.recoveryTag": "Herstel",
-    "day.recoveryHint": "Lage inspanning — telt niet als geplande training",
+    "day.extraRest": "Rustdag — deze sessie was niet gepland",
+    "day.extraCommute": "Woon-werk — telt niet als de geplande sessie",
+    "day.extraSport": "{sport} past niet bij de geplande {planned}",
+    "day.extraDistance": "{actual} ligt te ver van de geplande {planned}",
+    "day.extraAlreadyMatched": "De geplande sessie is al gematcht",
+    "day.sport.run": "loop",
+    "day.sport.walk": "wandeling",
+    "day.sport.swim": "zwemmen",
+    "day.sport.bike": "fiets",
+    "day.sport.ebike": "e-bike",
+    "day.sport.ski": "ski",
     "day.matchHigh": "Sterke match (sport en afstand)",
     "day.matchMedium": "Waarschijnlijke match",
     "day.matchLow": "Zelfde sport — zwakke afstand/tijd-fit",
@@ -1517,6 +1537,80 @@
     return dayNames()[((Number(i) % 7) + 7) % 7];
   }
 
+  function translatePlanLabel(label, lang = currentLang) {
+    const text = String(label ?? "");
+    if (!text || lang !== "nl") return text;
+    // Event and race names stay as stored. Training labels are translated for display only.
+    if (!/^(Rest|Off|Busy|Easy|Long|Shakeout|Quality|Run|Walk|Bike|Optional bike|E-bike|Swim|Key ride|Brick|Trip)\b/i.test(text)) {
+      return text;
+    }
+    const replacements = [
+      [/^Rest \(protect event\)$/i, "Rust (evenement beschermen)"],
+      [/^Rest \/ 20' shakeout$/i, "Rust / 20' loslopen"],
+      [/^Rest or 20' shakeout$/i, "Rust of 20' loslopen"],
+      [/^Rest \/ easy walk$/i, "Rust / rustige wandeling"],
+      [/^Rest$/i, "Rust"],
+      [/^Off \/ backup long$/i, "Vrij / reserveduurloop"],
+      [/^Off$/i, "Vrij"],
+      [/^Busy$/i, "Bezet"],
+      [/^Easy spin \+ short opens$/i, "Rustig uitdraaien + korte versnellingen"],
+      [/^Key ride$/i, "Kernrit"],
+      [/^Swim technique \+ easy endurance$/i, "Zwemtechniek + rustige duur"],
+      [/^Swim: short technique \+ feel$/i, "Zwemmen: korte techniek + gevoel"],
+      [/^Trip: walking only$/i, "Reis: alleen wandelen"],
+      [/^Long walk\b/i, "Lange wandeling"],
+      [/^Long swim\b/i, "Lange zwemsessie"],
+      [/^Long ride\b/i, "Lange rit"],
+      [/^Long ski\b/i, "Lange skisessie"],
+      [/^Long\b/i, "Duurloop"],
+      [/^Shakeout\b/i, "Loslopen"],
+      [/^Quality\b/i, "Kwaliteit"],
+      [/^Run\b/i, "Loop"],
+      [/^Easy\b/i, "Rustig"],
+      [/^Walk–jog\b/i, "Wandelen–joggen"],
+      [/^Walk \+ swim\b/i, "Wandelen + zwemmen"],
+      [/^Walk ± short technique swim$/i, "Wandelen ± korte techniekzwem"],
+      [/^Walk ± short swim$/i, "Wandelen ± korte zwem"],
+      [/^Walk\b/i, "Wandelen"],
+      [/^Optional bike\b/i, "Optionele fiets"],
+      [/^Bike\b/i, "Fiets"],
+      [/^E-bike commute\b/i, "E-bike woon-werk"],
+      [/^Swim\b/i, "Zwemmen"],
+      [/^Brick\b/i, "Brick"],
+      [/\(moved from Sat\)/i, "(verplaatst van za)"],
+      [/\(optional\)/i, "(optioneel)"],
+      [/\(if time\)/i, "(als er tijd is)"],
+      [/\(light\)/i, "(licht)"],
+      [/\(or rest\)/i, "(of rust)"],
+      [/\((\d+) rounds\)/i, "($1 rondes)"],
+      [/\+ race fuel\b/i, "+ wedstrijdvoeding"],
+      [/\+ fuel\b/i, "+ voeding"],
+      [/\+ strength\b/i, "+ kracht"],
+      [/\+ strides\b/i, "+ versnellingen"],
+      [/\bstrides\b/i, "versnellingen"],
+      [/\btechnique\b/gi, "techniek"],
+      [/\bendurance\b/gi, "duur"],
+      [/\bfeel\b/gi, "gevoel"],
+      [/\bspin\b/gi, "uitdraaien"],
+      [/\bopens\b/gi, "versnellingen"],
+      [/\(office\)/i, "(kantoor)"],
+      [/\/ short MP\b/i, "/ kort wedstrijdtempo"],
+      [/\bshort MP\b/i, "kort wedstrijdtempo"],
+      [/\blast (\d+(?:\.\d+)?) @ MP\b/i, "laatste $1 @ wedstrijdtempo"],
+      [/@ MP\b/g, "@ wedstrijdtempo"],
+      [/@ interval\b/gi, "@ interval"],
+      [/\bcruise\b/gi, "cruise"],
+      [/\bsteady\b/gi, "steady"],
+      [/\beasy\b/gi, "rustig"],
+      [/\boptional\b/gi, "optioneel"],
+      [/\brecovery\b/gi, "herstel"],
+      [/\bor\b/gi, "of"],
+    ];
+    let out = text;
+    for (const [pattern, replacement] of replacements) out = out.replace(pattern, replacement);
+    return out;
+  }
+
   function kindLabel(kind) {
     const key = `kind.${kind}`;
     const value = t(key);
@@ -1539,6 +1633,7 @@
     dayNames,
     dayName,
     kindLabel,
+    translatePlanLabel,
     get language() { return currentLang; },
   };
   window.t = t;
@@ -1549,4 +1644,5 @@
   window.dayNames = dayNames;
   window.dayName = dayName;
   window.kindLabel = kindLabel;
+  window.translatePlanLabel = translatePlanLabel;
 })();

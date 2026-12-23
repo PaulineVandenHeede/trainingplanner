@@ -71,7 +71,7 @@ struct PlanView: View {
                 if training.busy(on: date) != nil {
                     Text("Busy").font(.headline).foregroundStyle(Theme.text)
                 } else {
-                    Text(day.label.isEmpty ? day.kind.capitalized : SessionEstimate.displayLabel(for: day, paces: training.plan?.paces ?? []))
+                    Text(day.label.isEmpty ? day.kind.capitalized : SessionEstimate.displayLabel(for: day, paces: training.plan?.paces ?? [], language: training.language))
                         .foregroundStyle(Theme.text)
                 }
                 if let km = SessionEstimate.effectiveKm(for: day, paces: training.plan?.paces ?? []) ?? day.km {
@@ -120,7 +120,7 @@ struct PlanDayView: View {
     var body: some View {
         Form {
             Section(date) {
-                Text(day.label.isEmpty ? day.kind.capitalized : SessionEstimate.displayLabel(for: day, paces: training.plan?.paces ?? [])).font(.headline)
+                Text(day.label.isEmpty ? day.kind.capitalized : SessionEstimate.displayLabel(for: day, paces: training.plan?.paces ?? [], language: training.language)).font(.headline)
                 let match = training.dayMatch(on: date)
                 if match.done {
                     Text("Matched")
@@ -141,9 +141,23 @@ struct PlanDayView: View {
                         .foregroundStyle(.secondary)
                 }
                 ForEach(match.unmatched) { activity in
-                    Text("\(PlanMatcher.isQuietExtra(activity) ? "Recovery" : "Extra") · \(activity.title ?? activity.activityType ?? "Activity")")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("\(PlanMatcher.isQuietExtra(activity) ? "Recovery" : "Extra") · \(activity.title ?? activity.activityType ?? "Activity")")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        let reason = PlanMatcher.unmatchedReason(
+                            for: activity,
+                            date: date,
+                            plan: training.plan,
+                            activities: training.activities,
+                            busyDates: training.busyDates
+                        )
+                        if !reason.isEmpty {
+                            Text(reason)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
                 }
                 if let busy = training.busy(on: date) {
                     Text(busy.reason?.isEmpty == false ? busy.reason! : "Busy")

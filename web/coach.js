@@ -718,17 +718,19 @@ window.weekPlannedRunKm = weekPlannedRunKm;
 function planLabelWithEstimate(kind, label, km) {
   const text = typeof fmtPlanLabel === "function" ? fmtPlanLabel(label) : String(label || "");
   const est = sessionEstimatedKm(kind, label, km);
-  if (!(est > 0)) return text;
-  const planned = Number(km) || 0;
-  if (planned > 0 && est <= planned + 0.35) return text;
-  const estTxt = typeof fmtDist === "function" ? fmtDist(est, 1) : String(est);
-  if (/^Run\s*~?\s*[\d.]+/i.test(text)) {
-    return text.replace(/^Run\s*~?\s*[\d.]+/i, `Run ~${estTxt}`);
+  let out = text;
+  if (est > 0) {
+    const planned = Number(km) || 0;
+    if (!(planned > 0 && est <= planned + 0.35)) {
+      const estTxt = typeof fmtDist === "function" ? fmtDist(est, 1) : String(est);
+      if (/^Run\s*~?\s*[\d.]+/i.test(text)) {
+        out = text.replace(/^Run\s*~?\s*[\d.]+/i, `Run ~${estTxt}`);
+      } else if (/^Quality\s+[\d.]+/i.test(text)) {
+        out = text.replace(/^Quality\s+[\d.]+/i, `Quality ~${estTxt}`);
+      }
+    }
   }
-  if (/^Quality\s+[\d.]+/i.test(text)) {
-    return text.replace(/^Quality\s+[\d.]+/i, `Quality ~${estTxt}`);
-  }
-  return text;
+  return typeof displayPlanLabel === "function" ? displayPlanLabel(out) : out;
 }
 window.planLabelWithEstimate = planLabelWithEstimate;
 

@@ -59,6 +59,49 @@ enum PlanMatcher {
         isCommute(activity) || isLowEffort(activity)
     }
 
+    static func unmatchedReason(for activity: ActivityRow, date: String, plan: PlanRow?, activities: [ActivityRow], busyDates: Set<String>) -> String {
+        if isQuietExtra(activity) { return "" }
+        guard let plan, let located = PlanCalendar.day(on: date, plan: plan) else {
+            return "Rest day — this session was not planned"
+        }
+        let day = located.day
+        if sportCats(day.kind).isEmpty {
+            return "Rest day — this session was not planned"
+        }
+        let match = dayMatch(date: date, plan: plan, activities: activities, busyDates: busyDates)
+        if match.done {
+            return "The planned session is already matched"
+        }
+        if isCommute(activity) && day.kind != "walk" && day.kind != "ebike" {
+            return "Commute — not counted as the planned session"
+        }
+        let wanted = sportCats(day.kind)
+        let cat = category(of: activity)
+        if !sportFits(cat, wanted: wanted, planKind: day.kind) {
+            return "\(sportName(cat)) does not match the planned \(sportName(day.kind))"
+        }
+        if let planned = plannedDistance(day), planned.value > 0, let distance = activity.distance, distance > 0 {
+            let relErr = abs(1 - (distance / planned.value))
+            if relErr > 0.6 {
+                let actual = planned.swim ? "\(Int(distance.rounded())) m" : String(format: "%.1f km", distance)
+                let target = planned.swim ? "\(Int(planned.value.rounded())) m" : String(format: "%.1f km", planned.value)
+                return "\(actual) is too far from the planned \(target)"
+            }
+        }
+        return "Logged, but not the best match for the planned session"
+    }
+
+    private static func sportName(_ kind: String) -> String {
+        switch kind {
+        case "run", "quality", "long", "event", "race": return "run"
+        case "walk", "walkrun": return "walk"
+        case "swim", "walkswim": return "swim"
+        case "bike", "ebike", "brick": return "ride"
+        case "ski": return "ski"
+        default: return kind
+        }
+    }
+
     private struct Assigned {
         var done: Bool
         var matched: [ActivityRow]

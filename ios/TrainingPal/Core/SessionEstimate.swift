@@ -1,27 +1,105 @@
 import Foundation
 
+enum PlanLabel {
+    static func translated(_ label: String, language: String?) -> String {
+        let text = label
+        guard language == "nl", !text.isEmpty else { return text }
+        let training = try? NSRegularExpression(
+            pattern: #"^(Rest|Off|Busy|Easy|Long|Shakeout|Quality|Run|Walk|Bike|Optional bike|E-bike|Swim|Key ride|Brick|Trip)\b"#,
+            options: .caseInsensitive
+        )
+        let range = NSRange(text.startIndex..., in: text)
+        guard training?.firstMatch(in: text, range: range) != nil else { return text }
+        let replacements: [(String, String)] = [
+            (#"^Rest \(protect event\)$"#, "Rust (evenement beschermen)"),
+            (#"^Rest / 20' shakeout$"#, "Rust / 20' loslopen"),
+            (#"^Rest or 20' shakeout$"#, "Rust of 20' loslopen"),
+            (#"^Rest / easy walk$"#, "Rust / rustige wandeling"),
+            (#"^Rest$"#, "Rust"),
+            (#"^Off / backup long$"#, "Vrij / reserveduurloop"),
+            (#"^Off$"#, "Vrij"),
+            (#"^Busy$"#, "Bezet"),
+            (#"^Easy spin \+ short opens$"#, "Rustig uitdraaien + korte versnellingen"),
+            (#"^Key ride$"#, "Kernrit"),
+            (#"^Swim technique \+ easy endurance$"#, "Zwemtechniek + rustige duur"),
+            (#"^Swim: short technique \+ feel$"#, "Zwemmen: korte techniek + gevoel"),
+            (#"^Trip: walking only$"#, "Reis: alleen wandelen"),
+            (#"^Long walk\b"#, "Lange wandeling"),
+            (#"^Long swim\b"#, "Lange zwemsessie"),
+            (#"^Long ride\b"#, "Lange rit"),
+            (#"^Long ski\b"#, "Lange skisessie"),
+            (#"^Long\b"#, "Duurloop"),
+            (#"^Shakeout\b"#, "Loslopen"),
+            (#"^Quality\b"#, "Kwaliteit"),
+            (#"^Run\b"#, "Loop"),
+            (#"^Easy\b"#, "Rustig"),
+            (#"^Walk–jog\b"#, "Wandelen–joggen"),
+            (#"^Walk \+ swim\b"#, "Wandelen + zwemmen"),
+            (#"^Walk ± short technique swim$"#, "Wandelen ± korte techniekzwem"),
+            (#"^Walk ± short swim$"#, "Wandelen ± korte zwem"),
+            (#"^Walk\b"#, "Wandelen"),
+            (#"^Optional bike\b"#, "Optionele fiets"),
+            (#"^Bike\b"#, "Fiets"),
+            (#"^E-bike commute\b"#, "E-bike woon-werk"),
+            (#"^Swim\b"#, "Zwemmen"),
+            (#"\(moved from Sat\)"#, "(verplaatst van za)"),
+            (#"\(optional\)"#, "(optioneel)"),
+            (#"\(if time\)"#, "(als er tijd is)"),
+            (#"\(light\)"#, "(licht)"),
+            (#"\(or rest\)"#, "(of rust)"),
+            (#"\((\d+) rounds\)"#, "($1 rondes)"),
+            (#"\+ race fuel\b"#, "+ wedstrijdvoeding"),
+            (#"\+ fuel\b"#, "+ voeding"),
+            (#"\+ strength\b"#, "+ kracht"),
+            (#"\+ strides\b"#, "+ versnellingen"),
+            (#"\bstrides\b"#, "versnellingen"),
+            (#"\btechnique\b"#, "techniek"),
+            (#"\bendurance\b"#, "duur"),
+            (#"\bfeel\b"#, "gevoel"),
+            (#"\bspin\b"#, "uitdraaien"),
+            (#"\bopens\b"#, "versnellingen"),
+            (#"\(office\)"#, "(kantoor)"),
+            (#"/ short MP\b"#, "/ kort wedstrijdtempo"),
+            (#"\bshort MP\b"#, "kort wedstrijdtempo"),
+            (#"\blast (\d+(?:\.\d+)?) @ MP\b"#, "laatste $1 @ wedstrijdtempo"),
+            (#"@ MP\b"#, "@ wedstrijdtempo"),
+            (#"\beasy\b"#, "rustig"),
+            (#"\boptional\b"#, "optioneel"),
+            (#"\brecovery\b"#, "herstel"),
+            (#"\bor\b"#, "of"),
+        ]
+        var out = text
+        for (pattern, replacement) in replacements {
+            guard let regex = try? NSRegularExpression(pattern: pattern, options: .caseInsensitive) else { continue }
+            let full = NSRange(out.startIndex..., in: out)
+            out = regex.stringByReplacingMatches(in: out, range: full, withTemplate: replacement)
+        }
+        return out
+    }
+}
+
 enum SessionEstimate {
-    static func displayLabel(for day: PlanDay, paces: [[String]] = []) -> String {
-        let text = day.label
-        guard let est = estimatedKm(kind: day.kind, label: day.label, km: day.km, paces: paces), est > 0 else {
-            return text
-        }
-        let planned = day.km ?? 0
-        if planned > 0 && est <= planned + 0.35 { return text }
-        let estTxt = String(format: est == floor(est) ? "%.0f" : "%.1f", est)
-        if let regex = try? NSRegularExpression(pattern: #"^Run\s*~?\s*[\d.]+"#, options: .caseInsensitive) {
-            let range = NSRange(text.startIndex..., in: text)
-            if regex.firstMatch(in: text, range: range) != nil {
-                return regex.stringByReplacingMatches(in: text, range: range, withTemplate: "Run ~\(estTxt)")
+    static func displayLabel(for day: PlanDay, paces: [[String]] = [], language: String? = nil) -> String {
+        var text = day.label
+        if let est = estimatedKm(kind: day.kind, label: day.label, km: day.km, paces: paces), est > 0 {
+            let planned = day.km ?? 0
+            if !(planned > 0 && est <= planned + 0.35) {
+                let estTxt = String(format: est == floor(est) ? "%.0f" : "%.1f", est)
+                if let regex = try? NSRegularExpression(pattern: #"^Run\s*~?\s*[\d.]+"#, options: .caseInsensitive) {
+                    let range = NSRange(text.startIndex..., in: text)
+                    if regex.firstMatch(in: text, range: range) != nil {
+                        text = regex.stringByReplacingMatches(in: text, range: range, withTemplate: "Run ~\(estTxt)")
+                    }
+                }
+                if let regex = try? NSRegularExpression(pattern: #"^Quality\s+[\d.]+"#, options: .caseInsensitive) {
+                    let range = NSRange(text.startIndex..., in: text)
+                    if regex.firstMatch(in: text, range: range) != nil {
+                        text = regex.stringByReplacingMatches(in: text, range: range, withTemplate: "Quality ~\(estTxt)")
+                    }
+                }
             }
         }
-        if let regex = try? NSRegularExpression(pattern: #"^Quality\s+[\d.]+"#, options: .caseInsensitive) {
-            let range = NSRange(text.startIndex..., in: text)
-            if regex.firstMatch(in: text, range: range) != nil {
-                return regex.stringByReplacingMatches(in: text, range: range, withTemplate: "Quality ~\(estTxt)")
-            }
-        }
-        return text
+        return PlanLabel.translated(text, language: language)
     }
 
     static func effectiveKm(for day: PlanDay, paces: [[String]] = []) -> Double? {

@@ -5,18 +5,41 @@ function isQuietExtraActivity(a) {
   return a?.cat === "walk" || a?.cat === "ebike";
 }
 
-function unmatchedActivityTagHtml(a) {
+function planForMatchLine(opts = {}) {
+  if (opts.plan) return opts.plan;
+  if (opts.planDate && typeof planFor === "function") return planFor(opts.planDate);
+  return null;
+}
+
+function unmatchedReasonText(a, plan, dayMatch) {
+  if (isQuietExtraActivity(a)) return "";
+  return typeof unmatchedActivityReason === "function" ? unmatchedActivityReason(a, plan, dayMatch) : "";
+}
+
+function unmatchedActivityTagHtml(a, plan, dayMatch) {
   if (isQuietExtraActivity(a)) {
-    return `<span class="match-tag recovery" title="${esc(tt("day.recoveryHint"))}">${esc(tt("day.recoveryTag"))}</span>`;
+    return `<span class="match-tag recovery">${esc(tt("day.recoveryTag"))}</span>`;
   }
-  return `<span class="match-tag unmatched" title="${esc(tt("day.unmatchedHint"))}">${esc(tt("day.unmatched"))}</span>`;
+  const reason = unmatchedReasonText(a, plan, dayMatch);
+  return `<span class="match-tag unmatched" title="${esc(reason || tt("day.unmatchedHint"))}">${esc(tt("day.unmatched"))}</span>`;
+}
+
+function unmatchedReasonHtml(a, plan, dayMatch) {
+  const reason = unmatchedReasonText(a, plan, dayMatch);
+  return reason ? ` <span class="muted small-text match-reason">${esc(reason)}</span>` : "";
 }
 
 function dayActivityMatchLine(a, dayMatch, planKind, opts = {}) {
   const claim = typeof activityPlanClaim === "function" ? activityPlanClaim(a) : null;
   const info = dayMatch?.byDatetime?.[a.datetime] || (claim?.planDate && opts.planDate && claim.planDate === opts.planDate ? claim.match : null);
+  const plan = planForMatchLine(opts);
   if (!dayMatch?.trainable && !info && !claim) {
-    return `<div class="actual k-${a.cat}">${activityLine(a)}</div>`;
+    if (!plan) return `<div class="actual k-${a.cat}">${activityLine(a)}</div>`;
+    return `
+      <div class="actual k-${a.cat} ${isQuietExtraActivity(a) ? "is-recovery" : "is-unmatched"}">
+        ${unmatchedActivityTagHtml(a, plan, dayMatch)}
+        ${activityLine(a)}${unmatchedReasonHtml(a, plan, dayMatch)}
+      </div>`;
   }
   if (info) {
     const conf = info.confidence || "low";
@@ -44,8 +67,8 @@ function dayActivityMatchLine(a, dayMatch, planKind, opts = {}) {
   // Low-effort / commute → Recovery. Intentional unmatched work → Extra.
   return `
     <div class="actual k-${a.cat} ${isQuietExtraActivity(a) ? "is-recovery" : "is-unmatched"}">
-      ${unmatchedActivityTagHtml(a)}
-      ${activityLine(a)}
+      ${unmatchedActivityTagHtml(a, plan, dayMatch)}
+      ${activityLine(a)}${unmatchedReasonHtml(a, plan, dayMatch)}
     </div>`;
 }
 
@@ -73,9 +96,10 @@ function dayRow(week, i, acts, now) {
   const km = typeof window.dayKm === "function" ? window.dayKm(day) : (Number(day?.km ?? day?.[2]) || null);
   const hours = typeof window.dayHours === "function" ? window.dayHours(day) : (Number(day?.hours) || null);
   const legs = typeof window.dayLegs === "function" ? window.dayLegs(day) : (day?.legs || null);
+  const matchLabel = typeof fmtPlanLabel === "function" ? fmtPlanLabel(rawLabel) : String(rawLabel || "");
   const label = typeof planLabelWithEstimate === "function"
     ? planLabelWithEstimate(kind, rawLabel, km)
-    : fmtPlanLabel(rawLabel);
+    : (typeof displayPlanLabel === "function" ? displayPlanLabel(rawLabel) : matchLabel);
   const date = addDays(weekStart(week.wk), i);
   const ds = ymd(date);
   const dayActs = acts.filter((a) => a.date === ds);
@@ -85,7 +109,7 @@ function dayRow(week, i, acts, now) {
     week,
     i,
     kind,
-    label,
+    label: matchLabel,
     km: km > 0 ? km : null,
     hours: hours > 0 ? hours : null,
     legs: legs?.length ? legs : null,
@@ -130,7 +154,7 @@ function dayRow(week, i, acts, now) {
         ${busy ? `<div class="busy-line"><span class="chip k-busy">${tt("common.busy")}</span>${busy.reason ? esc(busy.reason) : tt("day.noTraining")}</div>` : ""}
         ${sessionLine}
         ${eventLines(week, i, ds)}
-        ${shownActs.map((a) => dayActivityMatchLine(a, dayMatch, kind, { planDate: ds, showActDay: true })).join("")}
+        ${shownActs.map((a) => dayActivityMatchLine(a, dayMatch, kind, { plan, planDate: ds, showActDay: true })).join("")}
         ${spacingNote ? `<p class="muted small-text match-spacing">${esc(spacingNote)}</p>` : ""}
       </div>
       <span class="day-open" aria-hidden="true">›</span>
@@ -163,7 +187,7 @@ function plannedSessionBar(plan, dayMatch, ds, { open = false, includeBusy = tru
   const evs = typeof eventsOn === "function" ? eventsOn(ds) : [];
   const displayLabel = typeof planLabelWithEstimate === "function"
     ? planLabelWithEstimate(plan.kind, plan.label, plan.km)
-    : plan.label;
+    : (typeof displayPlanLabel === "function" ? displayPlanLabel(plan.label) : plan.label);
   const guides = evs.length ? [] : guidesFor(plan.kind, plan.label, plan.km);
   const quietExtra = isQuietExtraActivity;
   let matchChip = "";
@@ -173,7 +197,11 @@ function plannedSessionBar(plan, dayMatch, ds, { open = false, includeBusy = tru
     const title = [matchConfidenceLabel(conf), ...extras].filter(Boolean).join(" · ");
     matchChip = `<span class="match-tag matched conf-${conf}" title="${esc(title)}">${esc(tt("day.matched"))}</span>`;
   } else if (dayMatch?.trainable) {
-    matchChip = `<span class="match-tag unmatched" title="${esc(tt("day.unmatchedHint"))}">${esc(tt("day.unmatched"))}</span>`;
+    const extra = (dayMatch.unmatched || []).find((a) => !quietExtra(a));
+    const reason = extra && typeof unmatchedActivityReason === "function"
+      ? unmatchedActivityReason(extra, plan, dayMatch)
+      : tt("day.unmatchedHint");
+    matchChip = `<span class="match-tag unmatched" title="${esc(reason)}">${esc(tt("day.unmatched"))}</span>`;
   }
   const checklist = includeChecklist
     && (plan?.week?.focus === "Race week" || /bag check|t2|race week/i.test(plan?.label || ""))
@@ -221,7 +249,7 @@ function renderDayDetail(ds) {
   const planTitle = plan
     ? (typeof planLabelWithEstimate === "function"
       ? planLabelWithEstimate(plan.kind, plan.label, plan.km)
-      : plan.label)
+      : (typeof displayPlanLabel === "function" ? displayPlanLabel(plan.label) : plan.label))
     : "";
   const title = fromActivities
     ? (primary?.title || (primary ? activityLine(primary) : tt("day.loggedDay")))
@@ -245,8 +273,8 @@ function renderDayDetail(ds) {
       matchChip = `<span class="match-tag matched conf-${conf}" title="${esc([matchConfidenceLabel(conf), ...extras].filter(Boolean).join(" · "))}">${esc(tt("day.matched"))}</span>`;
     } else if (claim && claim.planDate !== ds) {
       matchChip = `<span class="match-tag matched" title="${esc(tt("day.matched"))}">${esc(tt("day.matched"))}</span>`;
-    } else if (dayMatch.trainable) {
-      matchChip = unmatchedActivityTagHtml(a);
+    } else if (dayMatch.trainable || plan) {
+      matchChip = unmatchedActivityTagHtml(a, plan, dayMatch);
     }
     return `
       <div class="activity-head">
@@ -264,11 +292,14 @@ function renderDayDetail(ds) {
     const claim = typeof activityPlanClaim === "function" ? activityPlanClaim(a, ACTS) : null;
     const matchInfo = dayMatch.byDatetime[a.datetime] || null;
     const feedbackPlan = matchInfo ? plan : (claim?.plan || null);
-    const unmatched = !matchInfo && !claim && dayMatch.trainable;
+    const unmatched = !matchInfo && !claim && (dayMatch.trainable || !!plan);
     const quiet = unmatched && isQuietExtraActivity(a);
     return `
       <section class="activity k-${a.cat} ${matchInfo || (claim && claim.planDate === ds) ? `is-matched conf-${(matchInfo || claim.match)?.confidence || "low"}` : quiet ? "is-recovery" : unmatched ? "is-unmatched" : ""}">
         ${activityMeta(a, a.title || activityLine(a), matchInfo, claim)}
+        ${(!matchInfo && !claim && (dayMatch.trainable || plan) && unmatchedReasonText(a, plan, dayMatch))
+          ? `<p class="muted small-text match-reason">${esc(unmatchedReasonText(a, plan, dayMatch))}</p>`
+          : ""}
         ${typeof activityHighlightStats === "function" ? activityHighlightStats(a) : ""}
         ${typeof activityPaceGraph === "function" ? activityPaceGraph(a) : ""}
         ${statGrid(a, { omit: ["Distance", "Time", "Moving Time", "Avg Pace", "Avg HR", "Total Ascent", "TE Label"] })}
@@ -313,8 +344,13 @@ function renderDayDetail(ds) {
   const matchSummary = !fromActivities && dayMatch.trainable && dayMatch.done
     ? `<p class="match-summary conf-${dayMatch.match?.confidence || "low"}"><span class="match-tag matched">${esc(tt("day.matched"))}</span> ${esc([matchConfidenceLabel(dayMatch.match?.confidence), ...flexBits].filter(Boolean).join(" · "))}${dayMatch.unmatched.some((a) => !quietExtra(a)) ? ` · ${esc(tt("day.extraLogged"))}` : ""}</p>`
     : !fromActivities && dayMatch.trainable && allDayActs.some((a) => !quietExtra(a)) && !dayMatch.done
-      ? `<p class="match-summary is-unmatched"><span class="match-tag unmatched">${esc(tt("day.unmatched"))}</span> ${esc(tt("day.noPlanMatch"))}</p>`
-      : "";
+      ? `<p class="match-summary is-unmatched"><span class="match-tag unmatched">${esc(tt("day.unmatched"))}</span> ${esc((() => {
+          const extra = allDayActs.find((a) => !quietExtra(a));
+          return (extra && typeof unmatchedActivityReason === "function" && unmatchedActivityReason(extra, plan, dayMatch)) || tt("day.noPlanMatch");
+        })())}</p>`
+      : !fromActivities && plan && !dayMatch.trainable && allDayActs.some((a) => !quietExtra(a))
+        ? `<p class="match-summary is-unmatched">${esc(tt("day.extraRest"))}</p>`
+        : "";
 
   const planChrome = fromActivities
     ? plannedSessionBar(plan, dayMatch, ds, { open: !allDayActs.length && !matchedOffDay.length })
@@ -558,11 +594,11 @@ function todayTargetText(plan, targets) {
   const rows = targets || todayGuideTargets(plan);
   const paceLike = rows.find(([k]) => /pace|mp|cruise|steady|reps|cadence|goal|solid|power|bike|run|t2/i.test(k));
   const dist = plan.km > 0 ? fmtDistWithUnit(plan.km, plan.km % 1 ? 1 : 0) : "";
-  if (plan.kind === "brick") return paceLike?.[1] || plan.label || tt("home.todayTargetBrick");
+  if (plan.kind === "brick") return paceLike?.[1] || (typeof displayPlanLabel === "function" ? displayPlanLabel(plan.label) : plan.label) || tt("home.todayTargetBrick");
   if (dist && paceLike) return `${dist} · ${paceLike[1]}`;
   if (paceLike) return paceLike[1];
   if (dist) return dist;
-  return plan.label || "";
+  return (typeof displayPlanLabel === "function" ? displayPlanLabel(plan.label) : plan.label) || "";
 }
 
 function todayPreferredShoeKind(targets) {
@@ -851,7 +887,7 @@ function todaySessionCard(acts, now) {
   const planTitle = plan
     ? (typeof planLabelWithEstimate === "function"
       ? planLabelWithEstimate(plan.kind, plan.label, plan.km)
-      : plan.label)
+      : (typeof displayPlanLabel === "function" ? displayPlanLabel(plan.label) : plan.label))
     : "";
   const title = busy
     ? tt("common.busy")
@@ -867,7 +903,7 @@ function todaySessionCard(acts, now) {
         : `<span class="chip k-rest">${KIND_LABEL("rest")}</span>`;
 
   const logged = shownActs.length
-    ? shownActs.slice(0, 2).map((a) => dayActivityMatchLine(a, dayMatch || { trainable: false }, plan?.kind, { planDate: ds, showActDay: true })).join("")
+    ? shownActs.slice(0, 2).map((a) => dayActivityMatchLine(a, dayMatch || { trainable: false }, plan?.kind, { plan, planDate: ds, showActDay: true })).join("")
     : "";
 
   const metaHtml = meta
@@ -992,10 +1028,14 @@ function downloadTodayIcs(ds) {
   const title = busy
     ? tt("common.busy")
     : plan
-      ? plan.label
+      ? (typeof planLabelWithEstimate === "function"
+        ? planLabelWithEstimate(plan.kind, plan.label, plan.km)
+        : (typeof displayPlanLabel === "function" ? displayPlanLabel(plan.label) : plan.label))
       : tt("home.todayFree");
   const lines = [
-    plan ? `${KIND_LABEL(plan.kind)} · ${plan.label}` : title,
+    plan ? `${KIND_LABEL(plan.kind)} · ${typeof planLabelWithEstimate === "function"
+      ? planLabelWithEstimate(plan.kind, plan.label, plan.km)
+      : (typeof displayPlanLabel === "function" ? displayPlanLabel(plan.label) : plan.label)}` : title,
     meta?.effort ? `${tt("plan.effort")}: ${meta.effort}` : "",
     meta?.target ? `${tt("home.todayTarget")}: ${meta.target}` : "",
     meta?.gear ? `${tt("home.todayGear")}: ${meta.gear}` : "",
