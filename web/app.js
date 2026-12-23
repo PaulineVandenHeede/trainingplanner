@@ -4478,16 +4478,51 @@ function catalogFilterButtonsHtml() {
     ${active ? `<button type="button" class="button ghost small" data-action="catalog-filters-clear">${esc(tt("events.filtersClear"))}</button>` : ""}`;
 }
 
-function catalogFiltersPanelHtml(sport, q) {
+function catalogSearchBarHtml(q) {
+  return `
+    <label class="catalog-search catalog-search-bar">
+      <span class="catalog-range-title">${esc(tt("events.calendarSearch"))}</span>
+      <input type="search" name="catalog_q" value="${esc(q)}" placeholder="${esc(tt("events.calendarSearchPh"))}" autocomplete="off" />
+    </label>`;
+}
+
+function catalogFiltersPanelHtml(sport) {
   const open = !!catalogFiltersOpen;
   return `
     <div class="catalog-filters-panel" id="catalog-filters-panel" ${open ? "" : "hidden"}>
-      <label class="catalog-search">
-        <span class="catalog-range-title">${esc(tt("events.calendarSearch"))}</span>
-        <input type="search" name="catalog_q" value="${esc(q)}" placeholder="${esc(tt("events.calendarSearchPh"))}" autocomplete="off" />
-      </label>
       ${catalogRangeSliderHtml(sport)}
     </div>`;
+}
+
+function catalogSearchResultsHtml(groups) {
+  if (!groups.length) {
+    return `<p class="muted" style="margin:10px 0 0">${esc(tt("events.calendarSearchEmpty"))}</p>`;
+  }
+  const months = [];
+  const byMonth = new Map();
+  for (const g of groups) {
+    const key = String(g.date || "").slice(0, 7);
+    if (!key) continue;
+    if (!byMonth.has(key)) {
+      byMonth.set(key, []);
+      months.push(key);
+    }
+    byMonth.get(key).push(g);
+  }
+  return months.map((monthKey) => {
+    const monthGroups = byMonth.get(monthKey);
+    const label = fmt(parseDate(`${monthKey}-01`), { month: "long", year: "numeric" });
+    return `
+      <section class="catalog-search-month">
+        <div class="act-month-head catalog-list-head">
+          <h2>${esc(label)}</h2>
+          <span class="muted">${monthGroups.length}</span>
+        </div>
+        <ul class="events catalog-list">
+          ${monthGroups.map(catalogListItem).join("")}
+        </ul>
+      </section>`;
+  }).join("");
 }
 
 function applyCatalogRangeFromInput(input) {
@@ -4832,31 +4867,43 @@ function eventsCalendarCard() {
   const listTitle = selected
     ? tt("events.listDay", { date: fmt(parseDate(selected), { weekday: "short", day: "numeric", month: "short" }) })
     : tt("events.listMonth", { month: fmt(parseDate(`${activeMonth}-01`), { month: "long", year: "numeric" }) });
+  const searching = !!String(q).trim();
   return `
-    <section class="card catalog-card" id="event-calendar">
+    <section class="card catalog-card${searching ? " is-searching" : ""}" id="event-calendar">
       <div class="card-head">
         <div>
           <div class="eyebrow">${tt("events.calendarEyebrow")}</div>
           <h2>${tt("events.calendarTitle")}</h2>
         </div>
       </div>
-      ${catalogMonthGridHtml(activeMonth, marks)}
-      ${catalogFiltersPanelHtml(sport, q)}
-      <div class="catalog-month-list">
-        <div class="act-month-head catalog-list-head">
-          <h2>${esc(listTitle)}</h2>
-          <div class="catalog-list-meta">
-            <span class="muted">${listGroups.length}</span>
-            ${selected ? `<button type="button" class="button ghost small" data-action="catalog-day-clear">${esc(tt("events.showMonth"))}</button>` : ""}
+      ${catalogSearchBarHtml(q)}
+      ${searching ? `
+        ${catalogSportLegendHtml(sport)}
+        ${catalogFiltersPanelHtml(sport)}
+        <div class="catalog-search-results" aria-live="polite">
+          <div class="act-month-head catalog-list-head">
+            <h2>${esc(tt("events.calendarSearchResults"))}</h2>
+            <span class="muted">${groups.length}</span>
           </div>
-        </div>
-        ${listGroups.length ? `
-          <ul class="events catalog-list">
-            ${listGroups.map(catalogListItem).join("")}
-          </ul>` : `
-          <p class="muted" style="margin:10px 0 0">${selected ? tt("events.calendarDayEmpty") : tt("events.calendarEmpty")}</p>`}
-      </div>
-      <p class="muted small-text catalog-foot">${tt("events.calendarFoot")}</p>
+          ${catalogSearchResultsHtml(groups)}
+        </div>` : `
+        ${catalogMonthGridHtml(activeMonth, marks)}
+        ${catalogFiltersPanelHtml(sport)}
+        <div class="catalog-month-list">
+          <div class="act-month-head catalog-list-head">
+            <h2>${esc(listTitle)}</h2>
+            <div class="catalog-list-meta">
+              <span class="muted">${listGroups.length}</span>
+              ${selected ? `<button type="button" class="button ghost small" data-action="catalog-day-clear">${esc(tt("events.showMonth"))}</button>` : ""}
+            </div>
+          </div>
+          ${listGroups.length ? `
+            <ul class="events catalog-list">
+              ${listGroups.map(catalogListItem).join("")}
+            </ul>` : `
+            <p class="muted" style="margin:10px 0 0">${selected ? tt("events.calendarDayEmpty") : tt("events.calendarEmpty")}</p>`}
+        </div>`}
+      <p class="muted small-text catalog-foot">${tt(searching ? "events.calendarSearchFoot" : "events.calendarFoot")}</p>
     </section>`;
 }
 
@@ -5369,6 +5416,7 @@ function renderPlan(acts, now) {
     </section>
 
     ${renderVolumeCard(acts, now)}
+    ${renderCoachReviewCard()}
 
     <div class="weeks">${weeks}</div>
 
@@ -5702,6 +5750,88 @@ function toastCoachResult(data, fallback) {
   if (alert) toast(alert, true);
 }
 
+/** Keep coach chat in sync after any coach job that may have written a message. */
+async function refreshCoachAfterJob(opts = {}) {
+  const previousNote = currentReviewNote();
+  if (typeof window.runPullToRefresh === "function") await window.runPullToRefresh();
+  else {
+    const plan = typeof window.loadActivePlanRow === "function"
+      ? await window.loadActivePlanRow(CURRENT_USER_ID)
+      : null;
+    if (plan) applyPlanRow(plan);
+    [CHANGES, FEEDBACK, BUSY, COACH_MESSAGES] = await Promise.all([
+      loadChanges(),
+      loadFeedback(),
+      loadBusy(),
+      loadCoachMessages(),
+    ]);
+    if (typeof loadProgressReport === "function") {
+      try { await loadProgressReport(); } catch { /* keep cached */ }
+    }
+    render(true);
+  }
+  maybeStampReviewFeedback(previousNote);
+  if (opts.markUnread !== false) markCoachChatUnreadIfHidden();
+  syncCoachChatUi();
+  refreshOpenDay();
+}
+
+function storePlanReviewNote(data) {
+  const text = String(data?.reply || data?.report || data?.summary || "").trim();
+  if (!text) return;
+  PLAN_REVIEW_NOTE = {
+    text,
+    summary: String(data?.summary || "").trim(),
+    at: new Date().toISOString(),
+    week: data?.week ?? null,
+    kind: data?.kind || "review",
+  };
+  try {
+    localStorage.setItem(
+      `plan-review:${CURRENT_USER_ID || "anon"}`,
+      JSON.stringify(PLAN_REVIEW_NOTE),
+    );
+  } catch { /* ignore */ }
+}
+
+function loadPlanReviewNote() {
+  try {
+    const raw = localStorage.getItem(`plan-review:${CURRENT_USER_ID || "anon"}`);
+    PLAN_REVIEW_NOTE = raw ? JSON.parse(raw) : null;
+  } catch {
+    PLAN_REVIEW_NOTE = null;
+  }
+}
+
+function renderCoachReviewCard() {
+  const progressText = typeof progressReportText === "function"
+    ? String(progressReportText() || "").trim()
+    : String(PROGRESS_REPORT?.text || "").trim();
+  const reviewText = String(PLAN_REVIEW_NOTE?.text || "").trim();
+  const text = progressText || reviewText;
+  if (!text) return "";
+  const fromProgress = !!progressText;
+  const whenRaw = fromProgress ? PROGRESS_REPORT?.at : PLAN_REVIEW_NOTE?.at;
+  const when = whenRaw
+    ? fmt(new Date(whenRaw), { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })
+    : "";
+  const paragraphs = text.split(/\n\n+/).filter(Boolean)
+    .map((p) => `<p class="coach-text">${esc(p)}</p>`).join("");
+  return `
+    <section class="card coach-review-card" id="coach-review">
+      <div class="card-head">
+        <div>
+          <div class="eyebrow">${esc(tt("plan.coachReviewEyebrow"))}</div>
+          <h2>${esc(tt("plan.coachReviewTitle"))}</h2>
+        </div>
+        <a class="button ghost small" href="/progress">${esc(tt("plan.progressReport"))}</a>
+      </div>
+      <div class="progress-copy">${paragraphs}</div>
+      ${when ? `<p class="muted small-text">${esc(tt("progress.coachNote", { when }))}</p>` : ""}
+      <p class="muted small-text">${esc(tt("plan.coachReviewChatHint"))}</p>
+    </section>`;
+}
+
 function dueReviewStages(now) {
   const wk = weekOf(now);
   return reviewStages(window.WEEKS).filter((s) => wk === s.wk || wk === s.wk + 1);
@@ -5721,8 +5851,8 @@ async function queueStageReviews(now) {
       user_id: CURRENT_USER_ID,
       id: newId(),
       type: "note",
-      summary: `Stage review · week ${stage.wk}: ${stage.title}. Re-evaluate paces, volume and A-goal from logged sessions.`,
-      details: { stage: stage.id, week: stage.wk },
+      summary: tt("coach.stageReviewPending", { week: stage.wk, title: stage.title }),
+      details: { stage: stage.id, week: stage.wk, auto: true },
       status: "pending",
     };
     const { error } = await sb.from("changes").insert(row);
@@ -5741,6 +5871,7 @@ let WEEK_FEEDBACK_STAMP = null;
 let COACH_MESSAGES = [];
 let COACH_CHAT_SHEET_OPEN = false;
 let COACH_CHAT_UNREAD = false;
+let PLAN_REVIEW_NOTE = null;
 const COACH_CHAT_COLLAPSE_KEY = "coach-chat-collapsed";
 
 function isCoachChatMobile() {
@@ -6209,27 +6340,20 @@ async function sendCoachRequest(opts = {}) {
     const data = await invokeCoach({ action: "start", stage });
     if (data.status === "applied") {
       COACH_STATUS = "idle";
-      toastCoachResult(data, "Plan updated.");
-      const previousNote = currentReviewNote();
-      if (typeof window.runPullToRefresh === "function") await window.runPullToRefresh();
-      else {
-        const plan = typeof window.loadActivePlanRow === "function"
-          ? await window.loadActivePlanRow(CURRENT_USER_ID)
-          : null;
-        if (plan) applyPlanRow(plan);
-        [CHANGES, FEEDBACK, BUSY] = await Promise.all([loadChanges(), loadFeedback(), loadBusy()]);
-        render(true);
-      }
-      maybeStampReviewFeedback(previousNote);
-      refreshOpenDay();
+      storePlanReviewNote(data);
+      toastCoachResult(data, tt("coach.reviewReady"));
+      await refreshCoachAfterJob();
+      await flushPendingEventCoachNotify();
       return data;
     }
     COACH_STATUS = data.jobId ? "reviewing" : "idle";
+    syncCoachChatUi();
     if (!opts.silent) toast(data.existing ? "Coach is already reviewing." : "Coach request sent.");
-    if (data.jobId) pollCoachJob(data.jobId);
+    if (data.jobId) pollCoachJob(data.jobId, { kind: "review" });
     return data;
   } catch (err) {
     COACH_STATUS = "idle";
+    syncCoachChatUi();
     if (!opts.silent) toast(err.message, true);
     return null;
   }
@@ -6258,26 +6382,12 @@ async function pollCoachJob(jobId, opts = {}) {
     if (data.status === "applied") {
       COACH_STATUS = "idle";
       const isChat = data.kind === "chat" || opts.kind === "chat";
-      toastCoachResult(data, isChat ? tt("coach.chatReplied") : "Plan updated.");
-      const previousNote = currentReviewNote();
-      if (typeof window.runPullToRefresh === "function") await window.runPullToRefresh();
-      else {
-        const plan = typeof window.loadActivePlanRow === "function"
-          ? await window.loadActivePlanRow(CURRENT_USER_ID)
-          : null;
-        if (plan) applyPlanRow(plan);
-        [CHANGES, FEEDBACK, BUSY, COACH_MESSAGES] = await Promise.all([
-          loadChanges(),
-          loadFeedback(),
-          loadBusy(),
-          loadCoachMessages(),
-        ]);
-        render(true);
-      }
-      maybeStampReviewFeedback(previousNote);
-      if (isChat) markCoachChatUnreadIfHidden();
-      syncCoachChatUi();
-      refreshOpenDay();
+      if (!isChat) storePlanReviewNote(data);
+      toastCoachResult(
+        data,
+        isChat ? tt("coach.chatReplied") : tt("coach.reviewReady"),
+      );
+      await refreshCoachAfterJob();
       await flushPendingEventCoachNotify();
       return;
     }
@@ -6419,12 +6529,13 @@ async function requestWeekFeedback() {
     const data = await invokeCoach({ action: "feedback", snapshot });
     if (data.status === "applied") {
       stampWeekFeedback(data.week || week.wk, data.fingerprint || snapshot.fingerprint);
-      if (!data.unchanged) FEEDBACK = await loadFeedback();
       FEEDBACK_STATUS = "idle";
       if (data.unchanged) toast("Feedback already matches this week's sessions.");
-      else toastCoachResult(data, "Week feedback updated.");
-      render(true);
-      refreshOpenDay();
+      else {
+        storePlanReviewNote({ ...data, kind: "feedback" });
+        toastCoachResult(data, tt("coach.reviewReady"));
+      }
+      await refreshCoachAfterJob({ markUnread: !data.unchanged });
       return;
     }
     if (data.jobId) pollFeedbackJob(data.jobId);
@@ -6442,11 +6553,12 @@ async function pollFeedbackJob(jobId) {
     if (data.status === "applied") {
       FEEDBACK_STATUS = "idle";
       if (data.week && data.fingerprint) stampWeekFeedback(data.week, data.fingerprint);
-      if (!data.unchanged) FEEDBACK = await loadFeedback();
       if (data.unchanged) toast("Feedback already matches this week's sessions.");
-      else toastCoachResult(data, "Week feedback updated.");
-      render(true);
-      refreshOpenDay();
+      else {
+        storePlanReviewNote({ ...data, kind: "feedback" });
+        toastCoachResult(data, tt("coach.reviewReady"));
+      }
+      await refreshCoachAfterJob({ markUnread: !data.unchanged });
       return;
     }
     if (data.status === "error") {
@@ -9735,7 +9847,10 @@ window.bootApp = function bootApp() {
     if (gen !== APP_BOOT_GEN || window.CURRENT_USER_ID !== bootUserId) return;
     await maybeHandleStravaCallback();
     if (gen !== APP_BOOT_GEN || window.CURRENT_USER_ID !== bootUserId) return;
-    if (hasPlan()) await Promise.all([loadProgressReport(), loadWeekFeedbackStamp()]);
+    if (hasPlan()) {
+      loadPlanReviewNote();
+      await Promise.all([loadProgressReport(), loadWeekFeedbackStamp()]);
+    }
     if (gen !== APP_BOOT_GEN || window.CURRENT_USER_ID !== bootUserId) return;
     APP_READY = true;
     if (hasPlan() && !(typeof window.isViewingAsUser === "function" && window.isViewingAsUser())) {
@@ -9798,6 +9913,7 @@ window.resetApp = function resetApp() {
   HOME_WEEK = null;
   PROGRESS_STATUS = "idle";
   PROGRESS_REPORT = null;
+  PLAN_REVIEW_NOTE = null;
   COACH_STATUS = "idle";
   FEEDBACK_STATUS = "idle";
   WEEK_FEEDBACK_STAMP = null;

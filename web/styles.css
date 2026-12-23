@@ -895,6 +895,11 @@ button.countdown:focus-visible { outline: 2px solid var(--accent); outline-offse
   font-variant-numeric: tabular-nums;
 }
 .catalog-search { display: grid; gap: 6px; margin: 4px 0 12px; }
+.catalog-search-bar { margin: 0 0 12px; }
+.catalog-search-results { margin-top: 4px; }
+.catalog-search-month { margin-top: 14px; }
+.catalog-search-month:first-of-type { margin-top: 8px; }
+.catalog-card.is-searching .catalog-legend { margin-top: 4px; }
 .catalog-search input {
   width: 100%;
   font: inherit; color: var(--text); background: var(--surface);
