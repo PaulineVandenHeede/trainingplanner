@@ -166,6 +166,29 @@ function syncAuthSubmit(form) {
   submit.disabled = !authSubmitReady(form);
 }
 
+function scrollAuthFieldIntoView(input) {
+  const main = document.querySelector("main");
+  if (!main || !input) return;
+  syncAuthViewport();
+  window.scrollTo(0, 0);
+  const vv = window.visualViewport;
+  const visibleTop = vv ? vv.offsetTop : 0;
+  const visibleBottom = vv ? vv.offsetTop + vv.height : window.innerHeight;
+  const rect = input.getBoundingClientRect();
+  const pad = 20;
+  if (rect.bottom > visibleBottom - pad) {
+    main.scrollTop += rect.bottom - (visibleBottom - pad);
+  } else if (rect.top < visibleTop + 64) {
+    main.scrollTop -= (visibleTop + 64) - rect.top;
+  }
+}
+
+function scheduleAuthFieldScroll(input) {
+  scrollAuthFieldIntoView(input);
+  window.setTimeout(() => scrollAuthFieldIntoView(input), 80);
+  window.setTimeout(() => scrollAuthFieldIntoView(input), 320);
+}
+
 function syncAuthViewport() {
   const vv = window.visualViewport;
   if (!document.body.classList.contains("logged-out") || !vv) {
@@ -760,7 +783,11 @@ document.addEventListener("click", (e) => {
 });
 
 if (window.visualViewport) {
-  window.visualViewport.addEventListener("resize", syncAuthViewport);
+  window.visualViewport.addEventListener("resize", () => {
+    syncAuthViewport();
+    const input = document.activeElement?.closest?.(".auth-form input");
+    if (input) scheduleAuthFieldScroll(input);
+  });
   window.visualViewport.addEventListener("scroll", () => {
     syncAuthViewport();
     if (document.body.classList.contains("logged-out")) window.scrollTo(0, 0);
@@ -769,11 +796,15 @@ if (window.visualViewport) {
 window.addEventListener("resize", syncAuthViewport);
 
 document.addEventListener("focusin", (e) => {
+  if (!document.body.classList.contains("logged-out")) return;
   const form = e.target.closest?.(".auth-form");
   if (form) {
     syncSignupFields(form);
     if (form.dataset.mode === "signup" || form.dataset.mode === "recovery") paintPasswordRules(form);
   }
+  const input = e.target.closest?.(".auth-form input");
+  if (!input) return;
+  requestAnimationFrame(() => scheduleAuthFieldScroll(input));
 });
 
 document.addEventListener("focusout", (e) => {
