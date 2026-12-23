@@ -1,0 +1,940 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Amateur Cycling Calendar 2027 · Belgium v2</title>
+  <style>
+    @page {
+      size: A4;
+      margin: 14mm 12mm 16mm 12mm;
+    }
+
+    :root {
+      --ink: #1a1c1e;
+      --muted: #5c636a;
+      --soft: #f3f1ed;
+      --accent: #c45c26;
+      --accent-soft: #f6ebe3;
+      --chip: #e8e4dc;
+      --green-soft: #e8efe8;
+      --green: #2f5b39;
+      --tbd: #6b5a2e;
+      --tbd-soft: #f3ecda;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      color: var(--ink);
+      font-family: "Avenir Next", "Segoe UI", Helvetica, Arial, sans-serif;
+      font-size: 9.5pt;
+      line-height: 1.35;
+      background: white;
+    }
+
+    .cover {
+      min-height: 100vh;
+      page-break-after: always;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      padding: 18mm 8mm 14mm;
+      background: #f7f4ef;
+    }
+
+    .cover-kicker {
+      letter-spacing: 0.18em;
+      text-transform: uppercase;
+      font-size: 9pt;
+      color: var(--accent);
+      font-weight: 600;
+    }
+
+    .cover h1 {
+      margin: 10px 0 8px;
+      font-size: 32pt;
+      line-height: 1.05;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+    }
+
+    .cover-lead {
+      max-width: 460px;
+      color: var(--muted);
+      font-size: 11.5pt;
+      line-height: 1.45;
+    }
+
+    .cover-meta {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 10px;
+      margin-top: 36px;
+    }
+
+    .meta-card {
+      background: white;
+      border: 1px solid #e4dfd6;
+      border-radius: 10px;
+      padding: 14px 14px 12px;
+    }
+
+    .meta-card .label {
+      font-size: 8pt;
+      text-transform: uppercase;
+      letter-spacing: 0.12em;
+      color: var(--muted);
+    }
+
+    .meta-card .value {
+      margin-top: 4px;
+      font-size: 16pt;
+      font-weight: 700;
+    }
+
+    .cover-note {
+      margin-top: 28px;
+      padding-top: 14px;
+      border-top: 1px solid #e4dfd6;
+      color: var(--muted);
+      font-size: 8.5pt;
+      max-width: 560px;
+    }
+
+    h2 {
+      margin: 0;
+      font-size: 15pt;
+      letter-spacing: -0.01em;
+    }
+
+    .section {
+      page-break-inside: avoid;
+      margin-bottom: 16px;
+    }
+
+    .section-head {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 8px;
+      padding-bottom: 6px;
+      border-bottom: 2px solid var(--ink);
+    }
+
+    .section-count {
+      color: var(--muted);
+      font-size: 8.5pt;
+      text-transform: uppercase;
+      letter-spacing: 0.1em;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+    }
+
+    thead th {
+      text-align: left;
+      font-size: 7.5pt;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--muted);
+      font-weight: 600;
+      padding: 0 8px 7px 0;
+      border-bottom: 1px solid #cfc9be;
+    }
+
+    tbody td {
+      vertical-align: top;
+      padding: 7px 8px 7px 0;
+      border-bottom: 1px solid #ebe6dd;
+    }
+
+    tbody tr:last-child td { border-bottom: none; }
+
+    tr.tbd td {
+      background: #fcfaf5;
+    }
+
+    .date {
+      width: 88px;
+      white-space: nowrap;
+      font-variant-numeric: tabular-nums;
+      font-weight: 700;
+      color: var(--accent);
+    }
+
+    .date .tbd-tag {
+      display: block;
+      margin-top: 2px;
+      width: fit-content;
+      background: var(--tbd-soft);
+      color: var(--tbd);
+      border-radius: 999px;
+      padding: 1px 6px;
+      font-size: 7pt;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      font-weight: 700;
+    }
+
+    .event-name {
+      font-weight: 650;
+      margin-bottom: 2px;
+    }
+
+    .start {
+      color: var(--muted);
+      font-size: 8.5pt;
+    }
+
+    .note {
+      margin-top: 2px;
+      color: var(--tbd);
+      font-size: 7.5pt;
+      font-style: italic;
+    }
+
+    .region {
+      display: inline-block;
+      margin-top: 3px;
+      font-size: 7.5pt;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: #7a8188;
+    }
+
+    .distances {
+      width: 36%;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .pill-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+    }
+
+    .pill {
+      display: inline-block;
+      background: var(--accent-soft);
+      color: #8a3d14;
+      border-radius: 999px;
+      padding: 2px 7px;
+      font-size: 8pt;
+      font-weight: 600;
+      white-space: nowrap;
+    }
+
+    .pill.long {
+      background: var(--green-soft);
+      color: var(--green);
+    }
+
+    .legend {
+      margin: 0 0 14px;
+      padding: 10px 12px;
+      background: var(--soft);
+      border-radius: 8px;
+      color: var(--muted);
+      font-size: 8.5pt;
+    }
+
+    .footer-note {
+      margin-top: 14px;
+      color: var(--muted);
+      font-size: 8pt;
+    }
+  </style>
+</head>
+<body>
+  <section class="cover">
+    <div>
+      <div class="cover-kicker">Training Pal · Event research · v2.2</div>
+      <h1>Belgium Cycling<br/>Calendar 2027</h1>
+      <p class="cover-lead">
+        Amateur-open cyclos and sportives in Belgium — confirmed dates plus
+        likely returnees from 2026 (Peloton, Coppa Grinta!, Belcycle, listing sites)
+        marked <strong>TBD</strong> with a provisional “maybe” date.
+      </p>
+      <div class="cover-meta">
+        <div class="meta-card">
+          <div class="label">Events</div>
+          <div class="value">55+</div>
+        </div>
+        <div class="meta-card">
+          <div class="label">Confirmed</div>
+          <div class="value">~33</div>
+        </div>
+        <div class="meta-card">
+          <div class="label">TBD</div>
+          <div class="value">~22</div>
+        </div>
+      </div>
+    </div>
+    <p class="cover-note">
+      Sources: We Ride Flanders, LBL Challenge, KBK Cyclo, Teamleader CRM Classics Tour,
+      Proximus / Golazo listings, Coppa Grinta!, Belcycle, Peloton / Rijden 2026 calendars,
+      Finishers / TrainerDay aggregators (checked Dec 2026). TBD = provisional — verify
+      before booking. Not in the app yet.
+    </p>
+  </section>
+
+  <p class="legend">
+    Orange pills = route options. Green pills = 200 km+. Rows with a <strong>TBD</strong> tag
+    are not officially confirmed for 2027; the date is a provisional estimate from 2026
+    (same relative weekend / day before the pro race).
+  </p>
+
+  <!-- FEB–MAR -->
+  <section class="section">
+    <div class="section-head">
+      <h2>February – March</h2>
+      <div class="section-count">Opening classics</div>
+    </div>
+    <table>
+      <thead>
+        <tr><th>Date</th><th>Event</th><th>Distances</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td class="date">27 Feb</td>
+          <td>
+            <div class="event-name">Kuurne–Brussels–Kuurne Cyclo</div>
+            <div class="start">Start: Kubox Hall, Kuurne</div>
+            <div class="region">West Flanders</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">135 km</span><span class="pill">110 km</span><span class="pill">85 km</span><span class="pill">65 km</span></div></td>
+        </tr>
+        <tr>
+          <td class="date">28 Feb</td>
+          <td>
+            <div class="event-name">Omloop Het Nieuwsblad Cyclo</div>
+            <div class="start">Start: Ghent or Ninove</div>
+            <div class="region">East Flanders</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">150 km</span><span class="pill">120 km</span><span class="pill">80 km</span><span class="pill">60 km</span></div></td>
+        </tr>
+        <tr>
+          <td class="date">6 Mar</td>
+          <td>
+            <div class="event-name">Ename Classic</div>
+            <div class="start">Start: Herzele / Oudenaarde area</div>
+            <div class="region">East Flanders</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">153 km</span><span class="pill">116 km</span><span class="pill">87 km</span></div></td>
+        </tr>
+        <tr>
+          <td class="date">6 Mar</td>
+          <td>
+            <div class="event-name">La Stéphane Deting</div>
+            <div class="start">Start: Grâce-Hollogne</div>
+            <div class="region">Liège</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">70 km</span><span class="pill">50 km</span></div></td>
+        </tr>
+        <tr class="tbd">
+          <td class="date">~14 Mar<span class="tbd-tag">TBD</span></td>
+          <td>
+            <div class="event-name">Decathlon Hasselt Classic</div>
+            <div class="start">Start: Hasselt</div>
+            <div class="note">Ran 14 Mar 2026 — likely mid-March again</div>
+            <div class="region">Limburg</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">~124 km</span><span class="pill">shorter from ~19 km</span></div></td>
+        </tr>
+        <tr class="tbd">
+          <td class="date">~17 Mar<span class="tbd-tag">TBD</span></td>
+          <td>
+            <div class="event-name">Nokere Koerse Cyclo</div>
+            <div class="start">Start: Nokere</div>
+            <div class="note">Ran 15 Mar 2026; pro Nokere is 17 Mar 2027 — cyclo usually same weekend</div>
+            <div class="region">East Flanders</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">135 km</span><span class="pill">~100 km</span><span class="pill">65 km</span></div></td>
+        </tr>
+        <tr>
+          <td class="date">13 Mar</td>
+          <td>
+            <div class="event-name">BRM André Van Eeckhout</div>
+            <div class="start">Start: Anderlecht</div>
+            <div class="region">Brussels</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill long">200 km</span></div></td>
+        </tr>
+        <tr>
+          <td class="date">20 Mar</td>
+          <td>
+            <div class="event-name">Dwars door Vlaanderen Cyclo</div>
+            <div class="start">Start: Waregem</div>
+            <div class="region">West Flanders</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">145 km</span><span class="pill">105 km</span><span class="pill">75 km</span></div></td>
+        </tr>
+        <tr>
+          <td class="date">20 Mar</td>
+          <td>
+            <div class="event-name">Rallye du Printemps</div>
+            <div class="start">Start: Jumet – Charleroi</div>
+            <div class="region">Hainaut</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">70 km</span><span class="pill">40 km</span></div></td>
+        </tr>
+        <tr>
+          <td class="date">21 Mar</td>
+          <td>
+            <div class="event-name">La Thudinienne</div>
+            <div class="start">Start: Anderlues</div>
+            <div class="region">Hainaut</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">130 km</span><span class="pill">115 km</span><span class="pill">105 km</span><span class="pill">85 km</span><span class="pill">70 km</span><span class="pill">60 km</span><span class="pill">40 km</span></div></td>
+        </tr>
+        <tr>
+          <td class="date">27 Mar</td>
+          <td>
+            <div class="event-name">In Flanders Fields Cyclo (Gent–Wevelgem)</div>
+            <div class="start">Start: Wevelgem</div>
+            <div class="region">West Flanders</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">225 km</span><span class="pill">150 km</span><span class="pill">125 km</span><span class="pill">95 km</span><span class="pill">70 km</span></div></td>
+        </tr>
+        <tr class="tbd">
+          <td class="date">~28 Mar<span class="tbd-tag">TBD</span></td>
+          <td>
+            <div class="event-name">E3 Cyclo</div>
+            <div class="start">Start: Harelbeke</div>
+            <div class="note">Ran 29 Mar 2026 (Sunday after Flanders Fields cyclo)</div>
+            <div class="region">West Flanders</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">150 km</span><span class="pill">110 km</span><span class="pill">70 km</span></div></td>
+        </tr>
+        <tr>
+          <td class="date">27 Mar</td>
+          <td>
+            <div class="event-name">Belfagetaine</div>
+            <div class="start">Start: Chaudfontaine</div>
+            <div class="region">Liège</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">108 km</span><span class="pill">80 km</span><span class="pill">65 km</span><span class="pill">44 km</span></div></td>
+        </tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- APRIL -->
+  <section class="section" style="page-break-before: always;">
+    <div class="section-head">
+      <h2>April</h2>
+      <div class="section-count">Peak classics month</div>
+    </div>
+    <table>
+      <thead>
+        <tr><th>Date</th><th>Event</th><th>Distances</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td class="date">3 Apr</td>
+          <td>
+            <div class="event-name">We Ride Flanders (Tour of Flanders Cyclo)</div>
+            <div class="start">Start: Oudenaarde (240 km from Bruges → Oudenaarde)</div>
+            <div class="region">East Flanders</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">240 km</span><span class="pill">160 km</span><span class="pill">130 km</span><span class="pill">80 km</span></div></td>
+        </tr>
+        <tr>
+          <td class="date">3 Apr</td>
+          <td>
+            <div class="event-name">BRM 200 Brussel</div>
+            <div class="start">Start: Anderlecht</div>
+            <div class="region">Brussels</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill long">200 km</span></div></td>
+        </tr>
+        <tr>
+          <td class="date">10 Apr</td>
+          <td>
+            <div class="event-name">Scheldeprijs Cyclo</div>
+            <div class="start">Start: Schoten</div>
+            <div class="region">Antwerp</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">152 km</span><span class="pill">111 km</span><span class="pill">88 km</span></div></td>
+        </tr>
+        <tr class="tbd">
+          <td class="date">~10 Apr<span class="tbd-tag">TBD</span></td>
+          <td>
+            <div class="event-name">Klassieker van het Goede Doel</div>
+            <div class="start">Start: Sporthal Zulte (Waalstraat 118)</div>
+            <div class="note">Ran 11 Apr 2026 (Coppa Grinta!). Charity sportive — Leierenners</div>
+            <div class="region">East Flanders</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">160 km</span><span class="pill">115 km</span><span class="pill">75 km</span><span class="pill">50 km</span><span class="pill">25 km</span></div></td>
+        </tr>
+        <tr class="tbd">
+          <td class="date">~24–25 Apr<span class="tbd-tag">TBD</span></td>
+          <td>
+            <div class="event-name">Kwaremont Classic</div>
+            <div class="start">Start: Kuurne</div>
+            <div class="note">Ran 25–26 Apr 2026 (Coppa Grinta! / Funbikers)</div>
+            <div class="region">West Flanders</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">~Berendries long</span><span class="pill">100 km</span><span class="pill">70 km</span><span class="pill">30 km</span></div></td>
+        </tr>
+        <tr class="tbd">
+          <td class="date">~14–25 Apr<span class="tbd-tag">TBD</span></td>
+          <td>
+            <div class="event-name">Ronde van Limburg Cyclo</div>
+            <div class="start">Start: Hasselt</div>
+            <div class="note">Ran 25 Apr 2026; pro race is 14 Apr 2027 — cyclo date not published yet</div>
+            <div class="region">Limburg</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">155 km</span><span class="pill">115 km</span><span class="pill">75 km</span></div></td>
+        </tr>
+        <tr>
+          <td class="date">17 Apr</td>
+          <td>
+            <div class="event-name">De Brabantse Pijl Cyclo</div>
+            <div class="start">Start: Heverlee / Overijse area</div>
+            <div class="region">Flemish Brabant</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">150 km</span><span class="pill">103 km</span><span class="pill">76 km</span></div></td>
+        </tr>
+        <tr>
+          <td class="date">17 Apr</td>
+          <td>
+            <div class="event-name">La Route des Vétérans</div>
+            <div class="start">Start: Faulx-les-Tombes</div>
+            <div class="region">Namur</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">132 km</span><span class="pill">87 km</span><span class="pill">52 km</span></div></td>
+        </tr>
+        <tr>
+          <td class="date">17 Apr</td>
+          <td>
+            <div class="event-name">Aurore 300</div>
+            <div class="start">Start: Anderlecht</div>
+            <div class="region">Brussels</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill long">300 km</span></div></td>
+        </tr>
+        <tr>
+          <td class="date">18 Apr</td>
+          <td>
+            <div class="event-name">Souvenir Marc Ronvaux</div>
+            <div class="start">Start: Vaux-sur-Sûre (Morhet)</div>
+            <div class="region">Luxembourg</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">93 km</span><span class="pill">74 km</span><span class="pill">57 km</span></div></td>
+        </tr>
+        <tr>
+          <td class="date">24 Apr</td>
+          <td>
+            <div class="event-name">Liège–Bastogne–Liège Challenge</div>
+            <div class="start">Start / finish: Banneux (Rue de l’Esplanade, Sprimont)</div>
+            <div class="region">Liège</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill long">250 km</span><span class="pill">163 km</span><span class="pill">80 km</span></div></td>
+        </tr>
+        <tr>
+          <td class="date">24 Apr</td>
+          <td>
+            <div class="event-name">Vers le pays d'Aubel</div>
+            <div class="start">Start: Grâce-Hollogne</div>
+            <div class="region">Liège</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">125 km</span><span class="pill">95 km</span><span class="pill">62 km</span></div></td>
+        </tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- MAY–JUN -->
+  <section class="section">
+    <div class="section-head">
+      <h2>May – June</h2>
+      <div class="section-count">Ardennes &amp; summer openers</div>
+    </div>
+    <table>
+      <thead>
+        <tr><th>Date</th><th>Event</th><th>Distances</th></tr>
+      </thead>
+      <tbody>
+        <tr class="tbd">
+          <td class="date">~1 May<span class="tbd-tag">TBD</span></td>
+          <td>
+            <div class="event-name">Flèche de Wallonie</div>
+            <div class="start">Start: Adventure Valley Durbuy</div>
+            <div class="note">Ran 2 May 2026. Listing sites say ~1 May 2027; official site still 2026. Visit Wallonia only says “May 2027”. A 29 May claim appears to confuse Golazo’s Croky Cup date — treat as unconfirmed.</div>
+            <div class="region">Luxembourg</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">160 km</span><span class="pill">120 km</span><span class="pill">65 km</span></div></td>
+        </tr>
+        <tr class="tbd">
+          <td class="date">~1 May<span class="tbd-tag">TBD</span></td>
+          <td>
+            <div class="event-name">Tour des Collines – Grinta! Challenge</div>
+            <div class="start">Start: Doornik / Tournai (Pays des Collines)</div>
+            <div class="note">Ran 2 May 2026 (also listed as 3 May in older Grinta copy). Aggregators provisionally list Sat 1 May 2027 — confirm with organiser.</div>
+            <div class="region">Hainaut</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">160–165 km</span><span class="pill">125 km</span><span class="pill">80–85 km</span></div></td>
+        </tr>
+        <tr class="tbd">
+          <td class="date">~1 May<span class="tbd-tag">TBD</span></td>
+          <td>
+            <div class="event-name">Duvel on Tour</div>
+            <div class="start">Start: Oudenaarde / Puurs (2026)</div>
+            <div class="note">Ran 1 May 2026 — Labour Day weekend return likely</div>
+            <div class="region">Flanders</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">164 km</span><span class="pill">100 km</span><span class="pill">89 km</span><span class="pill">46 km</span><span class="pill">42 km</span></div></td>
+        </tr>
+        <tr>
+          <td class="date">8 May</td>
+          <td>
+            <div class="event-name">À Travers le Hainaut</div>
+            <div class="start">Start: Mourcourt (Tournai)</div>
+            <div class="region">Hainaut</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill long">200 km</span></div></td>
+        </tr>
+        <tr class="tbd">
+          <td class="date">~8–9 May<span class="tbd-tag">TBD</span></td>
+          <td>
+            <div class="event-name">Tour de Namur Cyclo</div>
+            <div class="start">Start: Floreffe</div>
+            <div class="note">Ran 9 May 2026</div>
+            <div class="region">Namur</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">160 km</span><span class="pill">115 km</span><span class="pill">80 km</span></div></td>
+        </tr>
+        <tr class="tbd">
+          <td class="date">~8–9 May<span class="tbd-tag">TBD</span></td>
+          <td>
+            <div class="event-name">Decathlon Roeselare Fietst</div>
+            <div class="start">Start: Roeselare</div>
+            <div class="note">Ran 9 May 2026</div>
+            <div class="region">West Flanders</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">~118 km</span><span class="pill">shorter from ~20 km</span></div></td>
+        </tr>
+        <tr>
+          <td class="date">17 May</td>
+          <td>
+            <div class="event-name">Stan Ockers Classic</div>
+            <div class="start">Start: Chaudfontaine</div>
+            <div class="region">Liège</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">133 km</span><span class="pill">91 km</span><span class="pill">60 km</span></div></td>
+        </tr>
+        <tr class="tbd">
+          <td class="date">~15 May<span class="tbd-tag">TBD</span></td>
+          <td>
+            <div class="event-name">Altebra Muur Classic (toertocht)</div>
+            <div class="start">Start: Ophasselt / Geraardsbergen (Altebra)</div>
+            <div class="note">Ran 16 May 2026 as club sportive (Muur–Bosberg–Congoberg). Separate from the UCI MuurClassic race.</div>
+            <div class="region">East Flanders</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">road + MTB options</span></div></td>
+        </tr>
+        <tr>
+          <td class="date">22 May</td>
+          <td>
+            <div class="event-name">Chouffe Classic</div>
+            <div class="start">Start: Houffalize</div>
+            <div class="region">Luxembourg</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">165 km</span><span class="pill">106 km</span><span class="pill">73 km</span></div></td>
+        </tr>
+        <tr class="tbd">
+          <td class="date">~29–30 May<span class="tbd-tag">TBD</span></td>
+          <td>
+            <div class="event-name">Vlierbeekriders Classic</div>
+            <div class="start">Start / finish: Abdij van Vlierbeek, Kessel-Lo</div>
+            <div class="note">Ran 30 May 2026 (Coppa Grinta! / Octopusfeesten)</div>
+            <div class="region">Flemish Brabant</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">rolling Brabant routes</span></div></td>
+        </tr>
+        <tr class="tbd">
+          <td class="date">~29–30 May<span class="tbd-tag">TBD</span></td>
+          <td>
+            <div class="event-name">Decathlon Ghent Fietst</div>
+            <div class="start">Start: Ghent</div>
+            <div class="note">Ran 30 May 2026</div>
+            <div class="region">East Flanders</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">~120 km</span><span class="pill">shorter from ~18 km</span></div></td>
+        </tr>
+        <tr>
+          <td class="date">5 Jun</td>
+          <td>
+            <div class="event-name">Rallye des grimpeurs</div>
+            <div class="start">Start: Jumet – Charleroi</div>
+            <div class="region">Hainaut</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">120 km</span><span class="pill">90 km</span><span class="pill">60 km</span><span class="pill">40 km</span></div></td>
+        </tr>
+        <tr>
+          <td class="date">6 Jun</td>
+          <td>
+            <div class="event-name">Omer Classic</div>
+            <div class="start">Start: Bellegem / Herzele area</div>
+            <div class="region">West Flanders</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">130 km</span><span class="pill">70 km</span><span class="pill">45 km</span></div></td>
+        </tr>
+        <tr>
+          <td class="date">6 Jun</td>
+          <td>
+            <div class="event-name">La Yves Godimus 3action Classic</div>
+            <div class="start">Start: Anderlues</div>
+            <div class="region">Hainaut</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">165 km</span><span class="pill">150 km</span><span class="pill">135 km</span><span class="pill">120 km</span><span class="pill">105 km</span><span class="pill">90 km</span><span class="pill">70 km</span><span class="pill">55 km</span><span class="pill">40 km</span></div></td>
+        </tr>
+        <tr class="tbd">
+          <td class="date">~5–7 Jun<span class="tbd-tag">TBD</span></td>
+          <td>
+            <div class="event-name">Retro Ronde van Vlaanderen</div>
+            <div class="start">Start: Oudenaarde (pre-1987 bikes)</div>
+            <div class="note">Ran 5–7 Jun 2026 as a weekend festival</div>
+            <div class="region">East Flanders</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">Sat + Sun rides</span></div></td>
+        </tr>
+        <tr>
+          <td class="date">12 Jun</td>
+          <td>
+            <div class="event-name">La Mouscronnoise</div>
+            <div class="start">Start: Mouscron</div>
+            <div class="region">Hainaut</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill long">200 km</span></div></td>
+        </tr>
+        <tr>
+          <td class="date">19 Jun</td>
+          <td>
+            <div class="event-name">L’Ardennes–Eifel Classic</div>
+            <div class="start">Start: Vaux-sur-Sûre (Morhet)</div>
+            <div class="region">Luxembourg</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">190 km</span><span class="pill">161 km</span><span class="pill">134 km</span><span class="pill">94 km</span><span class="pill">57 km</span><span class="pill">38 km</span></div></td>
+        </tr>
+        <tr>
+          <td class="date">27 Jun</td>
+          <td>
+            <div class="event-name">La Jean-Guy Noël</div>
+            <div class="start">Start: Grâce-Hollogne</div>
+            <div class="region">Liège</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">80 km</span><span class="pill">60 km</span></div></td>
+        </tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- JUL–AUG -->
+  <section class="section" style="page-break-before: always;">
+    <div class="section-head">
+      <h2>July – August</h2>
+      <div class="section-count">Summer rides</div>
+    </div>
+    <table>
+      <thead>
+        <tr><th>Date</th><th>Event</th><th>Distances</th></tr>
+      </thead>
+      <tbody>
+        <tr class="tbd">
+          <td class="date">~10–11 Jul<span class="tbd-tag">TBD</span></td>
+          <td>
+            <div class="event-name">In het Wiel van Het Ventiel</div>
+            <div class="start">Start: Kortrijk</div>
+            <div class="note">Ran 11–12 Jul 2026 (Coppa Grinta!). Two-day charity event for young-onset dementia</div>
+            <div class="region">West Flanders</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">multiple distances</span></div></td>
+        </tr>
+        <tr>
+          <td class="date">17 Jul</td>
+          <td>
+            <div class="event-name">Les Vallées condruziennes</div>
+            <div class="start">Start: Faulx-les-Tombes</div>
+            <div class="region">Namur</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">162 km</span><span class="pill">130 km</span><span class="pill">95 km</span><span class="pill">81 km</span><span class="pill">53 km</span></div></td>
+        </tr>
+        <tr>
+          <td class="date">17 Jul</td>
+          <td>
+            <div class="event-name">Little Belgium Challenge</div>
+            <div class="start">Start: Braine-l'Alleud</div>
+            <div class="region">Walloon Brabant</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill long">300 km</span></div></td>
+        </tr>
+        <tr class="tbd">
+          <td class="date">~1–2 Aug<span class="tbd-tag">TBD</span></td>
+          <td>
+            <div class="event-name">Fietsdodentocht</div>
+            <div class="start">Start: Bornem</div>
+            <div class="note">Ran 2 Aug 2026</div>
+            <div class="region">Antwerp</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">100 km</span><span class="pill">65 km</span></div></td>
+        </tr>
+        <tr>
+          <td class="date">1 Aug</td>
+          <td>
+            <div class="event-name">La Vallonnée</div>
+            <div class="start">Start: Vaux-sur-Sûre (Morhet)</div>
+            <div class="region">Luxembourg</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">114 km</span><span class="pill">89 km</span><span class="pill">59 km</span><span class="pill">44 km</span></div></td>
+        </tr>
+        <tr>
+          <td class="date">7 Aug</td>
+          <td>
+            <div class="event-name">Plateau de Herve</div>
+            <div class="start">Start: Chaudfontaine</div>
+            <div class="region">Liège</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">114 km</span><span class="pill">87 km</span><span class="pill">63 km</span><span class="pill">40 km</span></div></td>
+        </tr>
+        <tr>
+          <td class="date">21 Aug</td>
+          <td>
+            <div class="event-name">Flandrienne (women’s sportive)</div>
+            <div class="start">Start: Ghent</div>
+            <div class="region">East Flanders</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">120 km</span><span class="pill">80 km</span><span class="pill">50 km</span></div></td>
+        </tr>
+        <tr>
+          <td class="date">21 Aug</td>
+          <td>
+            <div class="event-name">41e Ourthe &amp; Aisne</div>
+            <div class="start">Start: Grâce-Hollogne</div>
+            <div class="region">Liège</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">145 km</span><span class="pill">125 km</span><span class="pill">95 km</span><span class="pill">62 km</span></div></td>
+        </tr>
+        <tr>
+          <td class="date">22 Aug</td>
+          <td>
+            <div class="event-name">Ride Leuven</div>
+            <div class="start">Start: Leuven</div>
+            <div class="region">Flemish Brabant</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">141 km</span><span class="pill">97 km</span><span class="pill">64 km</span><span class="pill">33 km</span></div></td>
+        </tr>
+        <tr>
+          <td class="date">22 Aug</td>
+          <td>
+            <div class="event-name">Randonnée de l'Entente du Centre</div>
+            <div class="start">Start: Anderlues</div>
+            <div class="region">Hainaut</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">105 km</span><span class="pill">95 km</span><span class="pill">75 km</span><span class="pill">55 km</span><span class="pill">35 km</span></div></td>
+        </tr>
+        <tr class="tbd">
+          <td class="date">~28–29 Aug<span class="tbd-tag">TBD</span></td>
+          <td>
+            <div class="event-name">Willy Vannitsen Classic</div>
+            <div class="start">Start: Wilderen, Sint-Truiden</div>
+            <div class="note">Ran 29 Aug 2026</div>
+            <div class="region">Limburg</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">167 km</span><span class="pill">~120 km</span><span class="pill">77 km</span></div></td>
+        </tr>
+        <tr>
+          <td class="date">29 Aug</td>
+          <td>
+            <div class="event-name">La Kiwanienne Rallye du Coeur</div>
+            <div class="start">Start: La Louvière</div>
+            <div class="region">Hainaut</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">130 km</span><span class="pill">90 km</span><span class="pill">60 km</span><span class="pill">40 km</span></div></td>
+        </tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- SEP–OCT -->
+  <section class="section">
+    <div class="section-head">
+      <h2>September – October</h2>
+      <div class="section-count">Late season</div>
+    </div>
+    <table>
+      <thead>
+        <tr><th>Date</th><th>Event</th><th>Distances</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td class="date">4 Sep</td>
+          <td>
+            <div class="event-name">Entre Vallée et Plateau</div>
+            <div class="start">Start: Chaudfontaine</div>
+            <div class="region">Liège</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">70 km</span><span class="pill">50 km</span></div></td>
+        </tr>
+        <tr class="tbd">
+          <td class="date">~5 Sep<span class="tbd-tag">TBD</span></td>
+          <td>
+            <div class="event-name">De Gordel</div>
+            <div class="start">Start: Huizingen / Meise</div>
+            <div class="note">Ran 6 Sep 2026 — big Brabant recreational ride</div>
+            <div class="region">Flemish / Walloon Brabant</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">125 km</span><span class="pill">100 km</span><span class="pill">60 km</span><span class="pill">40 km</span><span class="pill">20 km</span></div></td>
+        </tr>
+        <tr>
+          <td class="date">12 Sep</td>
+          <td>
+            <div class="event-name">Les 5 rivières</div>
+            <div class="start">Start: Woluwe-Saint-Lambert</div>
+            <div class="region">Brussels</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">100 km</span><span class="pill">70 km</span><span class="pill">40 km</span></div></td>
+        </tr>
+        <tr>
+          <td class="date">18 Sep</td>
+          <td>
+            <div class="event-name">Super 8 Cyclo (ex Flandrien 0.0)</div>
+            <div class="start">Start: Haacht</div>
+            <div class="region">Flemish Brabant</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">125 km</span><span class="pill">100 km</span><span class="pill">70 km</span></div></td>
+        </tr>
+        <tr>
+          <td class="date">25 Sep</td>
+          <td>
+            <div class="event-name">Souvenir Herman Cappelen</div>
+            <div class="start">Start: Grâce-Hollogne</div>
+            <div class="region">Liège</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">70 km</span><span class="pill">50 km</span></div></td>
+        </tr>
+        <tr>
+          <td class="date">10 Oct</td>
+          <td>
+            <div class="event-name">La Alain Leroy</div>
+            <div class="start">Start: Anderlues</div>
+            <div class="region">Hainaut</div>
+          </td>
+          <td class="distances"><div class="pill-row"><span class="pill">130 km</span><span class="pill">115 km</span><span class="pill">105 km</span><span class="pill">85 km</span><span class="pill">70 km</span><span class="pill">55 km</span><span class="pill">35 km</span></div></td>
+        </tr>
+      </tbody>
+    </table>
+
+    <p class="footer-note">
+      Version 2.2 · Belgium only. Deeper pass: Coppa Grinta! / Grinta Challenge returnees + Tour des Collines.
+      Flèche de Wallonie moved back to TBD (official 2027 date not live; 29 May claim looks incorrect).
+      Still seedable into Events later with distance-range filters.
+    </p>
+  </section>
+</body>
+</html>

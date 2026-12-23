@@ -4,13 +4,19 @@ data.js
 .env.*
 !.env.example
 .DS_Store
+ios/**/xcuserdata/
+ios/**/DerivedData/
+ios/**/.swiftpm/
+*.xcuserstate
 .cursor/
 supabase/.temp/
 *.pem
 *.key
 secrets/
+**/test-accounts.local.md
+**/test-accounts.local.*
 
-# config.js is committed on purpose: it only has the public Supabase URL + anon/publishable key
+# web/config.js is committed on purpose: it only has the public Supabase URL + anon/publishable key
 # (safe in the browser). Never put service-role keys or passwords here.
 
 # Local deploy scratch from agent/CLI attempts

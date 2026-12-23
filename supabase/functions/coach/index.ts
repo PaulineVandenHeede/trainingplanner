@@ -6,6 +6,63 @@ const CORS = {
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
 };
 
+/** Inlined from _shared/admin-auth.ts (deploy ships index.ts only). */
+type AdminAuthUser = {
+  id: string;
+  app_metadata?: Record<string, unknown> | null;
+} | null | undefined;
+
+function envAdminIds(): Set<string> {
+  const out = new Set<string>();
+  const extra = Deno.env.get("ADMIN_USER_IDS") || "";
+  for (const part of extra.split(",")) {
+    const id = part.trim().toLowerCase();
+    if (/^[0-9a-f-]{36}$/.test(id)) out.add(id);
+  }
+  return out;
+}
+
+function hasAdminMetadata(user: AdminAuthUser): boolean {
+  const meta = user?.app_metadata || {};
+  if (meta.admin === true || meta.admin === "true" || meta.admin === 1) return true;
+  const role = String(meta.role || "").trim().toLowerCase();
+  return role === "admin";
+}
+
+function isAdminUser(user: AdminAuthUser): boolean {
+  if (!user?.id) return false;
+  if (hasAdminMetadata(user)) return true;
+  return envAdminIds().has(String(user.id).toLowerCase());
+}
+
+function jwtAal(authHeader: string): string {
+  try {
+    const token = String(authHeader || "").replace(/^Bearer\s+/i, "").trim();
+    const part = token.split(".")[1];
+    if (!part) return "aal1";
+    const b64 = part.replace(/-/g, "+").replace(/_/g, "/");
+    const pad = "=".repeat((4 - (b64.length % 4)) % 4);
+    const payload = JSON.parse(atob(b64 + pad)) as { aal?: string };
+    return String(payload.aal || "aal1").toLowerCase();
+  } catch {
+    return "aal1";
+  }
+}
+
+function adminMfaRequired(): boolean {
+  const raw = String(Deno.env.get("ADMIN_REQUIRE_MFA") || "").trim().toLowerCase();
+  return raw === "1" || raw === "true" || raw === "yes";
+}
+
+function assertAdminMfa(authHeader: string): { ok: true } | { ok: false; error: string } {
+  if (!adminMfaRequired()) return { ok: true };
+  if (jwtAal(authHeader) === "aal2") return { ok: true };
+  return {
+    ok: false,
+    error: "Admin MFA required. Enable multi-factor authentication, then sign in again.",
+  };
+}
+
 function json(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), {
     status,
@@ -99,7 +156,16 @@ function compactWeeks(weeks: Record<string, unknown>[]) {
 }
 
 const PLAN_FIELDS =
-  "sport, distance_preset, event_name, event_date, start_date, run_days, weekly_km, paces, weeks, notes, swim_m, bike_km, run_km, swim_weekdays, bike_weekdays, run_weekdays, include_strength, experience";
+  "id, sport, distance_preset, event_name, event_date, start_date, run_days, weekly_km, paces, weeks, notes, swim_m, bike_km, run_km, swim_weekdays, bike_weekdays, run_weekdays, include_strength, experience";
+
+/** One live plan per user (historical rows stay with active=false). */
+function activePlanQuery(
+  userClient: ReturnType<typeof createClient>,
+  userId: string,
+  fields: string,
+) {
+  return userClient.from("plans").select(fields).eq("user_id", userId).eq("active", true).maybeSingle();
+}
 
 function compactWellness(rows: Record<string, unknown>[] | null) {
   return (rows || []).slice(0, 14).map((row) => ({
@@ -208,6 +274,53 @@ function planHeader(plan: Record<string, unknown>, week: number) {
   return { sport, lines: bits.filter(Boolean) };
 }
 
+function normalizeLang(raw: unknown): "en" | "nl" {
+  const v = String(raw || "en").trim().toLowerCase();
+  if (v === "nl" || v.startsWith("nl-") || v.startsWith("nl_")) return "nl";
+  return "en";
+}
+
+async function loadAthleteLanguage(userClient: ReturnType<typeof createClient>, userId: string) {
+  const { data } = await userClient.from("profiles").select("language").eq("user_id", userId).maybeSingle();
+  return normalizeLang(data?.language);
+}
+
+/** Keep progress reports short enough to skim (up to two short paragraphs). */
+function compactProgressReport(text: string, maxChars = 900) {
+  const cleaned = String(text || "")
+    .replace(/\r\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .replace(/[ \t]+/g, " ")
+    .trim();
+  if (!cleaned) return "";
+  const paras = cleaned.split(/\n\n+/).map((p) => p.trim()).filter(Boolean).slice(0, 2);
+  let out = paras.join("\n\n");
+  if (out.length <= maxChars) return out;
+  const slice = out.slice(0, maxChars);
+  const sentenceEnd = Math.max(slice.lastIndexOf(". "), slice.lastIndexOf("! "), slice.lastIndexOf("? "));
+  if (sentenceEnd >= Math.floor(maxChars * 0.45)) {
+    return slice.slice(0, sentenceEnd + 1).trim();
+  }
+  const wordEnd = slice.lastIndexOf(" ");
+  const cut = wordEnd > 40 ? slice.slice(0, wordEnd) : slice;
+  return `${cut.trim().replace(/[,:;–—-]+$/, "")}…`;
+}
+
+/** Athlete-facing coach copy must follow the profile language preference. */
+function languageRules(lang: "en" | "nl") {
+  if (lang === "nl") {
+    return [
+      "Language: the athlete's app language is Dutch (Nederlands).",
+      "Write ALL athlete-facing text in Dutch: summary, reply, alert, report, weekNotes, weekFeedback, activityFeedback, and adaptation summary/rationale/actions.",
+      "Keep JSON keys, ids, started_at values, pace numbers, and schema field names in English.",
+    ];
+  }
+  return [
+    "Language: the athlete's app language is English.",
+    "Write ALL athlete-facing text in English: summary, reply, alert, report, weekNotes, weekFeedback, activityFeedback, and adaptation summary/rationale/actions.",
+  ];
+}
+
 function sportRules(sport: string, distancePreset: unknown) {
   const preset = String(distancePreset || "").toLowerCase();
   if (sport === "triathlon") {
@@ -231,6 +344,7 @@ function sportRules(sport: string, distancePreset: unknown) {
       "- Prioritize the long ride and key quality rides. Raise weekly load gradually; no back-to-back hard rides.",
       "- Do not invent run long-run / marathon-pace logic.",
       "- Stage re-evals happen at end-of-block reviews. Refresh effort/pace guides only when rides support it.",
+      "- Several same-day rides or e-bike legs can complete one planned session when their combined distance matches the plan. Comment on splitting only when it matters for that planned session: a commute or easy ride can be split; a quality or long ride usually keeps more benefit as one continuous effort.",
     ];
   }
   const marathon = /marathon|42|mara/.test(preset) || preset === "42.2" || preset === "full";
@@ -241,6 +355,7 @@ function sportRules(sport: string, distancePreset: unknown) {
       : "- Stage re-evals happen at end-of-block reviews and race-pace milestones when present. Taper is not a pace retarget.",
     "- If this is a stage re-eval and logged sessions look good (weekly volume hit, easy days stay easy, key/quality work feels controlled), you MAY update paces: tighten race pace one step (max 5–8 sec/km for run) and refresh easy / steady / tempo from recent data. Never tighten during rebuild weeks 1–4. Do not add a run day unless they asked.",
     "- At end-of-block reviews, prefer refreshing the whole pace guide when activity data supports it; hold if the block was messy.",
+    "- Several same-day sessions can complete one planned workout when their combined distance matches the plan. Comment on splitting only when it matters for that planned session: easy or commute volume can be split; a quality, long, or race session usually keeps more benefit as one continuous effort.",
   ];
 }
 
@@ -327,15 +442,48 @@ Deno.serve(async (req) => {
   const user = userData?.user;
   if (userErr || !user) return json({ error: "Sign in required" }, 401);
 
-  let body: { action?: string; jobId?: string; stage?: string; snapshot?: Record<string, unknown> } = {};
+  let body: {
+    action?: string;
+    jobId?: string;
+    stage?: string;
+    snapshot?: Record<string, unknown>;
+    force?: boolean;
+    userId?: string;
+  } = {};
   try {
     body = await req.json();
   } catch {
     body = {};
   }
 
-  if (body.action === "status") return handleStatus(userClient, user.id, body.jobId || "");
-  if (body.action === "progress") return handleProgress(userClient, user.id, body.snapshot || null);
+  if (body.action === "status") {
+    const targetId = String(body.userId || "").trim().toLowerCase();
+    if (targetId && targetId !== user.id.toLowerCase()) {
+      if (!isAdminUser(user)) return json({ error: "Forbidden" }, 403);
+      const mfa = assertAdminMfa(auth);
+      if (!mfa.ok) return json({ error: mfa.error }, 403);
+      if (!/^[0-9a-f-]{36}$/.test(targetId)) return json({ error: "Valid userId required." }, 400);
+      const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "";
+      if (!serviceKey) return json({ error: "Server misconfigured" }, 500);
+      return handleStatus(createClient(supabaseUrl, serviceKey), targetId, body.jobId || "");
+    }
+    return handleStatus(userClient, user.id, body.jobId || "");
+  }
+  if (body.action === "progress") {
+    const targetId = String(body.userId || "").trim().toLowerCase();
+    const force = !!body.force || (!!targetId && targetId !== user.id.toLowerCase());
+    if (targetId && targetId !== user.id.toLowerCase()) {
+      if (!isAdminUser(user)) return json({ error: "Forbidden" }, 403);
+      const mfa = assertAdminMfa(auth);
+      if (!mfa.ok) return json({ error: mfa.error }, 403);
+      if (!/^[0-9a-f-]{36}$/.test(targetId)) return json({ error: "Valid userId required." }, 400);
+      const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "";
+      if (!serviceKey) return json({ error: "Server misconfigured" }, 500);
+      const adminClient = createClient(supabaseUrl, serviceKey);
+      return handleProgress(adminClient, targetId, body.snapshot || null, true);
+    }
+    return handleProgress(userClient, user.id, body.snapshot || null, force);
+  }
   if (body.action === "feedback") return handleFeedback(userClient, user.id, body.snapshot || null);
   if (body.action === "chat") return handleChat(userClient, user.id);
   return handleStart(userClient, user.id, body.stage || null);
@@ -408,7 +556,7 @@ async function applyStructuredBusyText(
   userId: string,
   texts: { id?: string; summary: string }[],
 ) {
-  const { data: plan } = await userClient.from("plans").select("start_date, event_date, weeks").eq("user_id", userId).maybeSingle();
+  const { data: plan } = await activePlanQuery(userClient, userId, "id, start_date, event_date, weeks");
   const notes = texts.filter((c) => /busy|ski|holiday|remove|rest/i.test(c.summary || ""));
   if (!plan || !notes.length) return null;
 
@@ -445,7 +593,9 @@ async function applyStructuredBusyText(
   }
   if (!dates.length) return null;
 
-  const { error: planErr } = await userClient.from("plans").update({ weeks }).eq("user_id", userId);
+  let planUpd = userClient.from("plans").update({ weeks });
+  planUpd = plan.id ? planUpd.eq("id", plan.id) : planUpd.eq("user_id", userId).eq("active", true);
+  const { error: planErr } = await planUpd;
   if (planErr) throw planErr;
   if (appliedIds.length) {
     const { error: chErr } = await userClient.from("changes").update({ status: "applied" }).eq("user_id", userId).in("id", appliedIds);
@@ -496,11 +646,12 @@ async function handleStart(userClient: ReturnType<typeof createClient>, userId: 
     .limit(1);
   if (open?.[0]) return json({ jobId: open[0].id, status: open[0].status, existing: true });
 
-  const [{ data: plan }, { data: changes }, { data: acts }, recovery] = await Promise.all([
-    userClient.from("plans").select(PLAN_FIELDS).eq("user_id", userId).maybeSingle(),
+  const [{ data: plan }, { data: changes }, { data: acts }, recovery, lang] = await Promise.all([
+    activePlanQuery(userClient, userId, PLAN_FIELDS),
     userClient.from("changes").select("id, type, summary, details, status, created_at").eq("user_id", userId).eq("status", "pending").order("created_at", { ascending: false }),
     userClient.from("activities").select("started_at, activity_type, distance, avg_pace, avg_hr, title").eq("user_id", userId).order("started_at", { ascending: false }).limit(200),
     loadRecovery(userClient, userId),
+    loadAthleteLanguage(userClient, userId),
   ]);
   if (!plan) return json({ error: "No plan" }, 400);
   const blocked = await stravaBlockedStarts(userClient, userId);
@@ -516,6 +667,8 @@ async function handleStart(userClient: ReturnType<typeof createClient>, userId: 
   const prompt = [
     "You are the training-plan coach for this athlete. Do not write code or files.",
     "Read the snapshot and return ONE JSON object only, no extra prose.",
+    "",
+    ...languageRules(lang),
     "",
     `User id: ${userId}`,
     ...header.lines,
@@ -546,6 +699,7 @@ async function handleStart(userClient: ReturnType<typeof createClient>, userId: 
     "",
     "Sport rules:",
     ...sportRules(header.sport, plan.distance_preset),
+    "- Several same-day sessions can complete one planned workout when their combined distance matches the plan. Comment on splitting only when it matters for that planned session.",
     "- If things look poor (missed key sessions, niggles, easy days too hard), hold or ease intensity. Do not tighten pace.",
     ...recoveryRules(),
     ...adaptationRules(),
@@ -651,11 +805,12 @@ async function handleChat(userClient: ReturnType<typeof createClient>, userId: s
     .limit(1);
   if (open?.[0]) return json({ jobId: open[0].id, status: open[0].status, existing: true, kind: "chat" });
 
-  const [{ data: plan }, { data: changes }, { data: acts }, recovery] = await Promise.all([
-    userClient.from("plans").select(PLAN_FIELDS).eq("user_id", userId).maybeSingle(),
+  const [{ data: plan }, { data: changes }, { data: acts }, recovery, lang] = await Promise.all([
+    activePlanQuery(userClient, userId, PLAN_FIELDS),
     userClient.from("changes").select("id, type, summary, details, status, created_at").eq("user_id", userId).eq("status", "pending").order("created_at", { ascending: false }),
     userClient.from("activities").select("started_at, activity_type, distance, avg_pace, avg_hr, title").eq("user_id", userId).order("started_at", { ascending: false }).limit(200),
     loadRecovery(userClient, userId),
+    loadAthleteLanguage(userClient, userId),
   ]);
   if (!plan) return json({ error: "No plan" }, 400);
   const blocked = await stravaBlockedStarts(userClient, userId);
@@ -676,6 +831,8 @@ async function handleChat(userClient: ReturnType<typeof createClient>, userId: s
     "You are the training-plan coach for this athlete in a live chat. Do not write code or files.",
     "Read the snapshot and chat thread. Reply as the coach in the JSON fields below.",
     "Answer the athlete's latest message clearly. You may also adjust the plan when warranted.",
+    "",
+    ...languageRules(lang),
     "",
     `User id: ${userId}`,
     ...header.lines,
@@ -708,6 +865,7 @@ async function handleChat(userClient: ReturnType<typeof createClient>, userId: s
     "",
     "Sport rules:",
     ...sportRules(header.sport, plan.distance_preset),
+    "- Several same-day sessions can complete one planned workout when their combined distance matches the plan. Comment on splitting only when it matters for that planned session.",
     "- If things look poor (missed key sessions, niggles, easy days too hard), hold or ease intensity. Do not tighten pace.",
     ...recoveryRules(),
     ...adaptationRules(),
@@ -764,7 +922,12 @@ async function handleChat(userClient: ReturnType<typeof createClient>, userId: s
   return json({ jobId: job.id, status: job.status, agentId, kind: "chat" });
 }
 
-async function handleProgress(userClient: ReturnType<typeof createClient>, userId: string, snapshot: Record<string, unknown> | null) {
+async function handleProgress(
+  userClient: ReturnType<typeof createClient>,
+  userId: string,
+  snapshot: Record<string, unknown> | null,
+  force = false,
+) {
   const fingerprint = snapshot && typeof snapshot.fingerprint === "string" ? snapshot.fingerprint : "";
 
   const { data: open } = await userClient
@@ -777,7 +940,8 @@ async function handleProgress(userClient: ReturnType<typeof createClient>, userI
     .limit(1);
   if (open?.[0]) return json({ jobId: open[0].id, status: open[0].status, existing: true, kind: "progress" });
 
-  if (fingerprint) {
+  // Skip the fingerprint short-circuit when force=true (admin/testing rewrite).
+  if (!force && fingerprint) {
     const { data: last } = await userClient
       .from("coach_jobs")
       .select("id, summary, result")
@@ -810,10 +974,11 @@ async function handleProgress(userClient: ReturnType<typeof createClient>, userI
     }, 503);
   }
 
-  const [{ data: plan }, { data: acts }, recovery] = await Promise.all([
-    userClient.from("plans").select(PLAN_FIELDS).eq("user_id", userId).maybeSingle(),
+  const [{ data: plan }, { data: acts }, recovery, lang] = await Promise.all([
+    activePlanQuery(userClient, userId, PLAN_FIELDS),
     userClient.from("activities").select("started_at, activity_type, distance, avg_pace, avg_hr, title").eq("user_id", userId).order("started_at", { ascending: false }).limit(200),
     loadRecovery(userClient, userId),
+    loadAthleteLanguage(userClient, userId),
   ]);
   if (!plan) return json({ error: "No plan" }, 400);
   const blocked = await stravaBlockedStarts(userClient, userId);
@@ -825,6 +990,8 @@ async function handleProgress(userClient: ReturnType<typeof createClient>, userI
   const prompt = [
     "You are the training-plan coach for this athlete. Do not write code or files. Do not change the plan.",
     "Write a progress report from the snapshot. Return ONE JSON object only, no extra prose.",
+    "",
+    ...languageRules(lang),
     "",
     ...header.lines,
     plan.notes ? `Athlete notes: ${plan.notes}` : "",
@@ -845,14 +1012,21 @@ async function handleProgress(userClient: ReturnType<typeof createClient>, userI
     "Training metrics:",
     JSON.stringify(compactMetrics(recovery.metrics)),
     "",
-    "Write a SHORT progress report: at most 2 short paragraphs, roughly 80–120 words total. Cover only: (1) whether the block/key sessions are on track, (2) current vs projected race time if present, (3) one focus for the next 1–2 weeks. Skip fluff and repetition.",
-    "If recovery suggests the plan is getting too heavy, say so in one clear sentence and recommend easing paces / ambition while keeping race day reachable — do not propose abandoning the race.",
+    "Write a compact progress note — short enough to skim, warm enough to keep training.",
+    "Hard limit: about 2 short paragraphs, ≤ 900 characters total in report.",
+    "Focus on the PLAN as a whole — not a play-by-play of the current week. Use phase, adherence so far, and race trajectory.",
+    "Paragraph 1: honest read on how the block is going overall (volume / key sessions across the plan so far; all disciplines if triathlon). Credit real work and name the phase only if it helps the story.",
+    "Paragraph 2: what matters for the rest of the plan toward race day (1–2 plan-level priorities), plus a brief positive push. Mention this week only if it changes the plan story.",
+    "Separate the two paragraphs with a blank line.",
+    "Do not restate week numbers, day counts, or logged totals already visible on the page. Skip filler, hedging, recovery essays, and week-by-week recaps.",
+    "If recovery suggests the load is too heavy, fold one brief warning into paragraph 2 (ease ambition, keep race day reachable) — still end constructively. Do not propose abandoning the race.",
     "Tone: direct, specific, encouraging. No headings, no bullets, no markdown.",
     "",
     "JSON shape:",
-    '{"summary":"one sentence","alert":null,"report":"1–2 short paragraphs separated by a blank line","week":null}',
+    '{"summary":"one short sentence","alert":null,"report":"two short paragraphs separated by a blank line, max 900 characters","week":null}',
     "- week: current week number from the snapshot, or null.",
     "- alert: null, or one short athlete-facing warning when load looks too heavy.",
+    "- report must stay ≤ 900 characters and at most two paragraphs.",
   ].filter(Boolean).join("\n");
 
   const created = await fetch("https://api.cursor.com/v1/agents", {
@@ -967,9 +1141,10 @@ async function handleFeedback(userClient: ReturnType<typeof createClient>, userI
     return json({ error: "CURSOR_API_KEY is not set", needsKey: true }, 503);
   }
 
-  const [{ data: plan }, recovery] = await Promise.all([
-    userClient.from("plans").select(PLAN_FIELDS).eq("user_id", userId).maybeSingle(),
+  const [{ data: plan }, recovery, lang] = await Promise.all([
+    activePlanQuery(userClient, userId, PLAN_FIELDS),
     loadRecovery(userClient, userId),
+    loadAthleteLanguage(userClient, userId),
   ]);
   if (!plan) return json({ error: "No plan" }, 400);
   const header = planHeader(plan, week);
@@ -977,6 +1152,8 @@ async function handleFeedback(userClient: ReturnType<typeof createClient>, userI
   const prompt = [
     "You are the training-plan coach for this athlete. Do not write code or files. Do not change the plan, paces, or weekly volume.",
     "Comment on this one training week. Return ONE JSON object only, no extra prose.",
+    "",
+    ...languageRules(lang),
     "",
     ...header.lines,
     plan.notes ? `Athlete notes: ${plan.notes}` : "",
@@ -1004,6 +1181,7 @@ async function handleFeedback(userClient: ReturnType<typeof createClient>, userI
     "Write a short week note (2–4 sentences) about how the week went for this sport: volume across disciplines if triathlon, the long or key session(s), easy-day effort, and whether recovery matched the load.",
     "If recovery or execution suggests the week was too heavy, say that paces may need to ease while keeping the race reachable.",
     "Add a one-sentence note only for sessions that need a comment. Skip walks and ordinary easy sessions that went as planned.",
+    "If one planned session was completed as several shorter activities whose combined distance matches the plan, treat it as done. Comment on the benefit or cost of splitting only when that planned session is a key, long, quality, or race session. Do not comment on splits that do not relate to the plan.",
     "Tone: direct and specific. No headings, no bullets, no markdown.",
     "",
     "JSON shape:",
@@ -1131,7 +1309,7 @@ async function handleStatus(userClient: ReturnType<typeof createClient>, userId:
   }
 
   if (job.stage === "progress-report") {
-    const report = String(patch.report || patch.summary || "").trim();
+    const report = compactProgressReport(String(patch.report || patch.summary || "").trim());
     const alert = typeof patch.alert === "string" && patch.alert.trim() ? patch.alert.trim() : null;
     const prev = job.result && typeof job.result === "object" ? job.result as Record<string, unknown> : {};
     const result = { ...prev, ...patch, report, alert };
@@ -1347,7 +1525,7 @@ async function queueCoachAdaptations(
 }
 
 async function applyPatch(userClient: ReturnType<typeof createClient>, userId: string, patch: Record<string, unknown>) {
-  const { data: plan, error: planErr } = await userClient.from("plans").select("weeks, paces").eq("user_id", userId).maybeSingle();
+  const { data: plan, error: planErr } = await activePlanQuery(userClient, userId, "id, weeks, paces");
   if (planErr) throw planErr;
   if (!plan) throw new Error("No plan");
 
@@ -1362,7 +1540,9 @@ async function applyPatch(userClient: ReturnType<typeof createClient>, userId: s
     updates.weeks = weeks;
   }
   if (Object.keys(updates).length) {
-    const { error } = await userClient.from("plans").update(updates).eq("user_id", userId);
+    let planUpd = userClient.from("plans").update(updates);
+    planUpd = plan.id ? planUpd.eq("id", plan.id) : planUpd.eq("user_id", userId).eq("active", true);
+    const { error } = await planUpd;
     if (error) throw error;
   }
 

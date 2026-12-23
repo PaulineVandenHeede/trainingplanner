@@ -16,6 +16,10 @@ verify_jwt = true
 [functions.strava-webhook]
 verify_jwt = false
 
+# JWT checked inside the function for user actions; cron uses x-cron-secret.
+[functions.account-deletion]
+verify_jwt = false
+
 [auth.email.template.confirmation]
 subject = "Confirm your Training Pal email"
 content_path = "./supabase/templates/confirmation.html"

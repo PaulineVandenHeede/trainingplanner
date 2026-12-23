@@ -1,0 +1,220 @@
+import SwiftUI
+
+struct AuthView: View {
+    @Environment(SessionStore.self) private var session
+    @AppStorage("authLanguage") private var language = "en"
+    @State private var mode: Mode = .signIn
+    @State private var email = ""
+    @State private var password = ""
+    @State private var confirm = ""
+    @State private var localError: String?
+    @State private var busy = false
+
+    private enum Mode {
+        case signIn, signUp, reset
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Spacer()
+                HStack(spacing: 6) {
+                    languageButton("EN", code: "en")
+                    Text("|").foregroundStyle(Theme.line)
+                    languageButton("NL", code: "nl")
+                }
+                .font(.caption.weight(.semibold))
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 8)
+            .padding(.bottom, 4)
+            .background(Theme.background)
+            .zIndex(1)
+
+            GeometryReader { geo in
+                ScrollView {
+                    VStack(spacing: 0) {
+                        Spacer(minLength: 24)
+                        VStack(alignment: .leading, spacing: 16) {
+                            BrandHeader()
+                            if !lead.isEmpty {
+                                Text(lead)
+                                    .font(.subheadline)
+                                    .foregroundStyle(Theme.muted)
+                            }
+
+                            if mode != .reset {
+                                HStack(spacing: 6) {
+                                    authTab(dutch ? "Inloggen" : "Sign in", selected: mode == .signIn) {
+                                        mode = .signIn
+                                        localError = nil
+                                    }
+                                    authTab(dutch ? "Account aanmaken" : "Create account", selected: mode == .signUp) {
+                                        mode = .signUp
+                                        localError = nil
+                                    }
+                                }
+                            }
+
+                            TPField(title: dutch ? "E-mail" : "Email", text: $email, keyboard: .emailAddress)
+                                .textContentType(.username)
+                            if mode != .reset {
+                                TPField(title: dutch ? "Wachtwoord" : "Password", text: $password, secure: true)
+                                    .textContentType(mode == .signUp ? .newPassword : .password)
+                            }
+                            if mode == .signUp {
+                                TPField(title: dutch ? "Bevestig wachtwoord" : "Confirm password", text: $confirm, secure: true)
+                                    .textContentType(.newPassword)
+                                passwordRules
+                            }
+
+                            if let text = localError ?? session.message {
+                                Text(text)
+                                    .font(.footnote)
+                                    .foregroundStyle(textLooksOK(text) ? Theme.run : Theme.accent)
+                            }
+
+                            Button(primaryTitle) {
+                                Task { await submit() }
+                            }
+                            .buttonStyle(TPPrimaryButton(enabled: !(busy || email.isEmpty)))
+                            .disabled(busy || email.isEmpty)
+
+                            HStack(spacing: 16) {
+                                if mode == .signIn {
+                                    Button(dutch ? "Wachtwoord vergeten?" : "Forgot password?") {
+                                        mode = .reset
+                                        localError = nil
+                                    }
+                                    if awaitingConfirm {
+                                        Button(dutch ? "Bevestigingsmail opnieuw sturen" : "Resend confirmation email") {
+                                            Task { await session.resendConfirmation(email: email) }
+                                        }
+                                    }
+                                } else {
+                                    Button(dutch ? "Terug naar inloggen" : "Back to sign in") {
+                                        mode = .signIn
+                                        localError = nil
+                                    }
+                                }
+                            }
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(Theme.muted)
+                            .buttonStyle(.plain)
+                        }
+                        .padding(24)
+                        .background(Theme.surface)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 20)
+                                .stroke(Theme.line, lineWidth: 1)
+                        )
+                        .clipShape(RoundedRectangle(cornerRadius: 20))
+                        .padding(.horizontal, 16)
+                        Spacer(minLength: 24)
+                    }
+                    .frame(minHeight: geo.size.height)
+                }
+                .scrollDismissesKeyboard(.interactively)
+            }
+        }
+        .background(Theme.background.ignoresSafeArea())
+    }
+
+    private var dutch: Bool { language == "nl" }
+
+    private var awaitingConfirm: Bool {
+        let text = (localError ?? session.message ?? "").lowercased()
+        return text.contains("confirm") || text.contains("bevestig")
+    }
+
+    private var lead: String {
+        switch mode {
+        case .signIn: return ""
+        case .signUp: return dutch ? "Maak een account om te beginnen." : "Create an account to get started."
+        case .reset: return dutch ? "We sturen een resetlink als dit account bestaat." : "We’ll send a reset link if that account exists."
+        }
+    }
+
+    private var primaryTitle: String {
+        switch mode {
+        case .signIn: return dutch ? "Inloggen" : "Sign in"
+        case .signUp: return dutch ? "Account aanmaken" : "Create account"
+        case .reset: return dutch ? "Resetlink sturen" : "Send reset link"
+        }
+    }
+
+    private var passwordRules: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            rule("12 to 72 characters", ok: password.count >= 12 && password.count <= 72)
+            rule("Lowercase letter", ok: password.rangeOfCharacter(from: .lowercaseLetters) != nil)
+            rule("Uppercase letter", ok: password.rangeOfCharacter(from: .uppercaseLetters) != nil)
+            rule("Number", ok: password.rangeOfCharacter(from: .decimalDigits) != nil)
+            rule("Symbol", ok: password.rangeOfCharacter(from: CharacterSet.alphanumerics.union(.whitespaces).inverted) != nil)
+        }
+        .font(.caption)
+    }
+
+    private func rule(_ title: String, ok: Bool) -> some View {
+        HStack(spacing: 6) {
+            Circle()
+                .fill(ok ? Theme.run : Theme.line)
+                .frame(width: 6, height: 6)
+            Text(title)
+                .foregroundStyle(ok || password.isEmpty ? Theme.muted : Theme.accent)
+        }
+    }
+
+    private func authTab(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.subheadline.weight(.semibold))
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 8)
+                .foregroundStyle(selected ? Theme.background : Theme.muted)
+                .background(selected ? Theme.text : Color.clear)
+                .overlay(Capsule().stroke(selected ? Theme.text : Theme.line, lineWidth: 1))
+                .clipShape(Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func languageButton(_ title: String, code: String) -> some View {
+        Button {
+            language = code
+        } label: {
+            Text(title)
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .foregroundStyle(language == code ? Theme.text : Theme.muted)
+        .buttonStyle(.plain)
+        .accessibilityLabel(code == "nl" ? "Nederlands" : "English")
+        .accessibilityAddTraits(language == code ? .isSelected : [])
+    }
+
+    private func textLooksOK(_ text: String) -> Bool {
+        text.localizedCaseInsensitiveContains("reset") || text.localizedCaseInsensitiveContains("confirm") || text.localizedCaseInsensitiveContains("created")
+    }
+
+    private func submit() async {
+        localError = nil
+        busy = true
+        defer { busy = false }
+        let trimmed = email.trimmingCharacters(in: .whitespacesAndNewlines)
+        switch mode {
+        case .signIn:
+            await session.signIn(email: trimmed, password: password)
+        case .signUp:
+            if let problem = PasswordRules.problems(password: password, confirm: confirm, email: trimmed) {
+                localError = problem
+                return
+            }
+            let signedIn = await session.signUp(email: trimmed, password: password)
+            if !signedIn {
+                mode = .signIn
+            }
+        case .reset:
+            await session.sendReset(email: trimmed)
+        }
+    }
+}

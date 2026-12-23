@@ -1,6 +1,5 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "jsr:@supabase/supabase-js@2";
-
 const CORS = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
@@ -12,21 +11,13 @@ const STRAVA_API = "https://www.strava.com/api/v3";
 const STRAVA_SCOPES = "read,activity:read_all,profile:read_all";
 /** First connect / deep backfill window — long enough to keep prior race evidence (e.g. a spring half). */
 const FIRST_SYNC_DAYS = 365;
+/** Setup / onboarding: last ~4 weeks so weekly volume can fill before the deep backfill finishes. */
+const RECENT_SYNC_DAYS = 28;
 const PAGE_SIZE = 50;
-/** Cap list pages per sync so one athlete cannot burn the shared 15‑min quota. */
-const MAX_LIST_PAGES = 4;
-const DETAIL_BUDGET = 15;
-const DEFAULT_RETRY_AFTER_SEC = 60;
+const DETAIL_BUDGET = 40;
+/** Keep recent sync snappy — summaries are enough for typical weekly volume. */
+const RECENT_DETAIL_BUDGET = 8;
 const STATE_TTL_MS = 15 * 60 * 1000;
-
-class RateLimitError extends Error {
-  retryAfterSec: number;
-  constructor(step: string, retryAfterSec = DEFAULT_RETRY_AFTER_SEC) {
-    super(`Strava rate limit hit during ${step} — wait about ${retryAfterSec}s then Sync again.`);
-    this.name = "RateLimitError";
-    this.retryAfterSec = retryAfterSec;
-  }
-}
 
 /** Temporary placeholders until real Strava API credentials are set as Edge Function secrets. */
 const TEMP = {
@@ -59,8 +50,18 @@ Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
   if (req.method !== "POST") return json({ error: "POST only" }, 405);
 
+  const auth = req.headers.get("Authorization") || "";
+  if (!auth.startsWith("Bearer ")) return json({ error: "Sign in required" }, 401);
+
   const supabaseUrl = Deno.env.get("SUPABASE_URL") || "";
+  const anon = req.headers.get("apikey") || Deno.env.get("SUPABASE_ANON_KEY") || "";
   const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "";
+  const userClient = createClient(supabaseUrl, anon, {
+    global: { headers: { Authorization: auth } },
+  });
+  const { data: userData, error: userErr } = await userClient.auth.getUser();
+  const user = userData?.user;
+  if (userErr || !user) return json({ error: "Sign in required" }, 401);
   if (!serviceKey) return json({ error: "Server misconfigured" }, 500);
   const admin = createClient(supabaseUrl, serviceKey);
 
@@ -72,8 +73,8 @@ Deno.serve(async (req) => {
     state?: string;
     full?: boolean;
     deep?: boolean;
-    before?: number | null;
-    userId?: string;
+    /** Last ~4 weeks only — used during account setup so weekly volume can fill quickly. */
+    recent?: boolean;
     shareWithCoach?: boolean;
     returnTo?: string;
   } = {};
@@ -84,43 +85,6 @@ Deno.serve(async (req) => {
   }
 
   const action = body.action || "status";
-
-  // Temporary operator path: full/deep sync for a target user without their browser session.
-  if (action === "admin_sync") {
-    try {
-      assertPasscode(body.passcode || "");
-      const targetUserId = String(body.userId || "").trim();
-      if (!/^[0-9a-f-]{36}$/i.test(targetUserId)) {
-        return json({ error: "Valid userId required." }, 400);
-      }
-      const before = Number(body.before);
-      return json(await handleSync(
-        admin,
-        targetUserId,
-        body.full === true,
-        body.deep === true,
-        Number.isFinite(before) && before > 0 ? Math.floor(before) : null,
-      ));
-    } catch (err) {
-      const message = err instanceof Error ? err.message : "Strava request failed";
-      const status = /passcode|not configured|Sign in|already linked|Invalid|expired|Connect Strava/i.test(message)
-        ? 400
-        : 500;
-      return json({ error: message }, status);
-    }
-  }
-
-  const auth = req.headers.get("Authorization") || "";
-  if (!auth.startsWith("Bearer ")) return json({ error: "Sign in required" }, 401);
-
-  const anon = req.headers.get("apikey") || Deno.env.get("SUPABASE_ANON_KEY") || "";
-  const userClient = createClient(supabaseUrl, anon, {
-    global: { headers: { Authorization: auth } },
-  });
-  const { data: userData, error: userErr } = await userClient.auth.getUser();
-  const user = userData?.user;
-  if (userErr || !user) return json({ error: "Sign in required" }, 401);
-
   try {
     if (action === "status") return json(await handleStatus(admin, user.id));
     if (action === "connect_url") {
@@ -137,14 +101,11 @@ Deno.serve(async (req) => {
     }
     if (action === "disconnect") return json(await handleDisconnect(admin, user.id));
     if (action === "sync") {
-      const before = Number(body.before);
-      return json(await handleSync(
-        admin,
-        user.id,
-        body.full === true,
-        body.deep === true,
-        Number.isFinite(before) && before > 0 ? Math.floor(before) : null,
-      ));
+      return json(await handleSync(admin, user.id, {
+        full: body.full === true,
+        deep: body.deep === true,
+        recent: body.recent === true,
+      }));
     }
     return json({ error: "Unknown action" }, 400);
   } catch (err) {
@@ -267,59 +228,70 @@ async function handleDisconnect(admin: Sb, userId: string) {
 async function handleSync(
   admin: Sb,
   userId: string,
-  full = false,
-  deep = false,
-  before: number | null = null,
+  opts: { full?: boolean; deep?: boolean; recent?: boolean } = {},
 ) {
+  const full = !!opts.full;
+  // recent wins over deep: setup asks for the last 4 weeks first, then deep in the background.
+  const recent = !!opts.recent;
+  const deep = !recent && !!opts.deep;
   const conn = await loadConn(admin, userId);
   if (!conn) throw new Error("Connect Strava first.");
-
-  let added = 0;
-  let updated = 0;
-  let skippedDup = 0;
-  let total = 0;
-  let detailed = 0;
-  let rateLimited = false;
-  let retryAfterSec = DEFAULT_RETRY_AFTER_SEC;
-  let incomplete = false;
-  let nextBefore: number | null = null;
-  let listHitCap = false;
 
   try {
     const access = await ensureAccessToken(admin, userId, conn);
     // deep: re-open the first-sync lookback even after an earlier short sync (e.g. 90 → 365 days).
-    const after = full ? null : syncAfterEpoch(deep ? null : conn.last_sync_at);
-    let summaries: Record<string, unknown>[] = [];
-    try {
-      const listed = await listActivities(access, after, before);
-      summaries = listed.activities;
-      listHitCap = listed.hitPageCap;
-      nextBefore = listed.nextBefore;
-      if (listed.rateLimited) {
-        rateLimited = true;
-        retryAfterSec = listed.retryAfterSec;
-      }
-    } catch (err) {
-      if (!(err instanceof RateLimitError)) throw err;
-      rateLimited = true;
-      retryAfterSec = err.retryAfterSec;
-      incomplete = true;
-    }
-
+    // recent: fixed 28-day window for onboarding weekly volume (ignores last_sync_at).
+    const after = full
+      ? null
+      : recent
+        ? recentAfterEpoch()
+        : syncAfterEpoch(deep ? null : conn.last_sync_at);
+    const summaries = await listActivities(access, after);
     const index = await loadActivityIndex(admin, userId);
-    let detailBudget = DETAIL_BUDGET;
+    let added = 0;
+    let updated = 0;
+    let skippedDup = 0;
+    let total = 0;
+    let detailed = 0;
+    let detailBudget = recent ? RECENT_DETAIL_BUDGET : DETAIL_BUDGET;
     const pendingGear: { startedAt: string; gearId: string; activityType: string }[] = [];
 
+    let splitsAdded = 0;
     for (const summary of summaries) {
-      const preview = mapStravaToRow(userId, summary, null);
+      const preview = await mapStravaToRow(admin, userId, summary, null);
       if (!preview) continue;
       total += 1;
-      const cat = categorize(String(summary.sport_type || summary.type || preview.activity_type));
+      const cat = categorizeLocal(String(summary.sport_type || summary.type || preview.activity_type));
       const exactKey = `${preview.activity_type}|${preview.started_at}`;
       const twin = findCrossSourceTwin(index, cat, preview.started_at, preview.distance, "garmin-api");
       if (twin) {
         const stravaId = Number(summary.id);
         if (Number.isFinite(stravaId)) await stampStravaIdOnTwin(admin, userId, twin, stravaId);
+        if (
+          wantsPaceSplits(cat)
+          && !hasStoredSplits(twin.raw)
+          && detailBudget > 0
+          && Number.isFinite(stravaId)
+        ) {
+          try {
+            const detail = await getActivity(access, stravaId);
+            detailBudget -= 1;
+            detailed += 1;
+            const splits = extractStravaSplits(detail, cat);
+            if (splits.length) {
+              const nextRaw = { ...twin.raw, splits, stravaActivityId: stravaId };
+              const { error: splitErr } = await admin.from("activities").update({ raw: nextRaw })
+                .eq("user_id", userId)
+                .eq("activity_type", twin.activity_type)
+                .eq("started_at", twin.started_at);
+              if (splitErr) throw new Error(splitErr.message);
+              twin.raw = nextRaw;
+              splitsAdded += 1;
+            }
+          } catch {
+            // Keep the Garmin row; splits can wait for a later sync.
+          }
+        }
         skippedDup += 1;
         const gearId = stravaGearIdOf(summary, null);
         if (gearId) pendingGear.push({ startedAt: twin.started_at, gearId, activityType: twin.activity_type });
@@ -327,28 +299,29 @@ async function handleSync(
       }
 
       const isNew = !index.exact.has(exactKey);
+      const existing = isNew ? null : index.rows.find((r) =>
+        r.activity_type === preview.activity_type && r.started_at === preview.started_at
+      ) || null;
+      const missingSplits = wantsPaceSplits(cat) && !hasStoredSplits(existing?.raw || preview.raw);
       let detail: Record<string, unknown> | null = null;
-      // After a 429, finish this in-memory page from summaries only (no more detail GETs).
-      if (!rateLimited && isNew && detailBudget > 0) {
+      if ((isNew || missingSplits) && detailBudget > 0) {
         const id = Number(summary.id);
         if (Number.isFinite(id)) {
           try {
             detail = await getActivity(access, id);
             detailBudget -= 1;
             detailed += 1;
-          } catch (err) {
-            if (err instanceof RateLimitError) {
-              rateLimited = true;
-              retryAfterSec = err.retryAfterSec;
-              detail = null;
-            } else {
-              detail = null;
-            }
+          } catch {
+            detail = null;
           }
         }
       }
-      const row = mapStravaToRow(userId, summary, detail);
+      const row = await mapStravaToRow(admin, userId, summary, detail);
       if (!row) continue;
+      if (!hasStoredSplits(row.raw as Record<string, unknown>) && hasStoredSplits(existing?.raw)) {
+        (row.raw as Record<string, unknown>).splits = existing!.raw.splits;
+      }
+      const gainedSplits = !hasStoredSplits(existing?.raw) && hasStoredSplits(row.raw as Record<string, unknown>);
       const { error } = await admin.from("activities").upsert(row, {
         onConflict: "user_id,activity_type,started_at",
       });
@@ -362,83 +335,51 @@ async function handleSync(
       });
       if (isNew) added += 1;
       else updated += 1;
+      if (gainedSplits) splitsAdded += 1;
       const gearId = stravaGearIdOf(summary, detail);
       if (gearId) pendingGear.push({ startedAt: row.started_at, gearId, activityType: row.activity_type });
     }
 
-    // Page cap → walk older via nextBefore. Rate limit after a full list → retry same
-    // window (nextBefore null) so gear/zones can finish after backoff.
-    if (listHitCap) {
-      nextBefore = nextBefore || oldestActivityEpoch(summaries);
-    } else if (rateLimited) {
-      nextBefore = null;
-    }
-    incomplete = rateLimited || listHitCap;
-
     let gearAssigned = 0;
     let gearCreated = 0;
     let gearNote = "";
-    if (!rateLimited && pendingGear.length) {
-      try {
-        const gear = await matchStravaGear(admin, userId, access, pendingGear);
-        gearAssigned = gear.assigned;
-        gearCreated = gear.created;
-        gearNote = gear.note ? ` ${gear.note}` : "";
-      } catch (err) {
-        if (err instanceof RateLimitError) {
-          rateLimited = true;
-          retryAfterSec = err.retryAfterSec;
-          incomplete = true;
-          nextBefore = null; // retry this window after backoff
-          gearNote = " Gear matching paused — Strava rate limit. Sync again shortly.";
-        } else {
-          const message = err instanceof Error ? err.message : "Gear matching failed";
-          gearNote = ` Gear matching skipped: ${message}`;
-        }
-      }
+    try {
+      const gear = await matchStravaGear(admin, userId, access, pendingGear);
+      gearAssigned = gear.assigned;
+      gearCreated = gear.created;
+      gearNote = gear.note ? ` ${gear.note}` : "";
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "Gear matching failed";
+      gearNote = ` Gear matching skipped: ${message}`;
     }
 
     let metrics: Record<string, unknown> | null = null;
     let metricsNote = "";
-    // Zones only on a finishing chunk to avoid extra API calls during backfill.
-    if (!rateLimited && !incomplete) {
-      try {
-        const zonesResult = await syncAthleteZones(admin, userId, access, conn);
-        metrics = zonesResult.metrics;
-        metricsNote = zonesResult.note ? ` ${zonesResult.note}` : "";
-      } catch (err) {
-        if (err instanceof RateLimitError) {
-          rateLimited = true;
-          retryAfterSec = err.retryAfterSec;
-          incomplete = true;
-          nextBefore = null;
-          metricsNote = " HR zones paused — Strava rate limit. Sync again shortly.";
-        } else {
-          const message = err instanceof Error ? err.message : "Zone sync failed";
-          metricsNote = ` HR zones skipped: ${message}`;
-        }
-      }
+    try {
+      const zonesResult = await syncAthleteZones(admin, userId, access, conn);
+      metrics = zonesResult.metrics;
+      metricsNote = zonesResult.note ? ` ${zonesResult.note}` : "";
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "Zone sync failed";
+      metricsNote = ` HR zones skipped: ${message}`;
     }
 
     const now = new Date().toISOString();
     const dupNote = skippedDup ? ` Skipped ${skippedDup} already saved via Garmin.` : "";
-    const chunkNote = incomplete
-      ? (rateLimited
-        ? ` Partial sync — Strava rate limit; retry in ~${retryAfterSec}s.`
-        : " Partial sync — more history left; continuing…")
+    const splitNote = splitsAdded
+      ? ` ${splitsAdded} activit${splitsAdded === 1 ? "y" : "ies"} gained pace splits.`
       : "";
     const status = full
-      ? `Full history: ${added} added, ${Math.max(0, total - added - skippedDup)} already saved.${dupNote}${gearNote}${metricsNote}${chunkNote}`
-      : deep
-        ? `Deep sync (${FIRST_SYNC_DAYS}d): ${added} added, ${updated} updated (${total} total${detailed ? `, ${detailed} detailed` : ""}).${dupNote}${gearNote}${metricsNote}${chunkNote}`
-        : `Synced ${added} new, ${updated} updated (${total} total${detailed ? `, ${detailed} detailed` : ""}).${dupNote}${gearNote}${metricsNote}${chunkNote}`;
-
-    // Only mark fully caught up when this chunk finishes the lookback window.
-    const syncAt = incomplete ? (conn.last_sync_at || null) : now;
+      ? `Full history: ${added} added, ${Math.max(0, total - added - skippedDup)} already saved.${dupNote}${splitNote}${gearNote}${metricsNote}`
+      : recent
+        ? `Recent sync (${RECENT_SYNC_DAYS}d): ${added} added, ${updated} updated (${total} total${detailed ? `, ${detailed} detailed` : ""}).${dupNote}${splitNote}${gearNote}${metricsNote}`
+        : deep
+          ? `Deep sync (${FIRST_SYNC_DAYS}d): ${added} added, ${updated} updated (${total} total${detailed ? `, ${detailed} detailed` : ""}).${dupNote}${splitNote}${gearNote}${metricsNote}`
+          : `Synced ${added} new, ${updated} updated (${total} total${detailed ? `, ${detailed} detailed` : ""}).${dupNote}${splitNote}${gearNote}${metricsNote}`;
     await admin.from("strava_connections").update({
-      ...(incomplete ? {} : { last_sync_at: now }),
+      last_sync_at: now,
       last_sync_status: status,
-      last_error: rateLimited ? `rate_limited:${retryAfterSec}` : null,
+      last_error: null,
       updated_at: now,
     }).eq("user_id", userId);
 
@@ -448,6 +389,7 @@ async function handleSync(
       added,
       updated,
       skippedDup,
+      splitsAdded,
       total,
       detailed,
       gearAssigned,
@@ -455,18 +397,15 @@ async function handleSync(
       metrics,
       full,
       deep,
-      incomplete,
-      rateLimited,
-      retryAfterSec: rateLimited ? retryAfterSec : null,
-      nextBefore: incomplete ? nextBefore : null,
-      lastSyncAt: syncAt,
+      recent,
+      recentDays: recent ? RECENT_SYNC_DAYS : undefined,
+      lastSyncAt: now,
       lastSyncStatus: status,
-      lastError: rateLimited ? `rate_limited:${retryAfterSec}` : null,
+      lastError: null,
     };
   } catch (err) {
     const message = err instanceof Error ? err.message : "Sync failed";
     const now = new Date().toISOString();
-    // Keep upserts already written; surface error only when nothing useful to continue.
     await admin.from("strava_connections").update({
       last_sync_status: "error",
       last_error: message,
@@ -524,7 +463,9 @@ function metricsFromStravaZones(payload: Record<string, unknown>) {
 }
 
 async function getAthleteZones(accessToken: string) {
-  const res = await stravaFetch(`${STRAVA_API}/athlete/zones`, accessToken, "zones");
+  const res = await fetch(`${STRAVA_API}/athlete/zones`, {
+    headers: { Authorization: `Bearer ${accessToken}` },
+  });
   const text = await res.text();
   if (res.status === 401 || res.status === 403) {
     throw new Error("reconnect");
@@ -665,84 +606,35 @@ async function exchangeCode(code: string, redirectUri: string) {
   };
 }
 
-async function listActivities(
-  accessToken: string,
-  after: number | null,
-  before: number | null = null,
-): Promise<{
-  activities: Record<string, unknown>[];
-  hitPageCap: boolean;
-  nextBefore: number | null;
-  rateLimited: boolean;
-  retryAfterSec: number;
-}> {
+async function listActivities(accessToken: string, after: number | null) {
   const out: Record<string, unknown>[] = [];
   let page = 1;
-  let hitPageCap = false;
-  let rateLimited = false;
-  let retryAfterSec = DEFAULT_RETRY_AFTER_SEC;
-  while (page <= MAX_LIST_PAGES) {
+  while (page <= 40) {
     const url = new URL(`${STRAVA_API}/athlete/activities`);
     url.searchParams.set("page", String(page));
     url.searchParams.set("per_page", String(PAGE_SIZE));
     if (after != null) url.searchParams.set("after", String(after));
-    if (before != null) url.searchParams.set("before", String(before));
-    let res: Response;
-    try {
-      res = await stravaFetch(url, accessToken, "activities");
-    } catch (err) {
-      if (err instanceof RateLimitError) {
-        if (!out.length) throw err;
-        rateLimited = true;
-        retryAfterSec = err.retryAfterSec;
-        hitPageCap = true;
-        break;
-      }
-      throw err;
-    }
+    const res = await fetch(url, {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
     const text = await res.text();
     if (!res.ok) throw new Error(stravaError("activities", res.status, text));
     const batch = JSON.parse(text) as Record<string, unknown>[];
     if (!Array.isArray(batch) || !batch.length) break;
     out.push(...batch);
     if (batch.length < PAGE_SIZE) break;
-    if (page >= MAX_LIST_PAGES) {
-      hitPageCap = true;
-      break;
-    }
     page += 1;
   }
-  return {
-    activities: out,
-    hitPageCap,
-    nextBefore: hitPageCap ? oldestActivityEpoch(out) : null,
-    rateLimited,
-    retryAfterSec,
-  };
+  return out;
 }
 
 async function getActivity(accessToken: string, id: number) {
-  const res = await stravaFetch(`${STRAVA_API}/activities/${id}`, accessToken, "activity");
+  const res = await fetch(`${STRAVA_API}/activities/${id}`, {
+    headers: { Authorization: `Bearer ${accessToken}` },
+  });
   const text = await res.text();
   if (!res.ok) throw new Error(stravaError("activity", res.status, text));
   return JSON.parse(text) as Record<string, unknown>;
-}
-
-function activityStartEpoch(summary: Record<string, unknown>): number | null {
-  const raw = summary.start_date || summary.start_date_local;
-  if (!raw) return null;
-  const ms = Date.parse(String(raw));
-  return Number.isFinite(ms) ? Math.floor(ms / 1000) : null;
-}
-
-function oldestActivityEpoch(summaries: Record<string, unknown>[]): number | null {
-  let oldest: number | null = null;
-  for (const summary of summaries) {
-    const ep = activityStartEpoch(summary);
-    if (ep == null) continue;
-    if (oldest == null || ep < oldest) oldest = ep;
-  }
-  return oldest;
 }
 
 type ActIndexRow = {
@@ -802,7 +694,7 @@ function distanceClose(a: number | null, b: number | null) {
 
 function findCrossSourceTwin(
   index: ActIndex,
-  cat: string | null,
+  cat: ActivityFamily | string | null,
   startedAt: string,
   distance: number | null,
   source: string,
@@ -814,7 +706,7 @@ function findCrossSourceTwin(
   let bestDelta = Infinity;
   for (const row of index.rows) {
     if (row.source !== source) continue;
-    if (categorize(row.activity_type) !== cat) continue;
+    if (categorizeLocal(row.activity_type) !== cat) continue;
     if (!distanceClose(row.distance, distance)) continue;
     const got = startedMs(row.started_at);
     if (!Number.isFinite(got)) continue;
@@ -873,9 +765,10 @@ function stravaGearName(gear: Record<string, unknown>, fallbackId: string) {
 }
 
 function gearFitsActivity(type: string, activityType: string) {
-  const cat = categorize(activityType);
+  const cat = categorizeLocal(activityType);
   if (type === "shoes") return cat === "run" || cat === "walk";
   if (type === "bike") return cat === "bike" || cat === "ebike";
+  if (type === "swimsuit" || type === "wetsuit") return cat === "swim";
   return false;
 }
 
@@ -924,11 +817,9 @@ function findLocalStravaGear(items: LocalGear[], type: string, gearId: string, n
 }
 
 async function getStravaGear(accessToken: string, gearId: string) {
-  const res = await stravaFetch(
-    `${STRAVA_API}/gear/${encodeURIComponent(gearId)}`,
-    accessToken,
-    "gear",
-  );
+  const res = await fetch(`${STRAVA_API}/gear/${encodeURIComponent(gearId)}`, {
+    headers: { Authorization: `Bearer ${accessToken}` },
+  });
   const text = await res.text();
   if (!res.ok) throw new Error(stravaError("gear", res.status, text));
   return JSON.parse(text) as Record<string, unknown>;
@@ -961,8 +852,7 @@ async function matchStravaGear(
       try {
         detail = await getStravaGear(accessToken, item.gearId);
         cache.set(item.gearId, detail);
-      } catch (err) {
-        if (err instanceof RateLimitError) throw err;
+      } catch {
         detail = { id: item.gearId, name: item.gearId };
         cache.set(item.gearId, detail);
       }
@@ -1030,15 +920,22 @@ function syncAfterEpoch(lastSyncAt: string | null): number {
   return Math.floor(d.getTime() / 1000);
 }
 
-function mapStravaToRow(
+function recentAfterEpoch(): number {
+  const d = new Date();
+  d.setUTCDate(d.getUTCDate() - RECENT_SYNC_DAYS);
+  return Math.floor(d.getTime() / 1000);
+}
+
+async function mapStravaToRow(
+  sb: Sb,
   userId: string,
   summary: Record<string, unknown>,
   detail: Record<string, unknown> | null,
 ) {
   const src = detail || summary;
   const typeKey = String(src.sport_type || src.type || summary.sport_type || summary.type || "");
-  const cat = categorize(typeKey);
-  if (!cat) return null;
+  const resolved = await resolveActivityType(sb, "strava", typeKey);
+  const cat = resolved.family;
 
   const startedRaw = src.start_date_local || summary.start_date_local || src.start_date || summary.start_date;
   const started = formatStarted(startedRaw);
@@ -1063,27 +960,29 @@ function mapStravaToRow(
   if (Number.isFinite(avgSpeed) && avgSpeed > 0) {
     if (cat === "run" || cat === "walk") avgPace = formatPace(1000 / avgSpeed);
     else if (cat === "swim") avgPace = formatPace(100 / avgSpeed);
-    else if (cat === "bike" || cat === "ebike") {
+    else if (cat === "bike" || cat === "ebike" || cat === "water" || cat === "ski") {
       const kmh = avgSpeed * 3.6;
       avgPace = Number.isFinite(kmh) ? kmh.toFixed(1) : null;
     }
   }
 
-  const activityType = displayTypeName(typeKey);
-  const title = String(src.name || summary.name || activityType);
+  const activityType = resolved.slug;
+  const title = String(src.name || summary.name || resolved.name);
   const id = Number(src.id ?? summary.id);
   const calories = src.calories ?? summary.calories;
   const ascent = src.total_elevation_gain ?? summary.total_elevation_gain;
   const avgPower = src.average_watts ?? summary.average_watts;
   const cadence = src.average_cadence ?? summary.average_cadence;
   const workoutType = src.workout_type ?? summary.workout_type;
+  const commuteRaw = src.commute ?? summary.commute;
+  const trainerRaw = src.trainer ?? summary.trainer;
 
   const distDisplay = distance == null
     ? ""
     : String(cat === "swim" ? Math.round(distance) : Number(distance.toFixed(2)));
 
   const raw: Record<string, unknown> = {
-    "Activity Type": activityType,
+    "Activity Type": resolved.name,
     Date: started,
     Title: title,
     Distance: distDisplay,
@@ -1099,8 +998,20 @@ function mapStravaToRow(
     Source: "strava-api",
     stravaActivityId: Number.isFinite(id) ? id : null,
     stravaTypeKey: typeKey,
+    typeSlug: resolved.slug,
+    typeFamily: resolved.family,
   };
   if (workoutType != null && workoutType !== "") raw.stravaWorkoutType = workoutType;
+  if (typeof commuteRaw === "boolean") {
+    raw.commute = commuteRaw;
+    raw.stravaCommute = commuteRaw;
+  }
+  if (typeof trainerRaw === "boolean") {
+    raw.trainer = trainerRaw;
+    raw.stravaTrainer = trainerRaw;
+  }
+  const splits = extractStravaSplits(detail, cat);
+  if (splits.length) raw.splits = splits;
 
   return {
     user_id: userId,
@@ -1116,29 +1027,56 @@ function mapStravaToRow(
   };
 }
 
-function categorize(type: string) {
-  const t = String(type || "").toLowerCase();
-  if (t.includes("run") || t.includes("track") || t.includes("trail") || t.includes("treadmill")) {
-    return "run";
-  }
-  if (t.includes("swim") || t.includes("lap_swimming") || t.includes("open_water")) return "swim";
-  // E-bike before bike: "ebike" / "e_bike" also match the generic "bik" check.
-  if (/e[\s_-]*bike|electric[\s_-]*bike|ebiking/.test(t)) return "ebike";
-  if (
-    t.includes("cycl") || t.includes("bik") || t.includes("ride") ||
-    t.includes("virtualride") || t.includes("gravel")
-  ) return "bike";
-  if (t.includes("ski") || t.includes("snowboard") || t.includes("piste")) return "ski";
-  if (t.includes("walk") || t.includes("hik")) return "walk";
-  return null;
+function wantsPaceSplits(cat: string | null) {
+  return cat === "run" || cat === "walk" || cat === "bike" || cat === "ebike";
 }
 
-function displayTypeName(typeKey: string) {
-  const raw = String(typeKey || "Activity");
-  return raw
-    .replace(/_/g, " ")
-    .replace(/([a-z])([A-Z])/g, "$1 $2")
-    .replace(/\b\w/g, (c) => c.toUpperCase());
+function hasStoredSplits(raw: Record<string, unknown> | null | undefined) {
+  const splits = raw?.splits;
+  return Array.isArray(splits) && splits.length >= 3;
+}
+
+function extractStravaSplits(detail: Record<string, unknown> | null, cat: string | null) {
+  if (!detail || !wantsPaceSplits(cat)) return [] as { m: number; sec: number; hr?: number }[];
+  const out: { m: number; sec: number; hr?: number }[] = [];
+  const pushRow = (meters: number, sec: number, hr: number) => {
+    if (!(meters >= 200) || !(sec >= 30)) return;
+    const item: { m: number; sec: number; hr?: number } = {
+      m: Math.round(meters),
+      sec: Math.round(sec),
+    };
+    if (hr >= 40 && hr <= 230) item.hr = Math.round(hr);
+    out.push(item);
+  };
+
+  const metric = detail.splits_metric;
+  if (Array.isArray(metric)) {
+    for (const row of metric) {
+      if (!row || typeof row !== "object") continue;
+      const r = row as Record<string, unknown>;
+      pushRow(
+        Number(r.distance),
+        Number(r.moving_time ?? r.elapsed_time),
+        Number(r.average_heartrate),
+      );
+    }
+  }
+  if (out.length >= 3) return out.slice(0, 80);
+
+  out.length = 0;
+  const laps = detail.laps;
+  if (Array.isArray(laps)) {
+    for (const row of laps) {
+      if (!row || typeof row !== "object") continue;
+      const r = row as Record<string, unknown>;
+      pushRow(
+        Number(r.distance),
+        Number(r.moving_time ?? r.elapsed_time),
+        Number(r.average_heartrate),
+      );
+    }
+  }
+  return out.length >= 3 ? out.slice(0, 80) : [];
 }
 
 function formatStarted(value: unknown) {
@@ -1271,7 +1209,9 @@ function resolveRedirectUri(requested: string) {
 }
 
 function normalizeReturnTo(returnTo: string) {
-  return returnTo === "/setup" ? "/setup" : "/connections";
+  if (returnTo === "/setup" || returnTo === "setup") return "/setup";
+  if (returnTo === "ios") return "ios";
+  return "/connections";
 }
 
 async function signState(userId: string, shareWithCoach: boolean, returnTo = "") {
@@ -1352,44 +1292,289 @@ function b64url(value: string) {
   return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 
-function parseRetryAfterSec(res: Response, body: string): number {
-  const header = res.headers.get("Retry-After");
-  if (header) {
-    const asNum = Number(header);
-    if (Number.isFinite(asNum) && asNum > 0) return Math.min(Math.ceil(asNum), 900);
-    const asDate = Date.parse(header);
-    if (Number.isFinite(asDate)) {
-      const sec = Math.ceil((asDate - Date.now()) / 1000);
-      if (sec > 0) return Math.min(sec, 900);
-    }
-  }
-  const match = String(body || "").match(/(\d+)\s*(?:second|sec|s)\b/i);
-  if (match) {
-    const sec = Number(match[1]);
-    if (Number.isFinite(sec) && sec > 0) return Math.min(sec, 900);
-  }
-  return DEFAULT_RETRY_AFTER_SEC;
-}
-
-async function stravaFetch(url: string | URL, accessToken: string, step: string) {
-  const res = await fetch(url, {
-    headers: { Authorization: `Bearer ${accessToken}` },
-  });
-  if (res.status === 429) {
-    const text = await res.text();
-    throw new RateLimitError(step, parseRetryAfterSec(res, text));
-  }
-  return res;
-}
-
 function stravaError(step: string, status: number, body: string) {
   let detail = body.slice(0, 200);
   try {
     const parsed = JSON.parse(body);
     detail = parsed?.message || parsed?.error || detail;
   } catch { /* keep slice */ }
-  if (status === 429) {
-    return `Strava rate limit hit during ${step} — wait about ${DEFAULT_RETRY_AFTER_SEC}s then Sync again. (${detail || "429"})`;
-  }
   return `Strava ${step} failed (${status}): ${detail}`;
+}
+
+/** Inlined activity-type resolver (deploy tooling only ships index.ts). */
+
+// deno-lint-ignore no-explicit-any
+type ActivityTypeSb = any;
+
+type ActivityFamily =
+  | "run"
+  | "swim"
+  | "bike"
+  | "ebike"
+  | "walk"
+  | "ski"
+  | "strength"
+  | "water"
+  | "other";
+
+type ActivityMetrics = "distance_pace" | "distance_speed" | "swim" | "duration";
+
+type ActivityProvider = "strava" | "garmin" | "manual" | "legacy";
+
+type ActivityTypeRow = {
+  slug: string;
+  name: string;
+  family: ActivityFamily;
+  metrics: ActivityMetrics;
+  user_id?: string | null;
+};
+
+type ResolvedActivityType = ActivityTypeRow & {
+  providerKey: string;
+  created: boolean;
+};
+
+const FAMILIES: ActivityFamily[] = [
+  "run", "swim", "bike", "ebike", "walk", "ski", "strength", "water", "other",
+];
+
+/** Compact key: lowercase, no spaces/underscores/hyphens (Strava TrailRun → trailrun). */
+function compactProviderKey(raw: string): string {
+  return String(raw || "")
+    .trim()
+    .replace(/([a-z])([A-Z])/g, "$1$2")
+    .toLowerCase()
+    .replace(/[\s_-]+/g, "");
+}
+
+/** Spaced key: lowercase words (TrailRun / trail_running → trail run). */
+function spacedProviderKey(raw: string): string {
+  return String(raw || "")
+    .trim()
+    .replace(/([a-z])([A-Z])/g, "$1 $2")
+    .replace(/[_-]+/g, " ")
+    .toLowerCase()
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/** Slug form: trail_run */
+function slugifyTypeKey(raw: string): string {
+  const spaced = spacedProviderKey(raw);
+  const slug = spaced
+    .replace(/\s+/g, "_")
+    .replace(/[^a-z0-9_]/g, "")
+    .replace(/_+/g, "_")
+    .replace(/^_|_$/g, "");
+  return slug || "other";
+}
+
+function titleCaseName(raw: string): string {
+  const spaced = spacedProviderKey(raw) || "other";
+  return spaced.replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
+/** Heuristic family when no alias exists yet. */
+function inferFamily(raw: string): ActivityFamily {
+  const t = spacedProviderKey(raw);
+  const compact = compactProviderKey(raw);
+  if (!t && !compact) return "other";
+  if (/e\s*bike|ebike|electric.*bike|ebiking/.test(t) || /ebike/.test(compact)) return "ebike";
+  if (/\brun|trail|treadmill|track\b/.test(t) || /run|trail|treadmill|track/.test(compact)) return "run";
+  if (/\bswim|lap swimming|open water\b/.test(t) || /swim/.test(compact)) return "swim";
+  if (/\bcycl|bike|ride|gravel|virtual ride\b/.test(t) || /cycl|bike|ride|gravel/.test(compact)) return "bike";
+  if (/\bski|snowboard|piste\b/.test(t) || /ski|snowboard/.test(compact)) return "ski";
+  if (/\bwalk|hik\b/.test(t) || /walk|hik/.test(compact)) return "walk";
+  if (/\bstrength|weight|crossfit\b/.test(t) || /strength|weighttraining|crossfit/.test(compact)) {
+    return "strength";
+  }
+  if (/\bkayak|row|canoe|paddle|surf|sail\b/.test(t) || /kayak|row|canoe|paddle|surf|sail/.test(compact)) {
+    return "water";
+  }
+  return "other";
+}
+
+function metricsForFamily(family: ActivityFamily): ActivityMetrics {
+  if (family === "swim") return "swim";
+  if (family === "bike" || family === "ebike" || family === "water") return "distance_speed";
+  if (family === "run" || family === "walk" || family === "ski") return "distance_pace";
+  return "duration";
+}
+
+function defaultSlugForFamily(family: ActivityFamily): string {
+  if (family === "bike") return "ride";
+  if (family === "swim") return "swim";
+  if (family === "run") return "run";
+  if (family === "walk") return "walk";
+  if (family === "ski") return "alpine_ski";
+  if (family === "ebike") return "ebike";
+  if (family === "strength") return "strength";
+  if (family === "water") return "kayaking";
+  return "other";
+}
+
+function asTypeRow(data: Record<string, unknown> | null | undefined): ActivityTypeRow | null {
+  if (!data) return null;
+  const slug = String(data.slug || "");
+  const name = String(data.name || "");
+  const family = String(data.family || "other") as ActivityFamily;
+  const metrics = String(data.metrics || "duration") as ActivityMetrics;
+  if (!slug || !name) return null;
+  if (!FAMILIES.includes(family)) return null;
+  return {
+    slug,
+    name,
+    family,
+    metrics,
+    user_id: data.user_id == null ? null : String(data.user_id),
+  };
+}
+
+function candidateKeys(raw: string): string[] {
+  const spaced = spacedProviderKey(raw);
+  const compact = compactProviderKey(raw);
+  const underscored = spaced.replace(/\s+/g, "_");
+  const slug = slugifyTypeKey(raw);
+  return [...new Set([spaced, compact, underscored, slug, raw.trim().toLowerCase()].filter(Boolean))];
+}
+
+async function lookupTypeBySlug(sb: ActivityTypeSb, slug: string): Promise<ActivityTypeRow | null> {
+  if (!slug) return null;
+  const { data, error } = await sb
+    .from("activity_types")
+    .select("slug,name,family,metrics,user_id")
+    .eq("slug", slug)
+    .maybeSingle();
+  if (error) return null;
+  return asTypeRow(data);
+}
+
+async function lookupAlias(
+  sb: ActivityTypeSb,
+  provider: ActivityProvider,
+  keys: string[],
+): Promise<ActivityTypeRow | null> {
+  for (const key of keys) {
+    if (!key) continue;
+    const { data, error } = await sb
+      .from("activity_type_aliases")
+      .select("type_slug")
+      .eq("provider", provider)
+      .eq("provider_key", key)
+      .maybeSingle();
+    if (error || !data?.type_slug) continue;
+    const type = await lookupTypeBySlug(sb, String(data.type_slug));
+    if (type) return type;
+  }
+  return null;
+}
+
+async function ensureAlias(
+  sb: ActivityTypeSb,
+  provider: ActivityProvider,
+  providerKey: string,
+  typeSlug: string,
+): Promise<void> {
+  if (!providerKey || !typeSlug) return;
+  await sb.from("activity_type_aliases").upsert(
+    { provider, provider_key: providerKey, type_slug: typeSlug },
+    { onConflict: "provider,provider_key", ignoreDuplicates: true },
+  );
+}
+
+async function createType(
+  sb: ActivityTypeSb,
+  draft: { slug: string; name: string; family: ActivityFamily; metrics: ActivityMetrics },
+): Promise<ActivityTypeRow> {
+  const existing = await lookupTypeBySlug(sb, draft.slug);
+  if (existing) return existing;
+
+  const { error } = await sb.from("activity_types").insert({
+    slug: draft.slug,
+    name: draft.name,
+    family: draft.family,
+    metrics: draft.metrics,
+    user_id: null,
+  });
+  if (error) {
+    const again = await lookupTypeBySlug(sb, draft.slug);
+    if (again) return again;
+    const other = await lookupTypeBySlug(sb, "other");
+    if (other) return other;
+    return { slug: "other", name: "Other", family: "other", metrics: "duration", user_id: null };
+  }
+  const created = await lookupTypeBySlug(sb, draft.slug);
+  if (created) return created;
+  const other = await lookupTypeBySlug(sb, "other");
+  return other || { slug: "other", name: "Other", family: "other", metrics: "duration", user_id: null };
+}
+
+/**
+ * Resolve a provider sport key to a canonical activity type.
+ * Creates a system type + alias when unknown so sync never drops the activity.
+ */
+async function resolveActivityType(
+  sb: ActivityTypeSb,
+  provider: ActivityProvider,
+  rawKey: string,
+  fallbackName = "",
+): Promise<ResolvedActivityType> {
+  const raw = String(rawKey || fallbackName || "").trim();
+  const keys = candidateKeys(raw);
+  if (fallbackName) {
+    for (const k of candidateKeys(fallbackName)) {
+      if (!keys.includes(k)) keys.push(k);
+    }
+  }
+
+  let type = await lookupAlias(sb, provider, keys);
+  if (!type) type = await lookupAlias(sb, "legacy", keys);
+  if (!type) {
+    for (const k of keys) {
+      type = await lookupTypeBySlug(sb, slugifyTypeKey(k));
+      if (type) break;
+    }
+  }
+
+  let created = false;
+  if (!type) {
+    const family = inferFamily(raw || fallbackName);
+    const slugBase = slugifyTypeKey(raw || fallbackName || family);
+    const slug = (!slugBase || slugBase === family || FAMILIES.includes(slugBase as ActivityFamily))
+      ? defaultSlugForFamily(family)
+      : slugBase;
+    const name = titleCaseName(raw || fallbackName || slug);
+    type = await createType(sb, {
+      slug,
+      name,
+      family,
+      metrics: metricsForFamily(family),
+    });
+    created = true;
+  }
+
+  const primaryKey = provider === "strava"
+    ? (compactProviderKey(raw) || spacedProviderKey(raw))
+    : provider === "garmin"
+    ? (spacedProviderKey(raw).replace(/\s+/g, "_") || slugifyTypeKey(raw))
+    : (spacedProviderKey(raw) || compactProviderKey(raw));
+
+  if (primaryKey) await ensureAlias(sb, provider, primaryKey, type.slug);
+  for (const k of keys.slice(0, 4)) {
+    await ensureAlias(sb, "legacy", k, type.slug);
+  }
+
+  return { ...type, providerKey: primaryKey || type.slug, created };
+}
+
+/** Family from a stored activity_type slug (sync twin matching). */
+async function familyForStoredType(sb: ActivityTypeSb, activityType: string): Promise<ActivityFamily> {
+  const type = await lookupTypeBySlug(sb, String(activityType || ""));
+  if (type) return type.family;
+  return inferFamily(String(activityType || ""));
+}
+
+/** Local family inference (no DB). Never returns null. */
+function categorizeLocal(type: string): ActivityFamily {
+  return inferFamily(type);
 }
