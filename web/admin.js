@@ -1048,22 +1048,29 @@ document.addEventListener("click", (e) => {
       if (currentRoute() === "admin") render(true);
       return;
     }
-    const prompt = [
-      "Permanently delete this user?",
-      "",
-      label,
-      userId,
-      "",
-      "This revokes Strava access, removes the Garmin key from the app, and deletes all cascaded training data. This cannot be undone.",
-    ].join("\n");
-    if (!confirm(prompt)) return;
-    const typed = window.prompt(`Type DELETE to confirm deleting:\n${label}`);
-    if (typed !== "DELETE") {
-      ADMIN_STATE.message = "Deletion cancelled.";
+    const ask = typeof window.confirmApp === "function"
+      ? window.confirmApp({
+        title: "Permanently delete this user?",
+        message: `${label}\n${userId}\n\nThis revokes Strava access, removes the Garmin key from the app, and deletes all cascaded training data. This cannot be undone.`,
+        confirmLabel: "Delete user",
+        cancelLabel: "Cancel",
+        danger: true,
+        requireTyped: "DELETE",
+        typedLabel: `Type DELETE to confirm deleting ${label}`,
+      })
+      : Promise.resolve(false);
+    ask.then((ok) => {
+      if (!ok) {
+        ADMIN_STATE.message = "Deletion cancelled.";
+        if (currentRoute() === "admin") render(true);
+        return;
+      }
+      return runAdminDeleteUser(userId, label);
+    }).catch((err) => {
+      ADMIN_STATE.error = err.message || "Admin delete failed.";
+      ADMIN_STATE.message = "";
       if (currentRoute() === "admin") render(true);
-      return;
-    }
-    runAdminDeleteUser(userId, label);
+    });
     return;
   }
 

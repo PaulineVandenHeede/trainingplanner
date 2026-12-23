@@ -6624,6 +6624,16 @@ window.toast = toast;
 /** In-app confirm (replaces window.confirm for plan remove / replace). */
 function ensureConfirmDialog() {
   let dialog = document.getElementById("confirm-dialog");
+  if (dialog && !dialog.querySelector(".confirm-dialog-typed")) {
+    const actions = dialog.querySelector(".confirm-dialog-actions");
+    if (actions) {
+      actions.insertAdjacentHTML("beforebegin", `
+        <label class="confirm-dialog-typed" hidden>
+          <span class="confirm-dialog-typed-label"></span>
+          <input class="confirm-dialog-typed-input" type="text" autocomplete="off" spellcheck="false" />
+        </label>`);
+    }
+  }
   if (dialog) return dialog;
   dialog = document.createElement("dialog");
   dialog.id = "confirm-dialog";
@@ -6635,6 +6645,10 @@ function ensureConfirmDialog() {
         <button class="icon-btn" type="button" data-confirm-cancel aria-label="Close">×</button>
       </div>
       <p class="confirm-dialog-message"></p>
+      <label class="confirm-dialog-typed" hidden>
+        <span class="confirm-dialog-typed-label"></span>
+        <input class="confirm-dialog-typed-input" type="text" autocomplete="off" spellcheck="false" />
+      </label>
       <div class="form-actions confirm-dialog-actions">
         <button class="button ghost" type="button" data-confirm-cancel>Cancel</button>
         <button class="button" type="button" data-confirm-ok>OK</button>
@@ -6650,16 +6664,30 @@ function confirmApp({
   confirmLabel = "OK",
   cancelLabel = "Cancel",
   danger = false,
+  requireTyped = "",
+  typedLabel = "",
 } = {}) {
   const dialog = ensureConfirmDialog();
   const titleEl = dialog.querySelector(".confirm-dialog-title");
   const msgEl = dialog.querySelector(".confirm-dialog-message");
+  const typedWrap = dialog.querySelector(".confirm-dialog-typed");
+  const typedLabelEl = dialog.querySelector(".confirm-dialog-typed-label");
+  const typedInput = dialog.querySelector(".confirm-dialog-typed-input");
   const okBtn = dialog.querySelector("[data-confirm-ok]");
   const cancelBtns = dialog.querySelectorAll("[data-confirm-cancel]");
+  const typedRequired = String(requireTyped || "");
   if (titleEl) titleEl.textContent = title || "";
   if (msgEl) {
     msgEl.textContent = message || "";
     msgEl.hidden = !message;
+  }
+  if (typedWrap) typedWrap.hidden = !typedRequired;
+  if (typedLabelEl) {
+    typedLabelEl.textContent = typedLabel || (typedRequired ? `Type ${typedRequired} to confirm` : "");
+  }
+  if (typedInput) {
+    typedInput.value = "";
+    typedInput.placeholder = typedRequired;
   }
   if (okBtn) {
     okBtn.textContent = confirmLabel || "OK";
@@ -6668,6 +6696,11 @@ function confirmApp({
   cancelBtns.forEach((btn) => {
     if (btn.matches(".button")) btn.textContent = cancelLabel || "Cancel";
   });
+  const syncOk = () => {
+    if (!okBtn) return;
+    okBtn.disabled = Boolean(typedRequired) && typedInput?.value !== typedRequired;
+  };
+  syncOk();
   return new Promise((resolve) => {
     let settled = false;
     const finish = (value) => {
@@ -6676,16 +6709,34 @@ function confirmApp({
       dialog.removeEventListener("cancel", onEsc);
       okBtn?.removeEventListener("click", onOk);
       cancelBtns.forEach((btn) => btn.removeEventListener("click", onCancel));
+      typedInput?.removeEventListener("input", syncOk);
+      typedInput?.removeEventListener("keydown", onTypedKey);
+      if (okBtn) okBtn.disabled = false;
       try { if (dialog.open) dialog.close(); } catch { /* ignore */ }
       resolve(value);
     };
-    const onOk = () => finish(true);
+    const onOk = () => {
+      if (typedRequired && typedInput?.value !== typedRequired) return;
+      finish(true);
+    };
     const onCancel = () => finish(false);
     const onEsc = (e) => { e.preventDefault(); finish(false); };
+    const onTypedKey = (e) => {
+      if (e.key !== "Enter") return;
+      e.preventDefault();
+      onOk();
+    };
     okBtn?.addEventListener("click", onOk);
     cancelBtns.forEach((btn) => btn.addEventListener("click", onCancel));
+    typedInput?.addEventListener("input", syncOk);
+    typedInput?.addEventListener("keydown", onTypedKey);
     dialog.addEventListener("cancel", onEsc);
-    try { dialog.showModal(); } catch { finish(window.confirm(message || title)); }
+    try {
+      dialog.showModal();
+      if (typedRequired) typedInput?.focus();
+    } catch {
+      finish(false);
+    }
   });
 }
 window.confirmApp = confirmApp;
