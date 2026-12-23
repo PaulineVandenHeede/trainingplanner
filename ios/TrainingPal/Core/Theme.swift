@@ -102,6 +102,8 @@ struct TPField: View {
     @Binding var text: String
     var secure = false
     var keyboard: UIKeyboardType = .default
+    var onFocusChange: ((Bool) -> Void)? = nil
+    @FocusState private var focused: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -111,11 +113,13 @@ struct TPField: View {
             Group {
                 if secure {
                     SecureField("", text: $text)
+                        .focused($focused)
                 } else {
                     TextField("", text: $text)
                         .keyboardType(keyboard)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
+                        .focused($focused)
                 }
             }
             .font(.body)
@@ -128,6 +132,9 @@ struct TPField: View {
                     .stroke(Theme.line, lineWidth: 1)
             )
             .clipShape(RoundedRectangle(cornerRadius: 8))
+        }
+        .onChange(of: focused) { _, isFocused in
+            onFocusChange?(isFocused)
         }
     }
 }

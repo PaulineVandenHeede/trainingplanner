@@ -175,16 +175,21 @@ function syncAuthViewport() {
   document.documentElement.style.setProperty("--auth-vv-height", `${Math.round(vv.height)}px`);
 }
 
+function passwordFieldFocused(form) {
+  return Boolean(form?.password && document.activeElement === form.password);
+}
+
 function syncSignupFields(form) {
   if (!form || !form.password) return;
   const mode = form.dataset.mode;
   const signup = mode === "signup";
   const recovery = mode === "recovery";
   const filled = form.password.value.length > 0;
+  const showRules = filled && passwordFieldFocused(form);
   const rules = form.querySelector(".password-rules");
   const confirmRow = form.querySelector(".confirm-row");
   if (recovery) {
-    if (rules) rules.hidden = !filled;
+    if (rules) rules.hidden = !showRules;
     if (confirmRow) confirmRow.hidden = false;
     if (form.confirm) {
       form.confirm.disabled = false;
@@ -192,7 +197,7 @@ function syncSignupFields(form) {
     }
     return;
   }
-  if (rules) rules.hidden = !signup || !filled;
+  if (rules) rules.hidden = !signup || !showRules;
   const showConfirm = signup && filled;
   if (confirmRow) confirmRow.hidden = !showConfirm;
   if (form.confirm) {
@@ -763,6 +768,23 @@ if (window.visualViewport) {
 }
 window.addEventListener("resize", syncAuthViewport);
 
+document.addEventListener("focusin", (e) => {
+  const form = e.target.closest?.(".auth-form");
+  if (form) {
+    syncSignupFields(form);
+    if (form.dataset.mode === "signup" || form.dataset.mode === "recovery") paintPasswordRules(form);
+  }
+});
+
+document.addEventListener("focusout", (e) => {
+  const form = e.target.closest?.(".auth-form");
+  if (!form) return;
+  window.setTimeout(() => {
+    syncSignupFields(form);
+    if (form.dataset.mode === "signup" || form.dataset.mode === "recovery") paintPasswordRules(form);
+  }, 0);
+});
+
 document.addEventListener("input", (e) => {
   const form = e.target.closest?.(".auth-form");
   if (!form) return;
@@ -808,6 +830,8 @@ document.addEventListener("submit", async (e) => {
     const message = passwordError(form.password.value, form.confirm.value, email);
     if (message) {
       errorEl.textContent = message;
+      const rules = form.querySelector(".password-rules");
+      if (rules) rules.hidden = false;
       paintPasswordRules(form, true);
       syncAuthSubmit(form);
       return;

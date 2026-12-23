@@ -8,6 +8,7 @@ struct AuthView: View {
     @State private var email = ""
     @State private var password = ""
     @State private var confirm = ""
+    @State private var passwordFocused = false
     @State private var localError: String?
     @State private var busy = false
 
@@ -65,11 +66,18 @@ struct AuthView: View {
                             TPField(title: dutch ? "E-mail" : "Email", text: $email, keyboard: .emailAddress)
                                 .textContentType(.username)
                             if mode != .reset {
-                                TPField(title: dutch ? "Wachtwoord" : "Password", text: $password, secure: true)
-                                    .textContentType(mode == .signUp ? .newPassword : .password)
+                                TPField(
+                                    title: dutch ? "Wachtwoord" : "Password",
+                                    text: $password,
+                                    secure: true,
+                                    onFocusChange: { passwordFocused = $0 }
+                                )
+                                .textContentType(mode == .signUp ? .newPassword : .password)
+                            }
+                            if mode == .signUp && passwordFocused && !password.isEmpty {
+                                passwordRules
                             }
                             if mode == .signUp && !password.isEmpty {
-                                passwordRules
                                 TPField(title: dutch ? "Bevestig wachtwoord" : "Confirm password", text: $confirm, secure: true)
                                     .textContentType(.newPassword)
                             }
